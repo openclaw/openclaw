@@ -2,7 +2,9 @@ import path from "node:path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
   getSqliteDatabaseAdmissionIdentityForPath,
+  readSqliteDatabaseScopedWriteTokenForPath,
   readSqliteDatabaseWriteTokenForPath,
+  sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { readSqliteNativeMutationRevision } from "../../infra/sqlite-schema-facts.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -31,10 +33,18 @@ import type {
 import type { SessionEntryCohortRequest } from "./session-entry-read.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { captureSessionStoreReadCandidate } from "./session-store-read-candidates.js";
-import { targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import type { SessionHistoryWorkerDatabase } from "./session-transcript-worker.types.js";
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
+import { collectSessionEntryLookupKeys } from "./store-entry.js";
+
+const MAX_SELECTION_READS = 8;
+
+type SessionWriteScopes = Exclude<
+  Parameters<typeof readSqliteDatabaseScopedWriteTokenForPath>[1],
+  string
+>;
 
 type ReadSessionStore = <T>(
   input: SessionEntryWorkerRead,
@@ -46,7 +56,6 @@ type ReadSessionStore = <T>(
   }) => Promise<T>,
 ) => Promise<T>;
 
-/** Data-only return; decisions/effects consume withRead's synchronous callback directly. */
 export async function readAdmittedSessionEntry(
   reader: SessionEntryCohortReader,
   input: SessionEntryReadScope,
@@ -68,11 +77,11 @@ export async function readAdmittedSessionEntry(
   return read.entry;
 }
 
-/** Admission already owns this execution; the reader neither opens nor promotes storage. */
 export function createAdmittedSessionEntryCohortReader(params: {
   execution: OpenClawAgentDatabaseExecution;
   generation: AgentDatabaseGenerationClaim;
   database: PreparedSessionEntryWorkerRead["database"];
+  identity: SessionEntryCohortReader["identity"];
   sessionKey: string;
   logicalAgentId: string;
   storePaths: readonly string[];
@@ -89,6 +98,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
   };
   return {
     database,
+    identity: Object.freeze(params.identity),
     sessionKey: params.sessionKey,
     logicalAgentId: params.logicalAgentId,
     storePaths: Object.freeze([
@@ -109,7 +119,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
         withSessionHistoryWorkerDatabase(
           database,
           (reader) => reader.readExactEntries({ ...request, env: database.env }),
-          targetDiscoveryLane,
+          sessionStoreLane,
         ),
       );
       assertCurrent();
@@ -140,55 +150,106 @@ export function createAdmittedSessionEntryCohortReader(params: {
           agentId: params.logicalAgentId,
         },
       });
-      let assertNativeCurrent: (() => void) | undefined;
-      const assertCurrent = () => {
-        if (!assertNativeCurrent) {
+      const keys = new Set<string>();
+      const addKey = (key: string | undefined) => {
+        for (const lookupKey of key ? collectSessionEntryLookupKeys(key) : []) {
+          keys.add(lookupKey);
+        }
+      };
+      [
+        ...captured.sessionKeys,
+        captured.replyInitializationSessionKey,
+        captured.lifecycleSessionKey,
+        captured.transcript?.sessionKey,
+      ].forEach(addKey);
+      const sessionIds = new Set(expected.sessions.map(({ sessionId }) => sessionId));
+      if (captured.runtimeTarget) {
+        sessionIds.add(captured.runtimeTarget.sessionId);
+      }
+      let admitted = false;
+      const assertAuthority = () => {
+        if (!admitted) {
           throw new Error("Session cohort consumption has ended");
         }
         assertOwnerCurrent();
         assertCallerCurrent();
-        assertNativeCurrent();
       };
       const source = createSessionWorkerExecutionSource(
-        assertCurrent,
+        assertAuthority,
         "Session cohort authority expired",
+        captured.readCustody,
       );
       const result = await params.execution.runExisting(
         source,
         async (worker) => {
-          const before =
-            !database.readIdentity || getSqliteDatabaseAdmissionIdentityForPath(database.path)
-              ? readSqliteDatabaseWriteTokenForPath(database.path)
-              : undefined;
-          const cached = readRetainedSessionEntryFacts(database, captured, params.generation);
-          const read =
-            cached ?? (await worker.execute({ type: "session.entry.read", input: captured }));
-          assertCurrent();
-          if (!cached) {
-            retainSessionEntryReadFacts(database, captured, read, before);
+          for (let attempt = 1; attempt <= MAX_SELECTION_READS; attempt++) {
+            const isDatabaseCurrent = captureNativeMutationState([database]);
+            const isSelectionCurrent = captureNativeMutationState(
+              [database],
+              [...keys, ...Array.from(sessionIds, sqliteSessionIdWriteScope)],
+            );
+            const before =
+              !database.readIdentity || getSqliteDatabaseAdmissionIdentityForPath(database.path)
+                ? readSqliteDatabaseWriteTokenForPath(database.path)
+                : undefined;
+            const cached = readRetainedSessionEntryFacts(database, captured, params.generation);
+            const read =
+              cached ?? (await worker.execute({ type: "session.entry.read", input: captured }));
+            assertAuthority();
+            const known = keys.size + sessionIds.size;
+            for (const { sessionKey, entry } of read.entries) {
+              addKey(sessionKey);
+              sessionIds.add(entry.sessionId);
+              if (sessionKey === captured.replyInitializationSessionKey) {
+                addKey(entry.parentSessionKey);
+              }
+            }
+            const selectionKnown = keys.size + sessionIds.size === known;
+            if (!isDatabaseCurrent() && !(selectionKnown && isSelectionCurrent())) {
+              continue;
+            }
+            if (!cached) {
+              retainSessionEntryReadFacts(database, captured, read, before);
+            }
+            const assertNativeCurrent = captureSessionEntryNativeMutationWitness([database]);
+            const assertCurrent = () => {
+              assertAuthority();
+              assertNativeCurrent();
+            };
+            const value = consume(read, assertCurrent);
+            if (isPromiseLike(value)) {
+              void Promise.resolve(value).catch(() => {});
+              throw new Error("Session cohort consumers must remain synchronous");
+            }
+            assertCurrent();
+            return { value };
           }
-          const value = consume(read, assertCurrent);
-          if (isPromiseLike(value)) {
-            void Promise.resolve(value).catch(() => {});
-            throw new Error("Session cohort consumers must remain synchronous");
-          }
-          assertCurrent();
-          return { value };
+          throw new SessionEntryChangedDuringReadError();
         },
         {
           withAdmission: (run, signal) =>
             runOpenClawAgentWriteAdmissions(
               [database],
               async () => {
-                assertNativeCurrent = captureSessionEntryNativeMutationWitness([database]);
+                admitted = true;
                 try {
-                  assertCurrent();
+                  assertAuthority();
                   return await run();
                 } finally {
-                  assertNativeCurrent = undefined;
+                  admitted = false;
                 }
               },
               signal,
+              captured.runtimeTarget || captured.replyInitializationSessionKey
+                ? undefined
+                : [
+                    params.sessionKey,
+                    ...captured.sessionKeys,
+                    ...expected.sessions.map(({ sessionKey }) => sessionKey),
+                    ...(captured.lifecycleSessionKey ? [captured.lifecycleSessionKey] : []),
+                    ...(captured.transcript ? [captured.transcript.sessionKey] : []),
+                  ],
+              params.generation.postgresWriter,
             ),
         },
       );
@@ -200,30 +261,45 @@ export function createAdmittedSessionEntryCohortReader(params: {
   };
 }
 
-/** Capture under writer FIFO custody; validation grants no access to a released reader. */
-export function captureSessionEntryNativeMutationWitness(
+function captureNativeMutationState(
   databases: readonly PreparedSessionEntryWorkerRead["database"][],
+  writeScopes?: SessionWriteScopes,
 ) {
+  const readToken = (database: PreparedSessionEntryWorkerRead["database"]) =>
+    writeScopes && readSqliteDatabaseScopedWriteTokenForPath(database.path, writeScopes);
   const sources = databases.map((database) => {
     const native = getOpenClawAgentDatabaseIfOpen(database);
-    return { database, native, revision: native && readSqliteNativeMutationRevision(native.db) };
+    return {
+      database,
+      native,
+      token: native && readToken(database),
+      revision: native && readSqliteNativeMutationRevision(native.db),
+    };
   });
+  return () =>
+    sources.every(
+      ({ database, native, token, revision }) =>
+        getOpenClawAgentDatabaseIfOpen(database) === native &&
+        (!native ||
+          (!native.db.isTransaction &&
+            revision !== undefined &&
+            (readSqliteNativeMutationRevision(native.db) === revision ||
+              (token !== undefined && readToken(database) === token)))),
+    );
+}
+
+export function captureSessionEntryNativeMutationWitness(
+  databases: readonly PreparedSessionEntryWorkerRead["database"][],
+  writeScopes?: SessionWriteScopes,
+) {
+  const isCurrent = captureNativeMutationState(databases, writeScopes);
   return () => {
-    for (const { database, native, revision } of sources) {
-      if (
-        getOpenClawAgentDatabaseIfOpen(database) !== native ||
-        (native &&
-          (native.db.isTransaction ||
-            revision === undefined ||
-            readSqliteNativeMutationRevision(native.db) !== revision))
-      ) {
-        throw new SessionEntryChangedDuringReadError();
-      }
+    if (!isCurrent()) {
+      throw new SessionEntryChangedDuringReadError();
     }
   };
 }
 
-/** Native effects retain existing writer FIFO order through their synchronous consumer. */
 export async function withOrderedSessionEntriesInWorker<T>(
   inputs: readonly SessionEntryWorkerRead[],
   consume: (reads: readonly PreparedSessionEntryWorkerRead[]) => T,
@@ -261,9 +337,12 @@ export async function withOrderedSessionEntriesInWorker<T>(
     return runOpenClawAgentWriteAdmissions(
       selected.map(({ database }) => database),
       async () => {
-        // Synchronous SDK writers bypass the FIFO and may not publish row changes.
+        const sessionKeys = selected.map((read) => read.input.sessionKeys);
         const assertNativeCurrent = captureSessionEntryNativeMutationWitness(
           selected.map(({ database }) => database),
+          sessionKeys.every((keys) => keys !== undefined)
+            ? sessionKeys.flat().flatMap(collectSessionEntryLookupKeys)
+            : undefined,
         );
         let changed = false;
         const unsubscribe = sessionChanges.subscribeFacts((change) => {
@@ -272,8 +351,6 @@ export async function withOrderedSessionEntriesInWorker<T>(
           }
           const scope = "all" in change ? change.scope : change;
           if (typeof scope === "string") {
-            // Registry topology can invalidate discovery; presentation-only buses
-            // (placements, activity, profiles) do not change these stored entries.
             changed ||= scope === "stores";
             return;
           }
@@ -365,6 +442,8 @@ export async function withOrderedSessionEntriesInWorker<T>(
         }
       },
       signal,
+      selected[0]?.input.sessionKeys,
+      "history",
     );
   };
   return enter(0);

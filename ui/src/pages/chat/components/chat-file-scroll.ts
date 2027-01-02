@@ -1,6 +1,5 @@
 import { listen } from "../../../lib/reactive/listener.ts";
 
-/** Binds fades to the existing reader scrollport; no scroll position or navigation state is stored. */
 export function observeFileScroll(
   scroll: HTMLElement,
   content: HTMLElement,
@@ -34,15 +33,30 @@ export function observeFileScroll(
   };
 }
 
-// Shared read/write pair for native layout batches and the imperative code editor.
 export function measureFileScroll(scroll: HTMLElement, enabled: boolean): () => void {
+  if (!enabled) {
+    if (
+      !scroll.classList.contains("sidebar-file-mobile__scroll") &&
+      !scroll.hasAttribute("data-fade-top") &&
+      !scroll.hasAttribute("data-fade-bottom") &&
+      !scroll.style.getPropertyValue("--mobile-file-scrollbar-width")
+    ) {
+      return () => {};
+    }
+    return () => {
+      scroll.classList.remove("sidebar-file-mobile__scroll");
+      scroll.removeAttribute("data-fade-top");
+      scroll.removeAttribute("data-fade-bottom");
+      scroll.style.removeProperty("--mobile-file-scrollbar-width");
+    };
+  }
   const atTop = scroll.scrollTop > 1;
   const atBottom = scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1;
   const scrollbarWidth = Math.max(0, scroll.offsetWidth - scroll.clientWidth);
   return () => {
-    scroll.classList.toggle("sidebar-file-mobile__scroll", enabled);
-    scroll.toggleAttribute("data-fade-top", enabled && atTop);
-    scroll.toggleAttribute("data-fade-bottom", enabled && atBottom);
+    scroll.classList.add("sidebar-file-mobile__scroll");
+    scroll.toggleAttribute("data-fade-top", atTop);
+    scroll.toggleAttribute("data-fade-bottom", atBottom);
     scroll.style.setProperty("--mobile-file-scrollbar-width", String(scrollbarWidth) + "px");
   };
 }

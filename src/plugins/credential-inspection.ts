@@ -2,12 +2,12 @@ import type {
   PluginCredentialDescriptor,
   PluginCredentialInspection,
 } from "../../packages/gateway-protocol/src/schema/plugin-credentials.js";
+import type { PluginsInspectResult } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { hasUnresolvedConfigPath, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isValidSecretRef } from "../secrets/ref-contract.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 
-/** Never resolve references; authored literals require the explicit administrator reveal flow. */
 export function inspectPluginCredentialValue(
   config: OpenClawConfig,
   descriptor: PluginCredentialDescriptor,
@@ -40,4 +40,21 @@ export function inspectPluginCredentialValue(
   }
   const envVar = descriptor.envVars.find((name) => Boolean(env[name]?.trim()));
   return envVar ? { kind: "environment", envVar } : { kind: "missing" };
+}
+
+export function inspectPluginCredentialPresence(
+  config: OpenClawConfig,
+  descriptor: PluginCredentialDescriptor,
+  env: NodeJS.ProcessEnv,
+): NonNullable<PluginsInspectResult["credentials"]>[number] {
+  const credential = inspectPluginCredentialValue(config, descriptor, env);
+  const status =
+    credential.kind === "reference"
+      ? credential.unresolved
+        ? "unresolved"
+        : "configured"
+      : credential.kind === "literal" || credential.kind === "environment"
+        ? "configured"
+        : credential.kind;
+  return { ...descriptor, status };
 }

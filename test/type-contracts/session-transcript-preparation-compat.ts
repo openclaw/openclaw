@@ -10,7 +10,6 @@ import type {
   SessionTranscriptWriteLockContext,
 } from "../../src/plugin-sdk/session-transcript-runtime.js";
 
-// Retains legacy locked types and exposes preparation-only optimistic writes.
 type Options = Parameters<SessionTranscriptWriteLockContext["appendMessage"]>[0];
 type Sequenced = Parameters<
   CodexSessionTranscriptMirrorWriteLockContext["appendMessageWithMessageSequence"]

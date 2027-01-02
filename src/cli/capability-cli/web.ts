@@ -7,11 +7,13 @@ import {
 import type { Command } from "commander";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
-import type { CapabilityEnvelope } from "./metadata.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { formatEnvelopeForText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
+import type { CapabilityEnvelope } from "./result-types.js";
 
 function describeWebResultFailure(result: Record<string, unknown>): string | undefined {
   const statusCode = asFiniteNumber(result.statusCode);
@@ -55,6 +57,7 @@ async function runWebCommand(
 
 export function registerWebCapabilityCommands(capability: Command): void {
   const web = capability.command("web").description("Web capabilities");
+  applyParentDefaultHelpAction(web.helpCommand(true));
 
   web
     .command("search")
@@ -126,7 +129,7 @@ export function registerWebCapabilityCommands(capability: Command): void {
           const { createWebFetchTool } = await import("../../agents/tools/web-fetch.js");
           const tool = createWebFetchTool({ config: cfg });
           if (!tool) {
-            throw new Error(disabledMessage);
+            throwExpectedCliError(disabledMessage);
           }
           const { details: result } = await tool.execute(
             "infer-web-fetch",
@@ -144,14 +147,13 @@ export function registerWebCapabilityCommands(capability: Command): void {
             result,
           };
         }
-        // A provider flag pins execution, rather than selecting the tool's fallback.
         const { resolveWebFetchDefinition } = await import("../../web-fetch/runtime.js");
         const resolved = resolveWebFetchDefinition({
           config: cfg,
           providerId: provider,
         });
         if (!resolved) {
-          throw new Error(
+          throwExpectedCliError(
             cfg.tools?.web?.fetch?.enabled === false
               ? disabledMessage
               : `web.fetch provider "${provider}" is not available; check it with \`openclaw infer web providers\`.`,

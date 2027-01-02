@@ -21,7 +21,6 @@ const enBoardDocument = {
     widget: {
       cellLabel:
         "Dashboard widget: {title}. Use arrow keys to navigate. Hold Alt and press an arrow key to move it.",
-      moveHandle: "Move {title}",
       resizeHandle: en.board.widget.resizeHandle,
       menuLabel: en.board.widget.menuLabel,
       moveToTab: en.board.widget.moveToTab,
@@ -29,9 +28,12 @@ const enBoardDocument = {
       resize: en.board.widget.resize,
       autoHeight: en.board.widget.autoHeight,
       remove: en.board.widget.remove,
+      deleteWidget: "Delete widget",
+      deleteTitle: "Delete {title}?",
+      deleteMessage: "This removes the widget from {board}.",
+      deleteMessageUntitled: "This removes the widget from this dashboard.",
       kindMcp: "MCP",
       kindHtml: "HTML",
-      kindPlugin: "Plugin",
       kindReport: "Report",
       kindWebsite: "Website",
       kindBrowserDashboard: "Browser dashboard",

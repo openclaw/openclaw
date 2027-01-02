@@ -1,5 +1,3 @@
-/** Synthetic long-lived sessions for older-history prepend equivalence checks. */
-
 type Message = Record<string, unknown>;
 
 const people = [
@@ -16,20 +14,15 @@ const canvas = (id: string) =>
   });
 
 type CorpusOptions = {
-  /** Rotates the turn shapes against page seams. */
   seed?: number;
-  /** Every person prompt comes from the signed-in viewer. */
   solo?: boolean;
-  /** Display positions, model selections, reply-to-current, failure streaks, heartbeats. */
   edges?: boolean;
-  /** One transcript-wide fact the oldest turns share with turns about 20 later. */
   collision?: "id" | "prompt" | "reply" | "canvas" | "model" | "person" | "divider";
 };
 
 function turn(index: number, options: CorpusOptions): Message[] {
   const messages = shapedTurn(index, options);
   if (options.collision === "canvas" && (index === 10 || index === 30)) {
-    // A redelivered invocation: same run and call, another transcript entry.
     const ts = index * 100 + 99;
     messages.push({
       role: "toolResult",
@@ -82,7 +75,6 @@ function shapedTurn(index: number, options: CorpusOptions): Message[] {
     return { role: "user", content: text, timestamp: metadata.seq, __openclaw: metadata, ...extra };
   };
   const reply = (id: string, content: unknown, extra: object = {}): Message => {
-    // A late reply to an older run's prompt, after newer prompts.
     const late = collision === "reply" && index === 31 && id === "answer";
     const run = late ? "run-11" : runId;
     const metadata = meta(`m-${index}-${id}`, { runId: run });
@@ -224,7 +216,6 @@ function shapedTurn(index: number, options: CorpusOptions): Message[] {
   }
 }
 
-/** Roughly count messages ending at the newest turn. */
 export function createPrependCorpus(count: number, options: CorpusOptions = {}): Message[] {
   const messages: Message[] = [];
   for (let index = 0; messages.length < count; index++) {

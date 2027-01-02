@@ -1,7 +1,6 @@
 export const emptyAssistantAcknowledgment =
   "I could not find the parent session yet. I’m waiting for an incoming message before continuing.";
 
-/** Synthetic chat.history shape from a Code Mode turn that ends in a message yield. */
 export function emptyAssistantHistory() {
   const runId = "parent-conversation";
   const exec = (id: string, title: string, timestamp: number, thinking: string[] = []) => ({

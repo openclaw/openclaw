@@ -10,7 +10,10 @@ import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { sessionPullRequestStateIcons } from "../../../lib/session-pull-request-presentation.ts";
+import {
+  sessionPullRequestStateIcons,
+  type SessionDisplayPullRequest,
+} from "../../../lib/session-pull-request-presentation.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { ChatCiAutomationPanel, ChatCiDetailsPanel } from "./chat-ci-panels.tsx";
 import { createPullRequestCopy } from "./chat-pull-request-copy.ts";
@@ -21,8 +24,7 @@ import "./chat-pull-request-presenters.css";
 registerGitHubEnglish();
 registerChatDetailsEnglish();
 
-/** Recovery facts belong to the snapshot owner, including a successful empty result. */
-export type ChatPullRequestMobileRecoveryProps = {
+type ChatPullRequestMobileRecoveryProps = {
   status: ControlUiSessionPullRequestSnapshot["status"];
   hasSnapshot: boolean;
   retrying: boolean;
@@ -79,48 +81,75 @@ export function ChatPullRequestMobileRecovery(
   );
 }
 
-export type ChatPullRequestMobileRowProps = {
-  pullRequest: ControlUiSessionPullRequest;
+type ChatPullRequestMobileRowProps = {
+  pullRequest: SessionDisplayPullRequest;
   onOpen: (pullRequest: ControlUiSessionPullRequest) => void;
 };
 
-/** A whole-row destination. The host retains origin/Back and chooses the root subset. */
 export function ChatPullRequestMobileRow(props: ChatPullRequestMobileRowProps) {
-  return (
-    <button
-      type="button"
-      class="chat-pr-mobile__row"
-      data-state={props.pullRequest.state}
-      onClick={() => props.onOpen(props.pullRequest)}
-    >
-      <Icon
-        name={sessionPullRequestStateIcons[props.pullRequest.state]}
-        class="chat-pr-mobile__state-icon"
-      />
-      <span class="chat-pr-mobile__row-copy">
-        <span class="chat-pr-mobile__row-title">{props.pullRequest.title}</span>
-        <span class="chat-pr-mobile__row-meta">
-          <span>{props.pullRequest.repo}</span>
-          <span aria-hidden="true"> · </span>
-          <span>#{props.pullRequest.number}</span>
-          <Show
-            when={
-              props.pullRequest.additions !== undefined || props.pullRequest.deletions !== undefined
-            }
-          >
+  const verified = () => {
+    const request = props.pullRequest;
+    return request.state === undefined ? undefined : request;
+  };
+  function RowContent() {
+    return (
+      <>
+        <Icon
+          name={verified() ? sessionPullRequestStateIcons[verified()!.state] : "gitPullRequest"}
+          class="chat-pr-mobile__state-icon"
+        />
+        <span class="chat-pr-mobile__row-copy">
+          <span class="chat-pr-mobile__row-title">{props.pullRequest.title}</span>
+          <span class="chat-pr-mobile__row-meta">
+            <span>{props.pullRequest.repo}</span>
             <span aria-hidden="true"> · </span>
-            <GitDiffValues item={props.pullRequest} classPrefix="chat-pr" locale="en-US" spaced />
-          </Show>
+            <span>#{props.pullRequest.number}</span>
+            <Show
+              when={
+                props.pullRequest.additions !== undefined ||
+                props.pullRequest.deletions !== undefined
+              }
+            >
+              <span aria-hidden="true"> · </span>
+              <GitDiffValues item={props.pullRequest} classPrefix="chat-pr" locale="en-US" spaced />
+            </Show>
+          </span>
         </span>
-      </span>
-      <Icon name="chevronRight" class="chat-pr-mobile__chevron" />
-    </button>
+        <Icon name={verified() ? "chevronRight" : "externalLink"} class="chat-pr-mobile__chevron" />
+      </>
+    );
+  }
+  return (
+    <Show
+      when={verified()}
+      fallback={
+        <a
+          class="chat-pr-mobile__row"
+          href={props.pullRequest.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-link-reader-preview="off"
+        >
+          <RowContent />
+        </a>
+      }
+    >
+      {(request) => (
+        <button
+          class="chat-pr-mobile__row"
+          type="button"
+          data-state={request().state}
+          onClick={() => props.onOpen(request())}
+        >
+          <RowContent />
+        </button>
+      )}
+    </Show>
   );
 }
 
 export type ChatPullRequestMobileCollectionProps = ChatPullRequestMobileRecoveryProps & {
-  /** Already ordered by the existing owner; this presenter never sorts or truncates. */
-  pullRequests: readonly ControlUiSessionPullRequest[];
+  pullRequests: readonly SessionDisplayPullRequest[];
   onOpen: (pullRequest: ControlUiSessionPullRequest) => void;
 };
 
@@ -163,11 +192,9 @@ export type ChatPullRequestMobileDetailProps = ChatPullRequestMobileRecoveryProp
   dismissDisabled?: boolean;
   onOpenChecks?: () => void;
   onOpenMonitoring?: () => void;
-  /** The host decides the destination after the native session dismissal succeeds. */
   onDismiss: (pullRequest: ControlUiSessionPullRequest) => void;
 };
 
-/** Body only: actual title, Back, scroll fades and presentation are owned by the mobile host. */
 export function ChatPullRequestMobileDetail(props: ChatPullRequestMobileDetailProps) {
   const clipboard = createPullRequestCopy({
     url: () => props.pullRequest?.url,
@@ -313,7 +340,6 @@ export type ChatPullRequestMobileCiProps = ChatPullRequestMobileRecoveryProps & 
   presented: boolean;
 };
 
-/** Native CI owners retain requests and mutations across the host's nested pages. */
 export function ChatPullRequestMobileChecks(props: ChatPullRequestMobileCiProps) {
   const [visited] = createSignal<boolean>((previous) => previous || props.presented);
   return (

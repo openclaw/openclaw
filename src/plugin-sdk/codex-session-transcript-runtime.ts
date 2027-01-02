@@ -1,4 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { iterateSessionContextMessages } from "../../packages/agent-core/src/harness/session/session.js";
+import { sessionManagerReadTranscriptBranch } from "../agents/sessions/session-manager-view-types.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import type { TranscriptMessageAppendResult } from "../config/sessions/session-accessor.js";
 import type { SessionTranscriptContextVersion } from "../config/sessions/session-accessor.sqlite-contract.js";
 import {
@@ -29,6 +32,7 @@ import type {
   TranscriptTurnAdmission,
   TranscriptEntryAnchor,
 } from "../config/sessions/transcript-entry-anchor.js";
+import { assertTranscriptSyncAccess } from "../config/sessions/transcript-host-access.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -40,6 +44,8 @@ import {
 } from "../infra/sqlite-worker-identity.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
+import { isOwnedTranscriptPayload } from "../shared/transcript-payload-ownership.js";
 import { IncognitoSessionSyncAccessError } from "../state/incognito-session-error.js";
 import {
   resolveExplicitIncognitoAgentSqliteTarget,
@@ -49,6 +55,7 @@ import type { AgentMessage } from "./agent-core.js";
 import type {
   InternalSessionTranscriptWriteLockContext,
   InternalSessionTranscriptWriteLockParams,
+  SessionTranscriptMirrorBatchParams,
 } from "./session-transcript-lock-runtime.js";
 import type {
   SessionTranscriptTargetParams,
@@ -58,6 +65,7 @@ import type {
 export { resolveSessionTranscriptReadFence as captureCodexSessionTranscriptReadAdmission } from "../config/sessions/session-transcript-read-fence.js";
 export type { SessionTranscriptContextVersion } from "../config/sessions/session-accessor.sqlite-contract.js";
 export { SessionTranscriptReadFenceError };
+export { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 
 export {
   createSessionTranscriptContextReader as createCodexSessionContextReader,
@@ -67,7 +75,24 @@ export type { SessionTranscriptContextSnapshot as CodexSessionContextSnapshot } 
 export type { SessionTranscriptContextProjectionSource };
 export { readSessionTranscriptContextProjectionAsync as readCodexSessionContextProjection } from "../config/sessions/session-transcript-context-read.js";
 
-/** Capture the current memory owner before yielding; durable contexts use their worker reader. */
+export async function readCodexBoundedSessionHistory<T>(
+  target: SessionTranscriptRuntimeTarget,
+  options: NonNullable<Parameters<typeof SessionManager.openModelContextAsync>[1]>,
+  mode: "prompt" | "writable",
+  consume: (messages: Iterable<AgentMessage>, header: unknown) => T,
+): Promise<T> {
+  const manager = await SessionManager.openModelContextAsync(target, options);
+  const messages =
+    mode === "prompt"
+      ? iterateSessionContextMessages(manager[sessionManagerReadTranscriptBranch]())
+      : manager.buildSessionContext().messages;
+  return consume(messages, manager.getHeader());
+}
+
+export function sealCodexPromptHistoryMessage(message: AgentMessage): AgentMessage {
+  return isOwnedTranscriptPayload(message) ? message : freezeTrustedJsonSnapshot(message);
+}
+
 export function captureCodexSessionContextReader(
   source: SessionTranscriptRuntimeTarget,
   signal?: AbortSignal,
@@ -94,7 +119,6 @@ export function captureCodexSessionContextReader(
       );
     }
     const snapshot = await memory.read("session.history.context-messages", {});
-    // Detached content reflects the committed read; only live disclosure authority matters now.
     const messages = (function* () {
       for (const message of snapshot.messages) {
         assertCurrent();
@@ -120,9 +144,10 @@ function assertCodexSessionSyncAccess(target: SessionTranscriptReadScope, method
   ) {
     throw new IncognitoSessionSyncAccessError(method, "captureCodexSessionContextReader");
   }
+  assertTranscriptSyncAccess(target, method, "createCodexSessionContextReader");
 }
 
-/** @deprecated Use createCodexSessionContextReader with the captured admission. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createCodexSessionContextReader with the captured admission. Removal is pending until published plugins have migrated. */
 export function validateCodexSessionTranscriptReadAdmission(
   ...args: Parameters<typeof validateSessionTranscriptContextAdmission>
 ): void {
@@ -135,7 +160,7 @@ export function validateCodexSessionTranscriptReadAdmission(
   validateSessionTranscriptContextAdmission(...args);
 }
 
-/** @deprecated Use createCodexSessionContextReader with a prepared current source. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createCodexSessionContextReader with a prepared current source. Removal is pending until published plugins have migrated. */
 export function validateCodexSessionTranscriptContextVersion(
   ...args: Parameters<typeof validateSessionTranscriptContextVersion>
 ): void {
@@ -148,7 +173,7 @@ export function validateCodexSessionTranscriptContextVersion(
   validateSessionTranscriptContextVersion(...args);
 }
 
-/** @deprecated Use createCodexSessionContextReader. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createCodexSessionContextReader. Removal is pending until published plugins have migrated. */
 export function readCodexSessionContext<T>(
   target: SessionTranscriptRuntimeTarget,
   read: (
@@ -181,7 +206,6 @@ export function readCodexSessionContext<T>(
   );
 }
 
-/** Reads the bundled Codex mirror strictly before one admitted user row. */
 export async function readCodexSessionTranscriptEventsBeforeAdmission(
   params: SessionTranscriptTargetParams,
   admission: TranscriptTurnAdmission,
@@ -215,25 +239,36 @@ export type CodexSessionTranscriptMirrorWriteLockContext = Omit<
     messageSeq?: number;
     result: TranscriptMessageAppendResult<TMessage> | undefined;
   }>;
-  readMessageFacts: (params: { idempotencyKeys: readonly string[] }) => Promise<{
+  readMessageFacts: (params: {
+    idempotencyKeys: readonly string[];
+    maxMessageBytes?: number;
+  }) => Promise<{
     anchorsByIdempotencyKey: Map<string, TranscriptEntryAnchor>;
     existingIdempotencyKeys: Set<string>;
     messagesByIdempotencyKey: Map<string, AgentMessage>;
   }>;
 };
 
-/** @deprecated Use withCodexSessionTranscriptMirrorWrite. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use withCodexSessionTranscriptMirrorWrite. Removal is pending until published plugins have migrated. */
 export async function withCodexSessionTranscriptMirrorWriteLock<T>(
   params: InternalSessionTranscriptWriteLockParams,
   run: (context: CodexSessionTranscriptMirrorWriteLockContext) => Promise<T> | T,
 ): Promise<T> {
-  return withMirrorWrite(params, run, "lock");
+  return withMirrorWrite(
+    params,
+    (context) => {
+      const { publishCommittedUpdate: _publishCommittedUpdate, ...legacy } = context;
+      return run(legacy);
+    },
+    "lock",
+  );
 }
 
 export type CodexSessionTranscriptMirrorWriteContext = Omit<
   SessionTranscriptWriteContext,
   "readMessageFacts"
 > & {
+  publishCommittedUpdate: SessionTranscriptWriteContext["publishUpdate"];
   readMessageFacts: CodexSessionTranscriptMirrorWriteLockContext["readMessageFacts"];
   appendMessageWithMessageSequence: <TMessage>(
     options: Omit<
@@ -250,11 +285,6 @@ export type CodexSessionTranscriptMirrorWriteContext = Omit<
   }>;
 };
 
-/**
- * Runs ordered optimistic mirror writes and returns each committed message's sequence.
- * `assertCurrent` guards every commit; it is prepared before the writer is reserved,
- * because its session-row reads cannot run while this write holds the database.
- */
 export async function withCodexSessionTranscriptMirrorWrite<T>(
   params: InternalSessionTranscriptWriteLockParams & { assertCurrent?: SessionSourceAssertion },
   run: (context: CodexSessionTranscriptMirrorWriteContext) => Promise<T> | T,
@@ -267,9 +297,26 @@ export async function withCodexSessionTranscriptMirrorWrite<T>(
     : withMirrorWrite(scope, run, "sequence");
 }
 
+export async function appendCodexSessionTranscriptMirrorBatch(
+  params: SessionTranscriptMirrorBatchParams<AgentMessage>,
+): Promise<boolean> {
+  const { appendSessionTranscriptMirrorBatch } =
+    await import("./session-transcript-lock-runtime.js");
+  return appendSessionTranscriptMirrorBatch({
+    ...params,
+    onCommitted: (receipt) =>
+      isAgentMessageRecord(receipt.message)
+        ? params.onCommitted({ ...receipt, message: receipt.message })
+        : undefined,
+  });
+}
+
 async function withMirrorWrite<T>(
   params: InternalSessionTranscriptWriteLockParams,
-  run: (context: CodexSessionTranscriptMirrorWriteLockContext) => Promise<T> | T,
+  run: (
+    context: CodexSessionTranscriptMirrorWriteLockContext &
+      Pick<CodexSessionTranscriptMirrorWriteContext, "publishCommittedUpdate">,
+  ) => Promise<T> | T,
   mode: "lock" | "sequence",
 ): Promise<T> {
   const { withProjectedSessionTranscriptWriteLock } =
@@ -294,6 +341,7 @@ async function withMirrorWrite<T>(
         }
         return { ...facts, messagesByIdempotencyKey };
       },
+      publishCommittedUpdate: locked.publishUpdate,
     }),
     mode,
     "withCodexSessionTranscriptMirrorWriteLock",

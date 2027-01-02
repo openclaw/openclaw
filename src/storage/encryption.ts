@@ -5,7 +5,6 @@ const STORAGE_SEGMENT_BYTES = 1048576;
 const TAG_BYTES = 16;
 const MAX_HEADER_BYTES = 1024;
 
-/** Reads only the requested bounded window, even when the upstream chunks are uneven. */
 class StreamReader {
   private readonly iterator: AsyncIterator<Uint8Array>;
   private chunk: Uint8Array = new Uint8Array();
@@ -91,7 +90,6 @@ export async function* encryptStorageObject(
     yield header;
     for (let index = 0; ; index++) {
       const plaintext = await reader.read(STORAGE_SEGMENT_BYTES);
-      // Exact multiples end with an authenticated empty final segment.
       const last = plaintext.length < STORAGE_SEGMENT_BYTES;
       const cipher = createCipheriv("aes-256-gcm", key, nonce(prefix, index, last));
       cipher.setAAD(header);
@@ -185,7 +183,6 @@ export async function* decryptStorageObject(
   }
 }
 
-/** The fixed v1 header and segment tags make plaintext size a metadata-only calculation. */
 export function plaintextStorageSize(storedBytes: number): number {
   if (!Number.isSafeInteger(storedBytes) || storedBytes < 0) {
     throw new Error("Storage size must be a nonnegative safe integer.");

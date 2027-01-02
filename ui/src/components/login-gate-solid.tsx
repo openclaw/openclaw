@@ -6,6 +6,8 @@ import {
   createSignal,
   Errored,
   For,
+  lazy,
+  Loading,
   onSettled,
   Show,
 } from "solid-js";
@@ -14,16 +16,18 @@ import { normalizeBasePath } from "../app-route-paths.ts";
 import { canReloadControlUiDocument } from "../app/document-reload-guard.ts";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import { controlUiPublicAssetPath } from "../app/public-assets.ts";
+import { hasEmbedderTransport, isRemoteControlUiIngress } from "../app/remote-ingress.ts";
 import { retryStaleChunkReloadWhenReachable } from "../app/stale-chunk-reload.ts";
 import { currentThemeBranding } from "../app/theme-branding.ts";
 import { registerLoginEnglish } from "../i18n/locales/en-login.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
-import "../lib/toast-host.tsx";
 import { formatGatewayHost } from "../lib/gateway-host.ts";
+import "../lib/toast-host.tsx";
 import { classifyGatewaySecret } from "../lib/gateway-secret-shape.ts";
 import { clearCompositionEnd, isComposingKeyboardEvent, recordCompositionEnd } from "../lib/ime.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { createMediaQuery } from "../lib/reactive/platform.ts";
 import { useVisiblePoll } from "../lib/reactive/visible-poll.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { JSX as SolidJSX } from "../types/solid-elements.d.ts";
@@ -35,10 +39,28 @@ import {
 } from "./login-gate-feedback.ts";
 import { ConnectCommand } from "./solid/connect-command.tsx";
 import { Icon, type IconName } from "./solid/icon.tsx";
+import { LazyViewError } from "./solid/lazy-view-error.tsx";
 import { ThemeBrandIcon } from "./theme-brand-icon.tsx";
 import "./tooltip.ts";
 
 registerEnglishCatalog(registerLoginEnglish);
+
+const LoginGateBrowserPairCard = lazy(() => import("./login-gate-browser-pair.tsx"), {
+  export: "LoginGateBrowserPairCard",
+});
+
+export function canPairBrowserWithGateway(gatewayUrl: string, basePath: string): boolean {
+  if (isRemoteControlUiIngress() || hasEmbedderTransport()) {
+    return false;
+  }
+  const parsed = URL.parse(gatewayUrl);
+  const socketProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return (
+    parsed?.protocol === socketProtocol &&
+    parsed.host === window.location.host &&
+    normalizeBasePath(parsed.pathname) === normalizeBasePath(basePath)
+  );
+}
 
 export type LoginGateProps = LoginFailureFeedbackParams & {
   mascot?: ThemeMascot;
@@ -49,6 +71,7 @@ export type LoginGateProps = LoginFailureFeedbackParams & {
   showGatewaySecret: boolean;
   onGatewayUrlChange: (value: string) => void;
   onSecretChange: (value: string) => void;
+  onBrowserPaired: (gatewayUrl: string) => void;
   onToggleGatewaySecret: () => void;
   onConnect: () => void;
   onOpenGatewaySettings?: () => void;
@@ -56,7 +79,11 @@ export type LoginGateProps = LoginFailureFeedbackParams & {
 
 type BridgeProps = { props?: LoginGateProps };
 export type LoginGateElement = SolidBridgeElement<BridgeProps>;
-type ViewProps = { model: LoginGateProps; cancelRefresh: () => void };
+type ViewProps = {
+  model: LoginGateProps;
+  cancelRefresh: () => void;
+  openPairCard: () => void;
+};
 const STATUS_ICONS: Record<LoginFailureFeedback["tone"], IconName> = {
   pending: "shieldEllipsis",
   warn: "clock",
@@ -197,21 +224,15 @@ function LoginForm(
             onKeyDown={submitOnEnter}
             placeholder={t("login.secretPlaceholder")}
           />
-          <openclaw-tooltip
-            prop:content={t(
-              props.model.showGatewaySecret ? "login.hideSecret" : "login.showSecret",
-            )}
+          <button
+            type="button"
+            class="settings-secret__toggle"
+            aria-label={t("login.toggleSecretVisibility")}
+            aria-pressed={props.model.showGatewaySecret ? "true" : "false"}
+            onClick={() => props.model.onToggleGatewaySecret()}
           >
-            <button
-              type="button"
-              class="settings-secret__toggle"
-              aria-label={t("login.toggleSecretVisibility")}
-              aria-pressed={props.model.showGatewaySecret ? "true" : "false"}
-              onClick={() => props.model.onToggleGatewaySecret()}
-            >
-              <Icon name={props.model.showGatewaySecret ? "eye" : "eyeOff"} />
-            </button>
-          </openclaw-tooltip>
+            <Icon name={props.model.showGatewaySecret ? "eye" : "eyeOff"} />
+          </button>
         </span>
         {setupCode() && (
           <p id="login-gate-secret-hint" class="muted" role="status">
@@ -225,6 +246,20 @@ function LoginForm(
         </button>
       )}
     </div>
+  );
+}
+
+function BrowserPairSlot(props: ViewProps) {
+  return (
+    <Show when={canPairBrowserWithGateway(props.model.gatewayUrl, props.model.resourceBasePath)}>
+      <button
+        type="button"
+        class="btn btn--ghost login-gate__browser-pair-start"
+        onClick={() => props.openPairCard()}
+      >
+        {t("login.browserPair.open")} <Icon name="chevronRight" />
+      </button>
+    </Show>
   );
 }
 
@@ -297,7 +332,7 @@ function StatusBody(
         </p>
       )}
       {waiting() && (
-        <p class="login-gate__failure-summary">
+        <p class="login-gate__failure-summary login-gate__progress">
           <span class="session-run-spinner" aria-hidden="true" />
           {t("login.failure.pairing.waiting")}
         </p>
@@ -329,6 +364,7 @@ function StatusBody(
           {connectLabel()}
         </button>
       </div>
+      <BrowserPairSlot {...props} />
       <details class="login-gate__connection">
         <ConnectionSummary model={props.model} />
         <LoginForm {...props} withSubmit={false} />
@@ -356,6 +392,7 @@ function FormBody(props: ViewProps & { feedback: LoginFailureFeedback | null }) 
         </p>
       </div>
       <LoginForm {...props} withSubmit />
+      <BrowserPairSlot {...props} />
       {props.feedback ? (
         <>
           <Steps feedback={props.feedback} />
@@ -406,7 +443,6 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
       ] as const,
     { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
   );
-  // A committed identity change retires feedback; unrelated renders preserve a pending attempt.
   const [refreshCompletion, setRefreshCompletion] = createSignal<
     { result: Promise<void> } | undefined
   >(() => {
@@ -417,6 +453,7 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
     loadingValue: undefined,
   });
   const [refreshing, setRefreshing] = createOptimistic(false);
+  const [pairCardOpen, setPairCardOpen] = createSignal(false);
   const [now, setNow] = createSignal(Date.now());
   useVisiblePoll(1_000, () => setNow(Date.now()), {
     enabled: () =>
@@ -462,7 +499,6 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
   onSettled(() => {
     const stopDisconnect = listen(host, "login-gate-disconnect", cancelRefresh);
     const stopChange = listen(host, "login-gate-props-change", () => {
-      // Release the action before Solid commits the replacement connection props.
       if (refreshAttempt && !ownsRefresh(refreshAttempt)) {
         retireRefresh();
       }
@@ -521,12 +557,12 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
     });
     const completion = presentRefresh(attempt, pending);
     setRefreshCompletion({ result: completion });
-    // Retired views still consume their admitted operation's rejection.
     await completion.catch(() => undefined);
   };
   const branding = () => model().branding ?? currentThemeBranding();
   const brandIcon = () =>
     model().branding?.brandIcon ?? (model().mascot === "none" ? "mark" : "claw");
+  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)", "current");
   return (
     <div
       class="login-gate"
@@ -543,8 +579,8 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
             <img
               class="login-gate__logo"
               src={controlUiPublicAssetPath(
-                "favicon.svg",
-                normalizeBasePath(model().resourceBasePath),
+                reducedMotion() ? "favicon-still.svg" : "favicon.svg",
+                model().resourceBasePath,
               )}
               alt=""
             />
@@ -560,22 +596,59 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
           <span class="login-gate__brand-name">{branding().brandName}</span>
         </header>
         <Show
-          when={feedback()?.placement === "status" ? feedback() : null}
+          when={
+            pairCardOpen() &&
+            canPairBrowserWithGateway(model().gatewayUrl, model().resourceBasePath)
+          }
           fallback={
-            <FormBody model={model()} feedback={feedback()} cancelRefresh={cancelRefresh} />
+            <Show
+              when={feedback()?.placement === "status" ? feedback() : null}
+              fallback={
+                <FormBody
+                  model={model()}
+                  feedback={feedback()}
+                  cancelRefresh={cancelRefresh}
+                  openPairCard={() => setPairCardOpen(true)}
+                />
+              }
+            >
+              {(value) => (
+                <StatusBody
+                  model={model()}
+                  feedback={value()}
+                  cancelRefresh={cancelRefresh}
+                  openPairCard={() => setPairCardOpen(true)}
+                  refreshing={refreshing()}
+                  readRefreshOutcome={refreshOutcome}
+                  onRefresh={() => void refreshPage()}
+                  now={now()}
+                />
+              )}
+            </Show>
           }
         >
-          {(value) => (
-            <StatusBody
-              model={model()}
-              feedback={value()}
-              cancelRefresh={cancelRefresh}
-              refreshing={refreshing()}
-              readRefreshOutcome={refreshOutcome}
-              onRefresh={() => void refreshPage()}
-              now={now()}
-            />
-          )}
+          <Errored
+            fallback={(error, reset) => (
+              <LazyViewError
+                error={error()}
+                onRetry={() => reset()}
+                onClose={() => setPairCardOpen(false)}
+              />
+            )}
+          >
+            <Loading>
+              <LoginGateBrowserPairCard
+                host={host}
+                basePath={normalizeBasePath(model().resourceBasePath)}
+                gatewayUrl={model().gatewayUrl}
+                onPaired={(gatewayUrl) => {
+                  setPairCardOpen(false);
+                  model().onBrowserPaired(gatewayUrl);
+                }}
+                onBack={() => setPairCardOpen(false)}
+              />
+            </Loading>
+          </Errored>
         </Show>
         {model().onOpenGatewaySettings && (
           <footer class="login-gate__recovery">

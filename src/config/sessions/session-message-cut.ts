@@ -11,14 +11,15 @@ import {
 } from "./session-accessor.sqlite-deletion.js";
 import type { retainPreparedSessionSharingFacts } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import { createSessionIdentityResultPublisher } from "./session-accessor.sqlite-identity.js";
+import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import { toDatabaseOptions, type ResolvedSqliteScope } from "./session-accessor.sqlite-scope.js";
 import type { SessionMessageCutMutationParams } from "./session-accessor.types.js";
 import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { executeSessionForkOperation } from "./session-fork-domain.js";
+import { readSessionForkPlan } from "./session-fork-plan.js";
 import { prepareMessageCutLocalWorkspace } from "./session-message-cut-local-workspace.js";
-import { selectSessionMessageCut } from "./session-message-cut-plan.js";
 import type {
   SessionMessageCutCandidate,
   SessionMessageCutIntent,
@@ -26,9 +27,8 @@ import type {
   SessionMessageCutPreconditions,
 } from "./session-message-cut.types.js";
 import { runSessionNativeBindingWorkerOperation } from "./session-native-binding.js";
-import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
-import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { newTranscriptStorage } from "./transcript-storage-policy.js";
 
 export async function mutateSessionHistoryInWorker(
   params: SessionMessageCutMutationParams,
@@ -73,7 +73,6 @@ export async function mutateSessionHistoryInWorker(
     }
     assertCurrent();
     try {
-      // Reconcile the initial generation only; caller grants still own authority.
       selection.initialize({ entry: preparedEntry, membership: new Set<string>() });
     } catch {
       return { status: "conflict" };
@@ -99,26 +98,29 @@ export async function mutateSessionHistoryInWorker(
     assertCurrent,
   );
   assertCurrent();
-  if (intent.mode !== "fork") {
+  const mode = intent.mode;
+  if (mode !== "fork") {
     if (preparedEntry.worktree) {
-      const events = await withSessionTranscriptHydrationCaller("history-mutation", () =>
-        loadSessionTranscriptEvents({
-          agentId: resolved.agentId,
-          env: database.env,
-          storePath: database.path,
-          sessionKey: intent.sourceKey,
-          sessionId: preparedEntry.sessionId,
-        }),
+      const refused = await withSessionEntryWorker(
+        database,
+        undefined,
+        assertCurrent,
+        async (reader, workerSource) =>
+          reader.runExisting(workerSource, (worker) =>
+            worker.execute({
+              type: "session.messageCut.preflight",
+              input: {
+                sessionId: preparedEntry.sessionId,
+                entry: preparedEntry,
+                intent: { ...preparedIntent, mode },
+                sourceRepositoryWorkspaceId: preconditions?.sourceRepositoryWorkspaceId,
+              },
+            }),
+          ),
       );
       assertCurrent();
-      const selected = selectSessionMessageCut(
-        preparedEntry,
-        events,
-        preparedIntent,
-        preconditions?.sourceRepositoryWorkspaceId,
-      );
-      if (selected.status !== "selected") {
-        return selected;
+      if (refused) {
+        return refused;
       }
     }
     preparedIntent.settledLocalWorkspace = await prepareMessageCutLocalWorkspace(
@@ -149,7 +151,6 @@ export async function mutateSessionHistoryInWorker(
     const entries = [{ sessionKey: intent.sourceKey, entry: preparedEntry }];
     const captured =
       intent.mode === "fork" ? undefined : captureNativeSessionWorkerDeletion(entries);
-    // Released opaque SDK hooks retain their synchronous transaction visibility.
     if (intent.mode !== "fork" && hasPreparedNativeSessionDeletion() && !captured) {
       return native(preparedIntent, assertHeld);
     }
@@ -198,6 +199,15 @@ export async function mutateSessionHistoryInWorker(
       onCommitted: createSessionIdentityResultPublisher(resolved),
     };
     if (intent.mode === "fork") {
+      const sharedPath =
+        newTranscriptStorage() === "v2"
+          ? (
+              await readSessionForkPlan(database, {
+                message: { sessionId: preparedEntry.sessionId, entryId: intent.entryId },
+              })
+            ).message
+          : undefined;
+      assertHeld();
       return runSessionEntryWorkerOperation<SessionMessageCutCandidate, SessionMessageCutResult>({
         ...operation,
         run: (worker, commit) =>
@@ -208,6 +218,7 @@ export async function mutateSessionHistoryInWorker(
                 agentId: resolved.agentId,
                 intent: { ...preparedIntent, mode: "fork" },
                 sourceRepositoryWorkspaceId: preconditions?.sourceRepositoryWorkspaceId,
+                sharedPath,
               },
             }),
           ),

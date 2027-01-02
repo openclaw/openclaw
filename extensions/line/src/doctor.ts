@@ -12,7 +12,6 @@ import {
   resolveLineGroupLookupIds,
 } from "./group-keys.js";
 
-/** Which key supplied the allowlist a group actually resolves to. */
 type AllowFromSource = "group" | "defaults" | "channel";
 
 const GROUP_DEFAULTS_KEY = "*";
@@ -25,18 +24,9 @@ function classifyAllowFrom(values?: unknown): { covered: boolean; referenced: bo
   };
 }
 
-/**
- * Read the group map one scope at a time, the way account resolution does.
- *
- * `mergeAccountConfig` spreads account keys over channel keys and LINE declares no
- * nested object keys, so an account that authors `groups` replaces the channel-level
- * map outright instead of merging entry by entry. Reading both scopes together would
- * credit an account with groups its runtime never sees.
- */
 function readLineGroupCoverage(params: ChannelDoctorEmptyAllowlistAccountContext) {
   const { account, parent } = params;
   const groupAllowFrom = firstDefined(account.groupAllowFrom, parent?.groupAllowFrom);
-  // Enabled groups whose resolved allowlist is empty, keyed by its supplying scope.
   const empty: Record<AllowFromSource, string[]> = { group: [], defaults: [], channel: [] };
   const sourceGroups = isRecord(account.groups) ? account.groups : parent?.groups;
   const entries = isRecord(sourceGroups)
@@ -47,13 +37,11 @@ function readLineGroupCoverage(params: ChannelDoctorEmptyAllowlistAccountContext
   const groups = Object.fromEntries(entries);
   const defaults = groups[GROUP_DEFAULTS_KEY];
 
-  // A group with no entry of its own resolves to the defaults node alone.
   const defaultCoverage = classifyAllowFrom(firstDefined(defaults?.allowFrom, groupAllowFrom));
   let covered = defaults?.enabled !== false && defaultCoverage.covered;
   const referenceBacked =
     defaults?.enabled !== false && defaultCoverage.referenced ? [GROUP_DEFAULTS_KEY] : [];
 
-  // Enabled groups with no sender allowlist anywhere in their resolved config.
   const uncovered: string[] = [];
   for (const [id, group] of entries) {
     if (id === GROUP_DEFAULTS_KEY) {
@@ -100,7 +88,6 @@ function formatGroupIds(ids: string[]): string {
   return ids.map((id) => `"${id}"`).join(", ");
 }
 
-/** Name blocked groups when a working per-group allowlist makes the shared warning untrue. */
 function collectLineEmptyAllowlistExtraWarnings(
   params: ChannelDoctorEmptyAllowlistAccountContext,
 ): string[] {
@@ -136,8 +123,6 @@ function collectLineEmptyAllowlistExtraWarnings(
     );
   }
 
-  // Reference-backed permissions are unknown here, so the shared all-groups claim
-  // cannot replace warnings about groups with no sender list.
   if ((covered || referenceBacked.length > 0) && uncovered.length > 0) {
     const single = uncovered.length === 1;
     const otherGroups = referenceBacked.length > 0 ? "" : " while your other groups keep working";

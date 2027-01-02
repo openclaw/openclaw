@@ -15,9 +15,16 @@ import {
   resolveIosSimulatorTestSelection,
 } from "../../scripts/lib/ci-ios-smoke-plan.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { evaluateWorkflowExpression } from "./ci-workflow.test-support.js";
+import { evaluateWorkflowExpression, testNodeExecPath } from "./ci-workflow.test-support.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
-type Command = { tool: string; args: string[]; destination?: string; settings?: string };
+type Command = {
+  tool: string;
+  args: string[];
+  destination?: string;
+  settings?: string;
+  inputMtimeNs?: string;
+};
 
 function isTestCommand(command: Command) {
   return (
@@ -25,11 +32,11 @@ function isTestCommand(command: Command) {
     command.args.some((arg) => arg === "test" || arg === "test-without-building")
   );
 }
+const startsSimulator = ({ tool, args }: Command) =>
+  tool === "simslim" || (tool === "xcrun" && args.includes("bootstatus"));
 const argsFor = (commands: Command[], tool: string) =>
   commands.filter((command) => command.tool === tool).map((command) => command.args);
 const selectedTests = (args: string[]) => args.filter((arg) => arg.startsWith("-only-testing:"));
-const xcodeActions = (commands: Command[], actions: string[]) =>
-  argsFor(commands, "xcodebuild").map((args) => args.find((arg) => actions.includes(arg)));
 const selectors = (target: string, names: string[]) =>
   names.map((name) => `-only-testing:${target}/${name}`);
 const resultBundle = (name: string) => `apps/ios/build/LifecycleTestResults/${name}.xcresult`;
@@ -49,111 +56,80 @@ const workflow: { jobs: Record<string, { steps?: Step[] }> } = parse(
 );
 const findStep = (name: string) =>
   workflow.jobs["ios-build"]?.steps?.find((step) => step.name === name);
-const watchStep = findStep("Run focused Apple Watch operation simulator tests");
 const voiceStep = findStep("Run focused iOS voice cleanup simulator tests");
 const iosStep = findStep("Run focused iOS lifecycle simulator tests");
 const prepareStep = findStep("Prepare iOS simulator");
 const buildStep = findStep("Build iOS app");
 const configureStep = findStep("Configure iOS build and report simulator selection");
-const configuredSteps = [configureStep, prepareStep, buildStep];
+const bootStep = findStep("Boot iOS simulator");
+const configuredSteps = [configureStep, prepareStep, buildStep, bootStep];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-let pythonExecutable: string | undefined;
 
-function runSimulatorStep(mode = "ready", steps = [watchStep], env: Record<string, string> = {}) {
+function runSimulatorStep(
+  mode: string,
+  steps: (Step | undefined)[],
+  env: Record<string, string> = {},
+) {
   const root = tempDirs.make("openclaw-watch-workflow-");
   const bin = path.join(root, "bin");
   const harnessLib = path.join(root, ".ci-harness", "scripts", "lib");
-  const product = path.join(root, "project derived data", "Watch Product.app");
   mkdirSync(bin, { recursive: true });
   mkdirSync(harnessLib, { recursive: true });
   for (const file of [
     "lib/swift-toolchain.sh",
     "lib/ci-ios-smoke-plan.mjs",
-    "ci-xcodebuild.py",
-    "swift-build-cache-metadata.py",
+    "ci-xcodebuild.mjs",
+    "swift-build-cache-metadata.mjs",
+    "lib/swift-build-cache-posix.c",
     "ci-collect-checks.sh",
   ]) {
     copyFileSync(path.join("scripts", file), path.join(harnessLib, "..", file));
   }
-  mkdirSync(product, { recursive: true });
   const runner = path.join(root, "tools.mjs");
   writeFileSync(
     runner,
     String.raw`
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 const [tool, ...args] = process.argv.slice(2);
 const root = process.env.WATCH_FIXTURE_ROOT;
 const mode = process.env.WATCH_FIXTURE_MODE;
+const cacheInput = process.env.WATCH_FIXTURE_CACHE_INPUT;
 appendFileSync(path.join(root, "commands.jsonl"), JSON.stringify({
   tool, args, destination: process.env.IOS_DEST,
+  inputMtimeNs: cacheInput && tool === "xcodebuild" && args.includes("build-for-testing")
+    ? statSync(path.join(root, cacheInput), { bigint: true }).mtimeNs.toString() : undefined,
   settings: process.env.XCODE_XCCONFIG_FILE ? readFileSync(process.env.XCODE_XCCONFIG_FILE, "utf8") : undefined,
 }) + "\n");
 if (tool === "installer") {
+  if (mode.endsWith("install-failed")) process.exit(28);
   mkdirSync(args[0], { recursive: true });
   copyFileSync(path.join(root, "bin", "simslim"), path.join(args[0], "simslim"));
 } else if (tool === "uname") {
   console.log("arm64");
 } else if (tool === "xcrun") {
-  if (args[1] === "list" && args[2] === "pairs") {
-    console.log(JSON.stringify({ pairs: mode === "unpaired" ? {} : {
-      unrelated: { watch: { udid: "other-watch" }, phone: { udid: "other-phone" } },
-      selected: { watch: { udid: "watch-fixture" }, phone: { udid: "companion-fixture" } }
-    } }));
-  } else if (args[1] === "list") {
+  if (args[1] === "list") {
     console.log(JSON.stringify({ devices: { watch: [
-      { name: mode.startsWith("voice") ? "iPhone fixture" : "Apple Watch fixture", isAvailable: true,
+      { name: "iPhone fixture", isAvailable: true,
         udid: mode.includes("slim") ? "11111111-2222-3333-4444-555555555555" : "watch-fixture" }
     ] } }));
-  } else if (args[1] === "bootstatus" && mode.endsWith("boot-failed")) {
-    console.error("Intentional simulator boot failure");
-    process.exit(23);
-  } else if (args[1] === "install" && !existsSync(args[3])) {
-    process.exit(24);
   }
-} else if (args.includes("-showBuildSettings")) {
-  const product = {
-    target: "OpenClawWatchApp",
-    buildSettings: {
-      TARGET_BUILD_DIR: mode === "relative-product" ? "relative" : path.join(root, "project derived data"),
-      FULL_PRODUCT_NAME: "Watch Product.app"
-    }
-  };
-  const other = { target: "OtherTarget", buildSettings: { TARGET_BUILD_DIR: "/wrong", FULL_PRODUCT_NAME: "Wrong.app" } };
-  console.log(JSON.stringify(mode === "missing-product" ? [other] :
-    mode === "ambiguous-product" ? [product, product] : [other, product]));
+} else if (args.includes("build-for-testing") && mode === "voice-build-failed-" + args[args.indexOf("-scheme") + 1]) {
+  process.exit(26);
 } else if (args.some((arg) => arg === "test" || arg === "test-without-building") && mode === "voice-tests-failed") {
   process.exit(25);
 }
 `,
   );
-  // Exercise the restart helper itself below; this fixture checks workflow ordering.
   for (const tool of ["xcrun", "xcodebuild", "pnpm", "uname", "sysctl", "installer", "simslim"]) {
     const executable = path.join(bin, tool);
     writeFileSync(executable, `#!/bin/sh\nexec '${process.execPath}' '${runner}' '${tool}' "$@"\n`);
     chmodSync(executable, 0o755);
   }
-  // The build runner also uses Python to execute its logged shell command. Only
-  // intercept the restart helper; the inline build wrapper must still execute.
-  // Interpreter identity is stable across cases; wrappers and executions stay fixture-local.
-  if (pythonExecutable === undefined) {
-    const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
-      encoding: "utf8",
-    });
-    expect(python.status, python.stderr).toBe(0);
-    pythonExecutable = python.stdout.trim();
-  }
-  const pythonWrapper = path.join(bin, "python3");
   writeFileSync(
-    pythonWrapper,
-    `#!/bin/sh
-if [ "$1" = "scripts/ios-access-restart-proof.py" ]; then
-  exec '${process.execPath}' '${runner}' python3 "$@"
-fi
-exec '${pythonExecutable}' "$@"
-`,
+    path.join(harnessLib, "..", "ios-access-restart-proof.mjs"),
+    `process.argv.splice(2, 0, "node", ".ci-harness/scripts/ios-access-restart-proof.mjs"); await import("../../tools.mjs");`,
   );
-  chmodSync(pythonWrapper, 0o755);
   if (mode.includes("slim")) {
     const scripts = path.join(root, "scripts");
     mkdirSync(scripts);
@@ -208,72 +184,43 @@ exec '${pythonExecutable}' "$@"
   return {
     result,
     commands,
-    product,
     summary: readFileSync(summaryFile, "utf8"),
+    environment: readFileSync(environmentFile, "utf8"),
   };
 }
 
-describe.skipIf(process.platform === "win32")("Watch simulator workflow", () => {
-  it.each(["ready", "unpaired"])("prepares the %s destination before XCTest", (mode) => {
-    const { result, commands, product } = runSimulatorStep(mode, [watchStep], {
-      OPENCLAW_CI_SIMSLIM_BINARY: "/must-not-run-simslim",
-    });
+describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", () => {
+  it("restores a verified iOS input from the staged workflow helpers before the main-tier build", (context) => {
+    requireSwiftCacheToolchain(context);
+    const source = "apps/ios/Sources/CacheFixture.swift";
+    const { result, commands } = runSimulatorStep(
+      "cached",
+      [
+        {
+          run: `mkdir -p apps/ios/build apps/ios/Sources
+echo 'struct CacheFixture {}' > "${source}"
+touch -t 200001010000.00 "${source}"`,
+        },
+        findStep("Record iOS build-cache input metadata"),
+        { run: `touch -t 200101010000.00 "${source}"` },
+        buildStep,
+      ],
+      {
+        IOS_CI_PHASE: "tests",
+        IOS_MAIN_TIER: "true",
+        TZ: "UTC",
+        WATCH_FIXTURE_CACHE_INPUT: source,
+      },
+    );
     expect(result.status, result.stderr).toBe(0);
-    const xcodeCommands = commands.filter((command) => command.tool === "xcodebuild");
-    for (const command of xcodeCommands) {
-      expect(command.args).not.toContain("-derivedDataPath");
-    }
-    expect(argsFor(commands, "xcrun")).toEqual([
-      ["simctl", "list", "devices", "available", "--json"],
-      ["simctl", "list", "pairs", "--json"],
-      ...(mode === "unpaired" ? [] : [["simctl", "bootstatus", "companion-fixture", "-b"]]),
-      ["simctl", "boot", "watch-fixture"],
-      ["simctl", "bootstatus", "watch-fixture", "-b"],
-      ["simctl", "install", "watch-fixture", product],
-    ]);
-    const actions = ["build-for-testing", "-showBuildSettings", "test-without-building"];
-    expect(xcodeActions(commands, actions)).toEqual(actions);
-    for (const command of xcodeCommands.filter(
-      (entry) =>
-        entry.args.includes("build-for-testing") || entry.args.includes("test-without-building"),
-    )) {
-      const selected = selectedTests(command.args);
-      expect(selected.length).toBeGreaterThan(0);
-      expect(
-        selected.every((selector) => selector.startsWith("-only-testing:OpenClawWatchTests/")),
-      ).toBe(true);
-      expectArgs(command.args, [
-        "OpenClawWatchApp",
-        "Debug",
-        "platform=watchOS Simulator,id=watch-fixture",
-        "-parallel-testing-enabled",
-        "NO",
-        "CODE_SIGNING_ALLOWED=NO",
-      ]);
-    }
-    expect(
-      xcodeCommands.find((command) => command.args.includes("test-without-building"))?.args,
-    ).toContain(resultBundle("OpenClawWatchOperationTests"));
+    expect(result.stdout).toContain("record: 1 verified input timestamps");
+    expect(result.stdout).toContain("restore: 1 verified input timestamps");
+    const build = commands.find(
+      ({ tool, args }) => tool === "xcodebuild" && args.includes("build-for-testing"),
+    );
+    expect(build?.inputMtimeNs).toBe("946684800000000000");
   });
 
-  it.each(["missing-product", "ambiguous-product", "relative-product", "boot-failed"])(
-    "rejects %s before install or XCTest",
-    (mode) => {
-      const { result, commands } = runSimulatorStep(mode);
-      if (mode === "boot-failed") {
-        expect(result.status).toBe(23);
-      } else {
-        expect(result.status).not.toBe(0);
-      }
-      expect(commands.some((command) => command.args.includes("install"))).toBe(false);
-      expect(commands.some((command) => command.args.includes("test-without-building"))).toBe(
-        false,
-      );
-    },
-  );
-});
-
-describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", () => {
   it.each([
     ["smoke", "voice"],
     ["tests", "voice"],
@@ -288,64 +235,133 @@ describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", (
       expect(result.stdout).toContain("[apple-command] Exit 25");
     }
     const tests = commands.filter(isTestCommand);
-    expect(tests).toHaveLength(phase === "smoke" ? 1 : 2);
+    expect(tests).toHaveLength(1);
     expect(tests[0]?.args).toContain("platform=iOS Simulator,id=watch-fixture");
     expectArgs(tests[0]?.args, [
       "-collect-test-diagnostics",
       "never",
       "-resultBundlePath",
       resultBundle("OpenClawLifecycleTests"),
-      "-only-testing:OpenClawTests/ChatComposerTextViewIOSTests",
     ]);
     const lifecycleSelectors = selectors("OpenClawTests", [
+      "ChatComposerTextViewIOSTests",
       "CloudflareAccessClientTests",
       "CloudflareAccessBrowserPresenterTests",
       "CloudflareAccessTransferTests",
       "CloudflareAccessSessionStoreTests",
+      "ChatSessionsCodingTests",
       "SettingsHubTests",
       "SettingsHubVisualProofTests/testIngressAuthorizedDashboardEntryPointsLoadTheSelectedGatewayPage",
       "GatewayAccessDeviceAuthBindingTests",
       "GatewayConnectionSecurityTests",
       "QRScannerResultHandoffTests",
     ]);
-    expect(tests[0]?.args).toEqual(expect.arrayContaining(lifecycleSelectors));
-    expect(selectedTests(tests[0]!.args).join("\n")).not.toMatch(/\/(?:ESPSetup|Security2)/u);
-    expect(commands.filter((command) => command.tool === "python3")).toHaveLength(1);
+    expect(commands.filter((command) => command.tool === "node")).toHaveLength(1);
     if (phase === "smoke") {
+      expect(tests[0]?.args).toEqual(expect.arrayContaining(lifecycleSelectors));
+      expect(selectedTests(tests[0]!.args).join("\n")).not.toMatch(/\/(?:ESPSetup|Security2)/u);
       expect(commands.at(-1)).toEqual({
-        tool: "python3",
-        args: ["scripts/ios-access-restart-proof.py", "watch-fixture"],
+        tool: "node",
+        args: [".ci-harness/scripts/ios-access-restart-proof.mjs", "watch-fixture"],
         destination: "platform=iOS Simulator,id=watch-fixture",
         settings: buildSettings,
       });
       return;
     }
-    expectArgs(tests[0]?.args, [
-      ...lifecycleSelectors,
+    expect(selectedTests(tests[0]!.args)).toEqual([
+      "-only-testing:OpenClawTests",
       "-only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests",
-      "-only-testing:OpenClawTests/NodeAppModelInvokeTests",
     ]);
-    expect(selectedTests(tests[1]!.args)).toEqual([
-      "-only-testing:OpenClawUITests/OpenClawSnapshotUITests/testWatchMessageDeliveryIsReachableFromSettings",
-      "-only-testing:OpenClawUITests/BootstrapSetupFailureUITests",
+    expect(tests[0]?.args.filter((arg) => arg.startsWith("-skip-testing:"))).toEqual([
+      "-skip-testing:OpenClawTests/ChatWidgetScreenRegistryTests/`third provisional row evicts oldest and leaving chat releases remaining pages`()",
+      "-skip-testing:OpenClawTests/ESPSetupGatewayPreviewTests",
+      "-skip-testing:OpenClawTests/ESPSetupSessionTests",
+      "-skip-testing:OpenClawTests/ESPSetupWireTests",
+      "-skip-testing:OpenClawTests/Security2AdvertisementTests",
     ]);
-    const restart = commands.findIndex((command) => command.tool === "python3");
+    const restart = commands.findIndex((command) => command.tool === "node");
     expect(restart).toBeGreaterThan(commands.indexOf(tests[0]!));
-    expect(restart).toBeLessThan(commands.indexOf(tests[1]!));
+    expect(commands.at(-1)).toBe(commands[restart]);
   });
 });
 
+it.skipIf(process.platform === "win32")(
+  "reuses app test products across focused voice and lifecycle suites",
+  () => {
+    const { result, commands } = runSimulatorStep(
+      "voice",
+      [...configuredSteps, voiceStep, iosStep],
+      {
+        IOS_CI_PHASE: "tests",
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const builds = argsFor(commands, "xcodebuild").filter((args) =>
+      args.includes("build-for-testing"),
+    );
+    expect(builds.map((args) => args[args.indexOf("-scheme") + 1])).toEqual(["OpenClaw"]);
+    for (const args of builds) {
+      expect(args).toContain("generic/platform=iOS Simulator");
+    }
+    expect(commands.every((command) => command.settings === undefined)).toBe(true);
+    const tests = commands.filter(isTestCommand);
+    expect(tests).toHaveLength(2);
+    for (const test of tests) {
+      expect(test.args).toContain("test-without-building");
+      expect(test.args).not.toContain("test");
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not compile when the simulator preparation tool cannot be installed",
+  () => {
+    const { result, commands, environment } = runSimulatorStep(
+      "voice-slim-install-failed",
+      configuredSteps,
+    );
+    expect(result.status).toBe(28);
+    expect(argsFor(commands, "installer")).toHaveLength(1);
+    expect(argsFor(commands, "xcodebuild")).toHaveLength(0);
+    expect(environment).not.toContain("IOS_TEST_BUILD_PREPARED=true");
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not publish prepared products after app preparation fails",
+  () => {
+    const { result, commands, environment } = runSimulatorStep(
+      "voice-build-failed-OpenClaw",
+      [...configuredSteps, voiceStep, iosStep],
+      { IOS_CI_PHASE: "tests" },
+    );
+    expect(result.status).not.toBe(0);
+    expect(
+      argsFor(commands, "xcodebuild")
+        .filter((args) => args.includes("build-for-testing"))
+        .map((args) => args[args.indexOf("-scheme") + 1]),
+    ).toEqual(["OpenClaw"]);
+    expect(environment).not.toContain("IOS_TEST_BUILD_PREPARED=true");
+    expect(commands.filter(isTestCommand)).toHaveLength(0);
+    expect(commands.filter(startsSimulator)).toHaveLength(0);
+  },
+);
+
 describe("iOS simulator owner selection", () => {
-  it.each(["apps/swabble/Sources/SwabbleKit/Speech.swift", "scripts/lib/swift-toolchain.sh"])(
-    "selects both groups for shared owner %s",
-    (file) => {
-      const selected = resolveIosSimulatorTestSelection([file]);
-      expect(selected).toMatchObject({ voice: { selected: true }, lifecycle: { selected: true } });
-      for (const group of [selected.voice, selected.lifecycle]) {
-        expect(group.reasons.some((reason: string) => reason.includes(file))).toBe(group.selected);
-      }
-    },
-  );
+  it.each([
+    "apps/swabble/Sources/SwabbleKit/Speech.swift",
+    "scripts/ci-xcodebuild.mjs",
+    "scripts/lib/swift-toolchain.sh",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift",
+    "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatCameraFlipButton.swift",
+  ])("selects both groups for shared owner %s", (file) => {
+    const selected = resolveIosSimulatorTestSelection([file]);
+    expect(selected).toMatchObject({ voice: { selected: true }, lifecycle: { selected: true } });
+    for (const group of [selected.voice, selected.lifecycle]) {
+      expect(group.reasons.some((reason: string) => reason.includes(file))).toBe(group.selected);
+    }
+  });
 
   it("does not force full coverage for an unadmitted job", () => {
     expect(
@@ -397,9 +413,20 @@ function admittedSimulatorSteps(selection: ReturnType<typeof resolveIosSimulator
 
 it.skipIf(process.platform === "win32").each([
   { owner: "apps/ios/fastlane/Fastfile", groups: [] },
+  { owner: "scripts/ios-access-restart-proof.mjs", groups: ["lifecycle"] },
   { owner: "apps/ios/Tests/TalkModeConfigParsingTests.swift", groups: ["voice"] },
   { owner: "apps/ios/Tests/TalkTranscriptCompletionTests.swift", groups: ["voice"] },
   { owner: "apps/ios/Tests/ChatSendHydrationTests.swift", groups: ["lifecycle"] },
+  { owner: "apps/ios/Tests/ChatTypingFocusTests.swift", groups: ["lifecycle"] },
+  {
+    owner: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatSessionsCodingTests.swift",
+    groups: ["lifecycle"],
+  },
+  {
+    owner: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ToolResultIngestionTransport.swift",
+    groups: ["lifecycle"],
+  },
+  { owner: "apps/ios/UITests/OpenClawSnapshotUITests+Chat.swift", groups: ["lifecycle"] },
   { owner: "apps/ios/ThirdParty/ESPProvision/ESPProvision/ESPDevice.swift", groups: [] },
   { owner: "apps/ios/Tests/ESPSetupWireTests.swift", groups: [] },
   { owner: "apps/ios/Tests/ESPSetupSessionTests.swift", groups: [] },
@@ -414,6 +441,7 @@ it.skipIf(process.platform === "win32").each([
   const steps = admittedSimulatorSteps(selection);
   expect(steps).toContain(buildStep);
   expect(steps.includes(prepareStep)).toBe(groups.length > 0);
+  expect(steps.includes(bootStep)).toBe(groups.length > 0);
   const { result, commands, summary } = runSimulatorStep("voice-slim", steps, {
     IOS_SIMULATOR_SELECTION: JSON.stringify(selection),
   });
@@ -422,6 +450,7 @@ it.skipIf(process.platform === "win32").each([
     ({ tool, args }) => tool === "xcodebuild" && args.includes("build-for-testing"),
   );
   expect(builds).toHaveLength(1);
+  expect(commands.slice(0, commands.indexOf(builds[0]!)).some(startsSimulator)).toBe(false);
   expect(builds[0]?.settings).toBe(buildSettings);
   expect(builds[0]?.args).toContain(
     groups.length
@@ -441,6 +470,13 @@ it.skipIf(process.platform === "win32").each([
     if (owner.endsWith("/ChatComposerTextViewIOSTests.swift")) {
       expect(test.args).toContain("-only-testing:OpenClawTests/ChatComposerTextViewIOSTests");
     }
+    if (
+      owner.endsWith("/ChatSessionsCodingTests.swift") ||
+      owner.endsWith("/ToolResultIngestionTransport.swift") ||
+      owner.endsWith("/OpenClawSnapshotUITests+Chat.swift")
+    ) {
+      expect(test.args).toContain("-only-testing:OpenClawTests/ChatSessionsCodingTests");
+    }
   }
   if (!groups.length) {
     expect(commands.some(({ tool }) => ["installer", "simslim"].includes(tool))).toBe(false);
@@ -452,163 +488,14 @@ it.skipIf(process.platform === "win32").each([
 function runRestartProof(mode = "ready", format = 1, prepared = false) {
   const root = tempDirs.make("openclaw-access-restart-");
   const result = spawnSync(
-    "python3",
+    testNodeExecPath,
     [
-      "-B",
-      "-c",
-      String.raw`
-import contextlib, datetime, importlib.util, io, json, os, pathlib, plistlib, subprocess, sys
-helper, root, mode, format, prepared = sys.argv[1:]
-os.environ["IOS_TEST_BUILD_PREPARED"] = prepared
-format = int(format)
-root = pathlib.Path(root)
-os.chdir(root)
-spec = importlib.util.spec_from_file_location("restart_proof", helper)
-proof = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(proof)
-products = root / "Build Products"
-app = products / "Debug-iphonesimulator/OpenClaw.app"
-tests = app / "PlugIns/OpenClawTests.xctest"
-data = root / "app data"
-data.mkdir()
-for bundle, identifier in [(app, "test.openclaw.app"), (tests, "test.openclaw.tests")]:
-    bundle.mkdir(parents=True, exist_ok=True)
-    (bundle / "fixture").write_bytes(b"unchanged executable")
-    (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "fixture", "CFBundleIdentifier": identifier}))
-target = {"BlueprintName": "OpenClawTests", "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/OpenClaw.app",
-     "TestBundlePath": "__TESTHOST__/PlugIns/OpenClawTests.xctest", "UITargetAppPath": "unused",
-     "OnlyTestIdentifiers": ["OldSelection"], "SkipTestIdentifiers": ["AnotherSelection"],
-     "TestingEnvironmentVariables": {"DYLD_FRAMEWORK_PATH": "__TESTROOT__/Debug-iphonesimulator"}}
-document = {"OpenClawTests": target, "OpenClawLogicTests": {"BlueprintName": "OpenClawLogicTests"}}
-if format == 2:
-    document = {"TestConfigurations": [{"Name": "Default", "IsEnabled": True, "TestTargets": [
-        {"BlueprintName": "OpenClawLogicTests"}, target]}]}
-if format != 0:
-    document["__xctestrun_metadata__"] = {"FormatVersion": format}
-(products / "OpenClaw_iphonesimulator.xctestrun").write_bytes(plistlib.dumps(document))
-commands, runs, boot_timeouts = [], [], []
-booted = True
-receipt = None
-source = "a" * 40
-def run(args, capture=False, env=None, timeout=None):
-    global booted, receipt
-    commands.append(args)
-    if args[0] == "git":
-        return source
-    if "-showBuildSettings" in args:
-        return json.dumps([{"target": "OpenClaw", "buildSettings": {
-            "BUILD_DIR": str(products), "TARGET_BUILD_DIR": str(app.parent), "FULL_PRODUCT_NAME": app.name}}])
-    if "test-without-building" in args:
-        result_bundle = pathlib.Path(args[args.index("-resultBundlePath") + 1])
-        result_bundle.mkdir()
-        booted = mode == "already-booted"
-        config = plistlib.loads(pathlib.Path(args[args.index("-xctestrun") + 1]).read_bytes())
-        runs.append({"config": config, "environment": {key: value for key, value in env.items()
-            if key.startswith("TEST_RUNNER_OPENCLAW_ACCESS_RESTART_")}})
-        nonce = env["TEST_RUNNER_OPENCLAW_ACCESS_RESTART_NONCE"]
-        receipt = data / "Library/Application Support" / ("access-restart-" + nonce + ".plist")
-        if mode != "missing-handoff":
-            receipt.parent.mkdir(parents=True, exist_ok=True)
-            handoff = {"phase": "verified", "nonce": nonce, "source": source, "simulator": "simulator-fixture",
-                "installation": proof.installation_identity(app, tests, data), "seedPID": 2147483647,
-                "verifyPID": 2147483646, "seedProcessExited": True,
-                "expiresAt": datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=1)}
-            if mode == "seed-only": handoff["phase"] = "seeded"
-            if mode == "same-pid": handoff["verifyPID"] = handoff["seedPID"]
-            if mode == "unconfirmed-exit": handoff["seedProcessExited"] = False
-            if mode == "wrong-source": handoff["source"] = "b" * 40
-            if mode == "wrong-nonce": handoff["nonce"] = "foreign"
-            if mode == "wrong-receipt-device": handoff["simulator"] = "another-device"
-            if mode == "expired-control": handoff["expiresAt"] = datetime.datetime(2000, 1, 1)
-            if mode == "changed-container": handoff["installation"]["container"]["inode"] += 1
-            receipt.write_bytes(plistlib.dumps(handoff))
-        if mode == "changed-binary": (app / "fixture").write_bytes(b"replacement executable")
-        if mode == "changed-test-binary": (tests / "fixture").write_bytes(b"replacement test executable")
-        if mode == "reinstalled-same-bytes":
-            executable = tests / "fixture"
-            replacement = tests / "replacement"
-            replacement.write_bytes(executable.read_bytes())
-            replacement.replace(executable)
-        if mode == "xcodebuild-failed": raise subprocess.CalledProcessError(65, args)
-    if "xcresulttool" in args:
-        device = {"deviceId": "simulator-fixture", "deviceName": "iPhone"}
-        configuration = {"configurationId": "1", "configurationName": "Default"}
-        if "summary" in args:
-            count = 0 if mode == "zero-tests" else (2 if mode == "execution-count" else 1)
-            device_run = {"device": {**device}, "testPlanConfiguration": {**configuration},
-                "passedTests": 2, "failedTests": 0, "skippedTests": 0, "expectedFailures": 0}
-            if mode == "wrong-summary-device": device_run["device"]["deviceId"] = "foreign"
-            if mode == "wrong-summary-configuration": device_run["testPlanConfiguration"]["configurationId"] = "foreign"
-            return json.dumps({"result": "Passed", "totalTestCount": count, "passedTests": count,
-                "failedTests": 0, "skippedTests": 1 if mode == "skipped" else 0,
-                "expectedFailures": 0, "testFailures": [],
-                "devicesAndConfigurations": [device_run] * (2 if mode == "extra-summary-device" else 1)})
-        identifier = "GatewayAccessRestartTests/testAcknowledgedSignOutSurvivesProcessRestart()"
-        repetitions = [{"nodeType": "Repetition", "nodeIdentifier": str(index),
-            "name": f"Repetition {index}", "result": "Passed"} for index in (1, 2)]
-        if mode == "one-repetition": repetitions.pop()
-        if mode == "extra-repetition": repetitions.append({**repetitions[0], "nodeIdentifier": "3", "name": "Repetition 3"})
-        if mode == "duplicate-repetition": repetitions[1] = repetitions[0]
-        if mode == "missing-repetition-id": repetitions[1].pop("nodeIdentifier")
-        if mode == "failed-repetition": repetitions[1]["result"] = "Failed"
-        if mode == "skipped-repetition": repetitions[1]["result"] = "Skipped"
-        if mode == "unknown-result-shape": repetitions = []
-        if mode in ("explicit-case-runs", "extra-case-run"):
-            for repetition in repetitions:
-                repetition["children"] = [{"nodeType": "Test Case Run", "name": "Execution", "result": "Passed"}]
-        if mode == "extra-case-run": repetitions[1]["children"].append(repetitions[1]["children"][0])
-        if mode == "unscoped-execution": repetitions.append({"nodeType": "Test Case Run", "name": "Extra", "result": "Passed"})
-        if mode == "wrapped-repetition": repetitions = [{"nodeType": "Device", "nodeIdentifier": device["deviceId"],
-            "children": [{"nodeType": "Test Plan Configuration", "nodeIdentifier": "1", "children": repetitions}]}]
-        if mode == "nested-repetition": repetitions[0]["children"] = [{**repetitions[1]}]
-        if "test-details" in args:
-            assert args[-2:] == ["--test-id", identifier]
-            if mode == "wrong-device": device["deviceId"] = "another-device"
-            if mode == "wrong-configuration": configuration["configurationId"] = "foreign"
-            return json.dumps({"testIdentifier": "WrongCase" if mode == "wrong-details-case" else identifier,
-                "testResult": "Passed", "arguments": ["unexpected"] if mode == "parameterized-case" else [],
-                "devices": [device], "testPlanConfigurations": [configuration] * (2 if mode == "extra-configuration" else 1),
-                "testRuns": repetitions})
-        identifier = "WrongCase" if mode == "wrong-case" else identifier
-        if mode == "tree-repetition-mismatch": repetitions[1]["nodeIdentifier"] = "foreign"
-        case = {"nodeType": "Test Case", "nodeIdentifier": identifier, "result": "Passed", "children": repetitions}
-        bundle = {"nodeType": "Unit test bundle", "name": "WrongBundle" if mode == "wrong-bundle" else "OpenClawTests",
-            "children": [{"nodeType": "Test Suite", "name": "GatewayAccessRestartTests",
-                "children": [case] * (2 if mode == "extra-case" else 1)}]}
-        if mode == "wrong-tree-device": device["deviceId"] = "foreign"
-        if mode == "wrong-tree-configuration": configuration["configurationId"] = "foreign"
-        return json.dumps({"testNodes": [{"nodeType": "Test Plan", "name": "OpenClaw", "children": [bundle]}],
-            "devices": [device], "testPlanConfigurations": [configuration]})
-    if "bootstatus" in args:
-        assert args == ["xcrun", "simctl", "bootstatus", "simulator-fixture", "-b"]
-        boot_timeouts.append(timeout)
-        if mode == "boot-failed": raise RuntimeError("simulator boot failed")
-        booted = True
-    if "get_app_container" in args:
-        if not booted:
-            raise RuntimeError("Unable to lookup in current state: Shutdown")
-        return str(app if args[-1] == "app" else data)
-    return ""
-proof.run = run
-proof.process_exists = lambda pid: mode == "live-seed"
-error = None
-with contextlib.redirect_stdout(io.StringIO()):
-    try:
-        proof.main("simulator-fixture")
-        if mode == "rerun":
-            proof.main("simulator-fixture")
-    except Exception as failure:
-        error = str(failure)
-print(json.dumps({"error": error, "commands": commands, "runs": runs, "bootTimeouts": boot_timeouts,
-    "receiptRetained": receipt is not None and receipt.exists()}))
-`,
-      path.resolve("scripts/ios-access-restart-proof.py"),
-      root,
+      path.resolve("test/scripts/fixtures/ios-access-restart.mjs"),
       mode,
       String(format),
       String(prepared),
     ],
-    { encoding: "utf8", timeout: 5_000 },
+    { cwd: root, encoding: "utf8", timeout: 5_000 },
   );
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout) as {
@@ -716,6 +603,12 @@ describe("iOS Access process restart proof", () => {
     });
   });
 
+  it.runIf(process.platform === "darwin")("rejects a real-valued PID before JSON rounds it", () => {
+    const proof = runRestartProof("real-pid");
+    expect(proof.error).toBeTruthy();
+    expect(proof.receiptRetained).toBe(true);
+  });
+
   it.each([
     "zero-tests",
     "skipped",
@@ -748,6 +641,8 @@ describe("iOS Access process restart proof", () => {
     "missing-handoff",
     "seed-only",
     "same-pid",
+    "live-invalid-pid",
+    "string-pid",
     "live-seed",
     "unconfirmed-exit",
     "wrong-source",

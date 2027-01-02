@@ -94,7 +94,13 @@ side sends a close, then FIN. No fragmentation.
 | Silence that starts a probe    | 3 s                    |
 | Probe handshake deadline       | 5 s                    |
 | Wait between unanswered probes | 5 s                    |
+| Route check while connected    | 50-60 s, jittered      |
 | Relay-denial backoff           | 10 s doubling to 120 s |
+
+Silence means that no packets arrive, including acknowledgements of keep-alives. A connection that
+receives packets is never probed; the client only checks its route with Discovery, and closes the
+connection if the route is refused or names another K_srv. After a probe is admitted, the client
+switches to it only if the old connection is still silent. It never replays requests.
 
 A probe is a fresh connection to the same K_srv over the endpoint's existing relay
 connection; it is admitted or refused like any other connection. Open: 1 s vs 2 s keep-alive
@@ -111,6 +117,8 @@ listed in `Connection`; `Forwarded`; every `X-Forwarded-*`, `X-OpenClaw-Id-*` an
 `X-Tcid-*`; the identity headers `X-Forwarded-User`, `X-Forwarded-Email`,
 `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`, `X-OpenClaw-Scopes`, `Remote-User`,
 `X-Remote-User`; for WebSockets the `Sec-WebSocket-*` handshake headers. `Origin` is preserved.
+The child also strips client `Content-Length` and uses chunked transfer encoding for HTTP
+requests so each DATA frame and FIN determine the body sent to the Gateway.
 
 Headers the child **sets** (proposal; final names belong to the Gateway ingress contract):
 

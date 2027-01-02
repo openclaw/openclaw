@@ -1,4 +1,5 @@
 import { For, createMemo } from "solid-js";
+import { iconButtonClass } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
   Menu,
@@ -12,7 +13,6 @@ import type { UsageProps } from "./types.ts";
 
 type Choice = { value: string; label: string; title?: string };
 
-/** View settings in one Display menu: metric, chart breakdown, time zone, session scope and pin. */
 export function UsageDisplayMenu(props: { usage: UsageProps; phone: boolean }) {
   const controls = createMenuControls();
   const usage = () => props.usage;
@@ -89,7 +89,6 @@ export function UsageDisplayMenu(props: { usage: UsageProps; phone: boolean }) {
       },
       { value: "family", label: t("usage.scope.family"), title: t("usage.scope.familyHint") },
     ]),
-    // A sticky header would take too much of a phone's viewport.
     ...(props.phone
       ? []
       : [
@@ -128,8 +127,8 @@ export function UsageDisplayMenu(props: { usage: UsageProps; phone: boolean }) {
       class="usage-display-menu"
       panelClass="usage-display-menu__panel"
       triggerClass={[
-        "btn btn--sm usage-display-menu__trigger",
-        props.phone ? "usage-filter-sheet__trigger" : "btn--icon",
+        props.phone ? "btn btn--sm usage-filter-sheet__trigger" : iconButtonClass(),
+        "usage-display-menu__trigger",
       ]}
       triggerAttributes={{ title: t("usage.display.title") }}
       placement="bottom-end"

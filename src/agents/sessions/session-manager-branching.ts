@@ -2,7 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import { publishCommittedSessionIdentity } from "../../config/sessions/session-accessor.sqlite-identity.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
-import { targetDiscoveryLane } from "../../config/sessions/session-transcript-worker-resources.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -24,7 +24,6 @@ import type { SessionManagerPersistenceTarget } from "./session-manager-view-typ
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 
 export class SessionManagerBranching extends SessionManagerMetadata {
-  /** A context-only view must not rewind past omitted, user-visible entries. */
   hasLoadedTranscriptTail(entryId: string, parentId: string | null): boolean {
     this.assertTranscriptViewAvailable();
     if (this.appendMode === "side") {
@@ -106,8 +105,6 @@ export class SessionManagerBranching extends SessionManagerMetadata {
         if (node.entry.type === "label") {
           continue;
         }
-        // This is the selected path in a new session, not an inactive side branch.
-        // Its navigation controls are omitted, so copied entries must advance the leaf.
         this.ownTranscriptEntries([node.entry]);
         const branchEntry: SessionEntry = { ...node.entry, parentId: tailId };
         delete branchEntry.appendMode;
@@ -137,8 +134,6 @@ export class SessionManagerBranching extends SessionManagerMetadata {
       this.assertTranscriptWriteActive();
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const previousSessionId = this.sessionId;
-      // The source counts its active path, and its own inherited paths stay inherited;
-      // copied entries off both still count in the branch.
       const countedIds = new Set(
         [
           ...this.getBranch(),
@@ -187,8 +182,6 @@ export class SessionManagerBranching extends SessionManagerMetadata {
         parentId = labelEntry.id;
       }
 
-      // Build leaf controls on a detached tree: queued or failed persistence must
-      // never expose a new in-memory identity paired with the old durable target.
       const branch = new SessionManagerBranching(this.cwd, undefined, [
         header,
         ...branchPath.entries,
@@ -236,7 +229,7 @@ export class SessionManagerBranching extends SessionManagerMetadata {
           await restoreSessionColdTranscript(persistenceTarget, assertCurrent);
         }
         const reader = prepareSessionManagerHydration(persistenceTarget, {
-          lane: targetDiscoveryLane,
+          lane: sessionStoreLane,
         });
         const facts = await reader.readMaintenance({ operation: "version" });
         reader.assertCurrent();

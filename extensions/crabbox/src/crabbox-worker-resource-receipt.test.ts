@@ -237,7 +237,6 @@ it("refuses a different resource observed after profile setup without starting e
   expect(calls.some(({ argv }) => argv[1] === "stop")).toBe(false);
 });
 
-// Keep retained command fixtures in the existing database-worker test lane.
 describe("retained session disk lifecycle", () => {
   const NOW = 1_800_000_000_000;
   const policy: WorkerRetentionPolicy = {
@@ -446,7 +445,6 @@ describe("retained session disk lifecycle", () => {
     expect(s.calls.map(({ argv }) => argv[1])).toEqual(["providers"]);
     input.ownerBinding = "b".repeat(64);
     input.computeWindowSeconds = 1200;
-    // Missing enrollment is intentional: the allocation boundary and exact cleanup still execute.
     await expect(prepared()).rejects.toThrow("enrollment is unavailable");
     const warmup = s.calls.find(({ argv }) => argv[1] === "warmup")!.argv;
     expect(warmup).toContain("/fixture/managed-crabbox");

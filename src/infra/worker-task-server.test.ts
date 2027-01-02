@@ -16,7 +16,6 @@ const boundary = vi.hoisted(() => {
 });
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
-  // Served workers resolve SQLite facts through their host, as in a real Worker thread.
   threadId: 1,
   get parentPort() {
     return boundary.port;
@@ -83,8 +82,8 @@ async function admissionFixture() {
     port.close();
     peer.close();
   });
-  const { hasSqliteDatabaseSchemaAdmissionForPath: admit } =
-    await import("./sqlite-database-admission.js");
+  const { exchangeSqliteDatabaseAdmission } =
+    await import("./sqlite-database-admission-context.js");
   const { getSqliteDatabaseAdmissionUpstream: upstream } =
     await import("./sqlite-worker-database-admission-relay.js");
   return {
@@ -92,7 +91,6 @@ async function admissionFixture() {
     peer,
     upstream,
     close: vi.spyOn(port, "close"),
-    // Reply before publishing completion so synchronous native admission needs no worker or timer.
     exchanges: vi.spyOn(port, "postMessage").mockImplementation((message: unknown) => {
       // SAFETY: Only the production admission relay writes this private fixture port.
       const request = message as {
@@ -104,7 +102,7 @@ async function admissionFixture() {
       Atomics.store(new Int32Array(request.decision), 0, 1);
     }),
     inspect: () => {
-      admit(":memory:");
+      exchangeSqliteDatabaseAdmission(":memory:");
     },
   };
 }
@@ -240,6 +238,42 @@ it("retains admission context for asynchronous resource cleanup and successor ta
   }
 });
 
+it("closes a deleted agent's readers without waiting for the in-flight task", async () => {
+  const { port, task, serveOwnedWorkerTasks } = await workerFixture();
+  const entered = createDeferred();
+  const finishTask = createDeferred();
+  const { encodeAgentDatabaseReaderRequest: encode, isDeletedAgentDatabasePath } =
+    await import("./agent-database-readers.js");
+  serveOwnedWorkerTasks(
+    async () => {
+      entered.resolve();
+      await finishTask.promise;
+      return "catalog";
+    },
+    { closeResource: vi.fn() },
+  );
+  const deleted = resourceReceipt();
+  const maintenance = resourceReceipt();
+  const close = (key: string, resourcePort: ReturnType<typeof resourceReceipt>) =>
+    port.emit("message", { closeResource: true, key, resourcePort });
+  try {
+    const result = task(1);
+    await entered.promise;
+    const candidates = [{ path: "/synthetic/doomed.sqlite" }];
+    close(encode({ kind: "close", deleted: true, agentId: "doomed", candidates }), deleted);
+    await vi.waitFor(() => expect(deleted.postMessage).toHaveBeenCalledWith({ ok: true }, []));
+    expect(isDeletedAgentDatabasePath("/synthetic/doomed.sqlite")).toBe(true);
+    close(encode({ kind: "close", deleted: false, candidates }), maintenance);
+    finishTask.resolve();
+    await result;
+    await maintenance.closed;
+    expect(port.postMessage).toHaveBeenCalledBefore(maintenance.postMessage);
+    expect(maintenance.postMessage).toHaveBeenCalledWith({ ok: true }, []);
+  } finally {
+    finishTask.resolve();
+  }
+});
+
 it("expires a task's admission budget without poisoning its successor or resource cleanup", async () => {
   const { port, task, expectResult, serveOwnedWorkerTasks } = await workerFixture();
   const admission = await admissionFixture();
@@ -280,7 +314,6 @@ async function snapshotFixture(prefix: string) {
   const { DatabaseSync } = (await import("./node-sqlite.js")).requireNodeSqlite();
   const allocate = () => {
     const directory = staging.createSqliteSnapshotStagingDirectorySync(root);
-    // A child writes the copy in its own nested staging directory, then exits.
     const child = staging.createSqliteSnapshotStagingTokenSync(directory);
     const copy = new DatabaseSync(path.join(child.directory, "database.sqlite"));
     copy.exec("CREATE TABLE copied(value)");
@@ -307,7 +340,6 @@ it("retires a cancelled task's snapshot copy unless a live reader still holds it
     const releaseReader = staging.acquireSqliteSnapshotReadToken(held.directory);
     cancelWorkerNativeSections(new Int32Array(sections));
     expect(() => control.throwIfCancelled()).toThrow("worker task cancelled");
-    // Cleanup may reclaim the child's directory, but cancelled work mints no new owner.
     expect(() => staging.createSqliteSnapshotStagingDirectorySync(root)).toThrow(/cancelled/u);
     const removed = [
       await removeTempDirectoryAsync(idle.directory),
@@ -341,7 +373,6 @@ it("retires a task's snapshot copy after its admission budget lapses", async () 
   serveOwnedWorkerTasks(async () => {
     const { directory } = allocate();
     vi.setSystemTime(deadline + 1);
-    // The lapsed budget still refuses new work; only cleanup gets its own grace.
     expect(() => staging.createSqliteSnapshotStagingDirectorySync(root)).toThrow(/timed out/u);
     await remove(directory).then(settled.resolve, settled.reject);
   });

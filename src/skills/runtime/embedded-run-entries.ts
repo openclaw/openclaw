@@ -23,6 +23,8 @@ export async function resolveEmbeddedRunSkillEntries(params: {
   eligibility?: SkillEligibilityContext;
   skillsSnapshot?: SkillSnapshot;
   workspaceOnly?: boolean;
+  selectedSkills?: Pick<SkillEntry["skill"], "name" | "filePath">[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
   assertCurrent?: () => void;
 }): Promise<{
   shouldLoadSkillEntries: boolean;
@@ -34,8 +36,6 @@ export async function resolveEmbeddedRunSkillEntries(params: {
     !params.skillsSnapshot ||
     (Boolean(params.skillsSnapshot.prompt.trim()) && !params.skillsSnapshot.resolvedSkills);
   const config = resolveSkillRuntimeConfig(params.config);
-  // Materialized sandbox copies are the sole read root, including lazy rebuilds
-  // of hydrated library snapshots that still carry their host provenance.
   const persistedRoots =
     params.skillsSnapshot?.promptFormatVersion === WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION
       ? params.skillsSnapshot.skillRoots
@@ -53,6 +53,9 @@ export async function resolveEmbeddedRunSkillEntries(params: {
         },
   );
   let cachedSkillEntries: SkillEntry[] | undefined;
+  const selectedSkills =
+    params.selectedSkills &&
+    new Map(params.selectedSkills.map((skill) => [skill.filePath, skill.name]));
   const loadSkillEntries = async (): Promise<SkillEntry[]> => {
     if (cachedSkillEntries) {
       return cachedSkillEntries;
@@ -71,10 +74,17 @@ export async function resolveEmbeddedRunSkillEntries(params: {
       ...(params.skillsSnapshot?.skillFilter
         ? { skillFilter: params.skillsSnapshot.skillFilter }
         : {}),
-      ...(params.skillsSnapshot?.skillOverrides
-        ? { skillOverrides: params.skillsSnapshot.skillOverrides }
-        : {}),
+      skillOverrides: params.skillOverrides ?? params.skillsSnapshot?.skillOverrides,
       ...(params.workspaceOnly === true ? { workspaceOnly: true } : {}),
+      ...(selectedSkills
+        ? {
+            materializedSkillNames: selectedSkills,
+            matchesSnapshotSkill: (skill: SkillEntry["skill"]) =>
+              selectedSkills.has(skill.filePath) &&
+              (!skill.filePath.startsWith("node://") ||
+                selectedSkills.get(skill.filePath) === skill.name),
+          }
+        : {}),
     };
     preparation.assertCurrent();
     const workspaceEntries = await prepareWorkspaceSkills(
@@ -103,7 +113,6 @@ export async function resolveEmbeddedRunSkillEntries(params: {
     shouldLoadSkillEntries,
     skillEntries: shouldLoadSkillEntries ? await loadSkillEntries() : [],
     loadSkillEntries,
-    // Merged loading orders agent skills first so prompt caps keep their priority.
     preserveEntryOrder: skillRoots.executionWorkspaceDir !== undefined,
   };
 }

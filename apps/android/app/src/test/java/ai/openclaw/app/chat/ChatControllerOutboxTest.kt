@@ -2,10 +2,12 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeForegroundService
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.gateway.GatewayRequestTooLarge
 import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -37,7 +39,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import java.util.UUID
 
 private data class DeliveredSend(
   val key: String,
@@ -76,6 +77,7 @@ class ChatControllerOutboxTest {
     var claimGate: CompletableDeferred<Unit>? = null
     var deleteFailure: Throwable? = null
     var beforeDeleteIfQueued: (suspend () -> Unit)? = null
+    var beforeStoppedWrite: (suspend () -> Unit)? = null
     var deleteOnFailedStatus = false
     var loadGate: LoadGate? = null
     var onStatusUpdated: ((ChatOutboxStatus) -> Unit)? = null
@@ -131,12 +133,14 @@ class ChatControllerOutboxTest {
       gatedEpoch: Long?,
       ownerAgentId: String,
       idempotencyKey: String?,
+      mentions: List<ChatHumanMention>,
+      delivery: ChatSendDelivery,
     ): ChatOutboxEnqueueResult {
       enqueueGate?.await()
       gateways += gatewayId
       // Inject QueueFull with a small fixture; Room's actual capacity is covered by its suite.
       if (capacity < OUTBOX_MAX_QUEUED && store.load(gatewayId).size >= capacity) return ChatOutboxEnqueueResult.QueueFull
-      return store.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey)
+      return store.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey, mentions, delivery)
     }
 
     override suspend fun claimForSendingIfAttempt(
@@ -144,10 +148,12 @@ class ChatControllerOutboxTest {
       expectedAttemptVersion: Int,
       retryCount: Int,
       lastError: String?,
+      dispatchEpoch: Long?,
+      sentSessionId: String?,
     ): Int {
       claimGate?.await()
       sendingStatusUpdateFailure?.let { throw it }
-      return store.claimForSendingIfAttempt(id, expectedAttemptVersion, retryCount, lastError).also {
+      return store.claimForSendingIfAttempt(id, expectedAttemptVersion, retryCount, lastError, dispatchEpoch, sentSessionId).also {
         if (it > 0) onStatusUpdated?.invoke(ChatOutboxStatus.Sending)
       }
     }
@@ -170,6 +176,7 @@ class ChatControllerOutboxTest {
     ): Int {
       val current = rows()[id] ?: return 0
       if (current.attemptVersion != expectedAttemptVersion || (expectedStatus != null && current.status != expectedStatus)) return 0
+      if (status == ChatOutboxStatus.Stopped) beforeStoppedWrite?.invoke()
       if (status == ChatOutboxStatus.Failed && deleteOnFailedStatus) {
         store.delete(id)
         return 0
@@ -217,7 +224,13 @@ class ChatControllerOutboxTest {
    * that threw after dispatch are not echoed (their persistence is genuinely unknown).
    */
   private inner class FakeGateway {
+    private var connection = 0
+    var inputCustody = false
     var online = false
+      set(value) {
+        if (value && !field) connection++
+        field = value
+      }
     var sendFailureBeforeDispatch: Throwable? = null
     var sendFailureAfterDispatch: Throwable? = null
     var sendGate: CompletableDeferred<Unit>? = null
@@ -226,26 +239,42 @@ class ChatControllerOutboxTest {
     val settingsPatchFailures = mutableListOf<Throwable?>()
     var sendResponse: (idempotencyKey: String) -> String = { key -> """{"runId":"$key","status":"started"}""" }
     val sentIdempotencyKeys = mutableListOf<String>()
+    val sentLeaves = mutableListOf<String?>()
+    val createdChats = mutableListOf<JsonObject>()
+    val sentParams = mutableListOf<JsonObject>()
+    var sessionId = "session-1"
     val sentMessages = mutableListOf<String>()
     val sentSessionKeys = mutableListOf<String>()
     val sentAgentIds = mutableListOf<String>()
     val sentThinkingLevels = mutableListOf<String>()
+    val sentQueueModes = mutableListOf<String?>()
     val sentAttachmentFileNames = mutableListOf<List<String>>()
     val historyAgentIds = mutableListOf<String?>()
     var echoDeliveredSendsInHistory = true
     private val deliveredSends = mutableListOf<DeliveredSend>()
-    private val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
+    val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
     var historyMessagesJson = "[]"
+    var branchesJson = "[]"
+    var pendingInputsJson = "[]"
+    var offPageRunId: String? = null
+    var offPageQueued = true
+    var consumedRunId: String? = null
+    var cancelledRunId: String? = null
+    var rejectReceiptQuery = false
+    val receiptQueries = mutableListOf<JsonObject>()
+    var inFlightRunId: String? = null
+    var deltaCursor: String? = null
     val historyMessagesByAgent = mutableMapOf<String, String>()
     var metadataModelsJson = "[]"
 
     fun captureRequestLease(gatewayScope: ChatCacheScope?): GatewaySession.RequestLease? {
       if (!online) return null
+      val captured = connection
       return GatewaySession.RequestLease(
         endpointStableId = gatewayScope?.gatewayId.orEmpty(),
-        isCurrentImpl = { online },
+        isCurrentImpl = { online && connection == captured },
       ) { method, paramsJson, _, withEnqueue ->
-        if (!online) throw GatewayRequestNotEnqueued("offline")
+        if (!online || connection != captured) throw GatewayRequestNotEnqueued("connection replaced")
         withEnqueue {}
         request(method, paramsJson)
       }
@@ -257,6 +286,13 @@ class ChatControllerOutboxTest {
     ): String {
       if (!online) throw IllegalStateException("offline")
       return when (method) {
+        "sessions.create" -> {
+          val params = json.parseToJsonElement(paramsJson.orEmpty()) as JsonObject
+          assertTrue("The chat exists before its first message", params["key"]?.let { (it as JsonPrimitive).content } !in sentSessionKeys)
+          createdChats += params
+          """{"key":${params["key"]}}"""
+        }
+
         "chat.send" -> {
           sendFailureBeforeDispatch?.let { throw it }
           val params = json.parseToJsonElement(paramsJson.orEmpty()) as JsonObject
@@ -265,10 +301,13 @@ class ChatControllerOutboxTest {
           val sessionKey = (params["sessionKey"] as JsonPrimitive).content
           val agentId = (params["agentId"] as JsonPrimitive).content
           sentIdempotencyKeys += key
+          sentLeaves += (params["expectedLeafEntryId"] as? JsonPrimitive)?.content
+          sentParams += params
           sentMessages += message
           sentSessionKeys += sessionKey
           sentAgentIds += agentId
           sentThinkingLevels += (params["thinking"] as JsonPrimitive).content
+          sentQueueModes += (params["queueMode"] as? JsonPrimitive)?.content
           sentAttachmentFileNames +=
             (params["attachments"] as? JsonArray)
               ?.mapNotNull { ((it as? JsonObject)?.get("fileName") as? JsonPrimitive)?.content }
@@ -311,14 +350,43 @@ class ChatControllerOutboxTest {
             }
           val explicitJson = requestedAgentId?.let(historyMessagesByAgent::get) ?: historyMessagesJson
           val explicit = (json.parseToJsonElement(explicitJson) as JsonArray).map { it.toString() }
+          val responseSessionId = if (requestedKey?.startsWith("agent:other:") == true) "session-other" else sessionId
           val sessionInfo =
             buildJsonObject {
               put("key", JsonPrimitive(requestedKey))
               put("agentId", JsonPrimitive(requestedAgentId))
-              put("sessionId", JsonPrimitive("session-1"))
+              val saved = requestedKey == null || !isLocalChatKey(requestedKey) || deliveredSends.any { it.sessionKey == requestedKey }
+              if (saved) put("sessionId", JsonPrimitive(responseSessionId))
               sessionSettings[requestedAgentId to requestedKey]?.forEach { (key, value) -> put(key, value) }
             }
-          """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]}"""
+          val inFlightField = inFlightRunId?.let { ""","inFlightRun":{"runId":"$it","text":""}""" }.orEmpty()
+          val runIds = params?.get("inputRunIds") as? JsonArray
+          if (runIds != null) {
+            receiptQueries += checkNotNull(params)
+            if (rejectReceiptQuery) {
+              throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "invalid chat.history params: at root: unexpected property 'inputRunIds'"))
+            }
+          }
+          val queuedId = offPageRunId
+          val receipts =
+            if (consumedRunId != null && runIds?.contains(JsonPrimitive(consumedRunId)) == true) {
+              """[{"runId":"$consumedRunId","state":"consumed","consumedByEventId":"earlier-event"}]"""
+            } else if (cancelledRunId != null && runIds?.contains(JsonPrimitive(cancelledRunId)) == true) {
+              """[{"runId":"$cancelledRunId","state":"pending","cancelled":true}]"""
+            } else if (queuedId != null && runIds?.contains(JsonPrimitive(queuedId)) == true) {
+              val queued = if (offPageQueued) ""","queued":true""" else ""
+              """[{"runId":"$queuedId","state":"pending"$queued}]"""
+            } else {
+              "[]"
+            }
+          val pendingInputsField = ""","pendingInputs":{"items":$pendingInputsJson},"inputReceipts":$receipts"""
+          val deltaCursorField = deltaCursor?.let { ""","deltaCursor":"$it"""" }.orEmpty()
+          val kindField = if (params?.get("cursor") != null && deltaCursor != null) ""","kind":"delta"""" else ""
+          """{"sessionId":"$responseSessionId","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]$pendingInputsField$inFlightField$deltaCursorField$kindField}"""
+        }
+
+        "sessions.branches.list" -> {
+          """{"branches":$branchesJson}"""
         }
 
         "models.list" -> {
@@ -355,12 +423,13 @@ class ChatControllerOutboxTest {
     scope: CoroutineScope,
     gateway: FakeGateway,
     outbox: ChatCommandOutbox,
+    requestGateway: suspend (String, String?) -> String = gateway::request,
   ): ChatController =
     ChatController(
       scope = scope,
       json = json,
-      requestGateway = gateway::request,
-      gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" },
+      requestGateway = requestGateway,
+      gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" || (it == "chat-input-custody-v1" && gateway.inputCustody) },
       captureRequestLease = gateway::captureRequestLease,
       cacheScope = { ChatCacheScope(gatewayId = "gateway-test", connectionGeneration = 1L) },
       currentDefaultAgentId = { "main" },
@@ -384,7 +453,7 @@ class ChatControllerOutboxTest {
         scope = scope,
         json = json,
         requestGateway = gateway::request,
-        gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" },
+        gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" || (it == "chat-input-custody-v1" && gateway.inputCustody) },
         captureRequestLease = gateway::captureRequestLease,
         cacheScope = cacheScope,
         currentDefaultAgentId = currentDefaultAgentId,
@@ -468,10 +537,54 @@ class ChatControllerOutboxTest {
       assertEquals("offline hello", queuedRow.text)
       assertEquals(ChatOutboxStatus.Queued, queuedRow.status)
 
-      // Recreated controller (fresh process analog) republishes the durable row.
+      first.startNewChat()
+      advanceUntilIdle()
+      assertTrue(first.takeNewChatFocus(first.selectionGeneration.value))
+      val newKey = first.sessionKey.value
+      assertTrue(newKey.startsWith("agent:main:"))
+      assertTrue(first.send("Plan the trip"))
+      assertTrue(first.send("Add a map"))
+
       val second = controller()
       advanceUntilIdle()
-      assertEquals(listOf("offline hello"), second.outboxItems.value.map { it.text })
+      val pending = second.sessions.value.single { it.key == newKey }
+      assertEquals("Plan the trip", pending.localFallbackTitle)
+      assertEquals(listOf("main", newKey, newKey), second.outboxItems.value.map { it.sessionKey })
+      gateway.online = true
+      second.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf("offline hello", "Plan the trip", "Add a map"), gateway.sentMessages)
+      assertEquals(listOf("main", newKey, newKey), gateway.sentSessionKeys)
+      val created = gateway.createdChats.single()
+      assertEquals(listOf(newKey, newKey, "main"), listOf("key", "idempotencyKey", "parentSessionKey").map { (created[it] as JsonPrimitive).content })
+      assertTrue(second.outboxItems.value.isEmpty())
+    }
+
+  @Test
+  fun newChatReachesTheGatewayOnlyWithItsFirstMessage() =
+    outboxTest {
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+
+      assertTrue(chat.startNewChat())
+      advanceUntilIdle()
+      assertTrue(chat.isUnsentLocalChat())
+      assertTrue(chat.openLocalChat("scout"))
+      advanceUntilIdle()
+      assertTrue(chat.sessionKey.value.startsWith("agent:scout:"))
+      assertTrue(chat.openLocalChat("main"))
+      advanceUntilIdle()
+      assertTrue(gateway.createdChats.isEmpty())
+
+      val key = chat.sessionKey.value
+      assertTrue(chat.send("Plan the trip"))
+      advanceUntilIdle()
+      assertEquals(listOf(key), gateway.sentSessionKeys)
+      val created = gateway.createdChats.single()
+      assertEquals(listOf(key, "main"), listOf("key", "parentSessionKey").map { (created[it] as JsonPrimitive).content })
     }
 
   @Test
@@ -498,6 +611,47 @@ class ChatControllerOutboxTest {
       assertEquals(listOf("agent:main:main", "agent:main:main", "agent:main:main"), gateway.sentSessionKeys)
       assertEquals(listOf("high", "off", "off"), gateway.sentThinkingLevels)
       assertTrue(chat.outboxItems.value.isEmpty())
+    }
+
+  @Test
+  fun offlineMessagesFollowTheConfirmedTurnAfterReceiptSupportChanges() =
+    outboxTest {
+      val key = "agent:main:main"
+
+      fun history(
+        leaf: String,
+        message: String,
+      ) {
+        gateway.sessionSettings["main" to key] = buildJsonObject { put("activeLeafEntryId", JsonPrimitive(leaf)) }
+        gateway.branchesJson = """[{"leafEntryId":"$leaf","headline":"Current","messageCount":1,"active":true}]"""
+        gateway.historyMessagesJson = message
+      }
+
+      gateway.online = true
+      gateway.inputCustody = true
+      gateway.echoDeliveredSendsInHistory = false
+      history("old-tip", "[]")
+      val chat = controller()
+      chat.load(key)
+      runCurrent()
+      chat.sendMessageAwaitAcceptance("first", "off", emptyList())
+      gateway.consumedRunId = gateway.sentIdempotencyKeys.single()
+      history("earlier-event", "[]")
+      chat.handleGatewayEvent("session.message", """{"sessionKey":"$key","agentId":"main","phase":"message"}""")
+      runCurrent()
+      assertTrue(outbox.rows().isEmpty())
+      gateway.online = false
+      chat.onDisconnected("Offline")
+      for (text in listOf("second", "third")) chat.sendMessageAwaitAcceptance(text, "off", emptyList())
+      val ids = outbox.rows().values.map { it.id }
+      assertEquals(2, ids.size)
+      gateway.inputCustody = false
+      gateway.online = true
+      history("reply", """[{"role":"user","content":"first","timestamp":1,"__openclaw":{"id":"earlier-event"}}]""")
+      chat.handleGatewayEvent("health", null)
+      runCurrent()
+      assertEquals(listOf("first", "second", "third"), gateway.sentMessages)
+      assertEquals(ids, gateway.sentIdempotencyKeys.drop(1))
     }
 
   @Test
@@ -585,9 +739,18 @@ class ChatControllerOutboxTest {
       for (status in listOf("started", "in_flight", "ok")) {
         val gateway = FakeGateway()
         val outbox = TestCommandOutbox(this)
-        val chat = controller(this, gateway, outbox)
+        val historyAfterAck = CompletableDeferred<Unit>()
+        val releaseHistory = CompletableDeferred<Unit>()
+        val chat =
+          controller(backgroundScope, gateway, outbox) { method, params ->
+            if (method == "chat.history" && gateway.sentMessages.isNotEmpty()) {
+              historyAfterAck.complete(Unit)
+              releaseHistory.await()
+            }
+            gateway.request(method, params)
+          }
         chat.load("main")
-        advanceUntilIdle()
+        runCurrent()
         chat.sendMessageAwaitAcceptance(
           message = status,
           thinkingLevel = "off",
@@ -596,9 +759,19 @@ class ChatControllerOutboxTest {
 
         gateway.online = true
         gateway.sendResponse = { key -> """{"runId":"$key","status":"$status"}""" }
-        chat.handleGatewayEvent("health", null)
-        advanceUntilIdle()
-
+        val beforeAckTime = testScheduler.currentTime
+        try {
+          chat.handleGatewayEvent("health", null)
+          runCurrent()
+          historyAfterAck.await()
+          assertEquals("ACK settlement must not wait for recovery", beforeAckTime, testScheduler.currentTime)
+          assertEquals(if (status == "ok") 0 else 1, chat.pendingRunCount.value)
+          assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+        } finally {
+          releaseHistory.complete(Unit)
+        }
+        runCurrent()
+        chat.outboxItems.first { it.isEmpty() }
         assertEquals(listOf(status), gateway.sentMessages)
         assertTrue(chat.outboxItems.value.isEmpty())
       }
@@ -938,7 +1111,7 @@ class ChatControllerOutboxTest {
         advanceUntilIdle()
         gateway.sendFailureAfterDispatch =
           GatewayRequestRejected(
-            GatewaySession.ErrorShape(
+            ErrorShape(
               code = "UNAVAILABLE",
               message = "Gateway is restarting",
               details =
@@ -987,7 +1160,7 @@ class ChatControllerOutboxTest {
 
       gateway.online = true
       gateway.sendFailureAfterDispatch =
-        GatewayRequestRejected(GatewaySession.ErrorShape(code = "UNAVAILABLE", message = "cached run failed"))
+        GatewayRequestRejected(ErrorShape(code = "UNAVAILABLE", message = "cached run failed"))
       first.handleGatewayEvent("health", null)
       advanceUntilIdle()
 
@@ -1011,6 +1184,67 @@ class ChatControllerOutboxTest {
       advanceUntilIdle()
       assertEquals(listOf(ambiguous.id, ambiguous.id), gateway.sentIdempotencyKeys)
       assertTrue(restarted.outboxItems.value.isEmpty())
+    }
+
+  @Test
+  fun stoppedInputsStayVisibleWithoutResending() =
+    outboxTest {
+      seed("in-history", "in-history", System.currentTimeMillis(), status = ChatOutboxStatus.Accepted)
+      outbox.load("gateway-test")
+      outbox.confirmBranchChange("gateway-test", ChatOutboxScope("main", "main"), "new-leaf", OUTBOX_BRANCH_CHANGED_ERROR)
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      assertTrue(
+        chat.outboxItems.value
+          .single()
+          .parkedWasAccepted,
+      )
+
+      seed("not-in-history", "not-in-history", System.currentTimeMillis(), status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+      val writingStop = CompletableDeferred<Unit>()
+      val releaseStop = CompletableDeferred<Unit>()
+      outbox.beforeStoppedWrite = {
+        writingStop.complete(Unit)
+        releaseStop.await()
+      }
+      gateway.pendingInputsJson = """[{"runId":"in-history","state":"cancelled","endCause":"user-stop"}]"""
+      chat.refresh()
+      writingStop.await()
+      chat.retryOutboxCommand("in-history")
+      runCurrent()
+      releaseStop.complete(Unit)
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Stopped, outbox.rows().getValue("in-history").status)
+      assertEquals(ChatOutboxStatus.Failed, outbox.statusFor("not-in-history"))
+
+      gateway.sendFailureAfterDispatch =
+        GatewayRequestRejected(
+          ErrorShape("INVALID_REQUEST", "cancelled", GatewayErrorDetails(null, false, null, reason = "chat-input-cancelled", endCause = "user-stop")),
+        )
+      chat.retryOutboxCommand("not-in-history")
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Stopped, outbox.statusFor("not-in-history"))
+      assertEquals(listOf("not-in-history"), gateway.sentIdempotencyKeys)
+
+      gateway.sendFailureAfterDispatch = null
+      gateway.inputCustody = true
+      gateway.cancelledRunId = "off-page"
+      val now = System.currentTimeMillis()
+      seed("off-page", "cancelled", now, status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+      seed("rejected", "invalid", now + 1)
+      seed("next", "next", now + 2)
+      gateway.sendResponse = { key ->
+        if (key == "rejected") throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "invalid message"))
+        """{"runId":"$key","status":"ok"}"""
+      }
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      val rows = outbox.rows()
+      assertTrue(rows.getValue("off-page").canRetry)
+      assertTrue(rows.getValue("rejected").canRetry)
+      assertEquals(listOf("not-in-history", "rejected", "next"), gateway.sentIdempotencyKeys)
     }
 
   @Test
@@ -1138,8 +1372,304 @@ class ChatControllerOutboxTest {
       assertEquals(ChatOutboxStatus.Failed, failed.status)
     }
 
+  private suspend fun OutboxScenario.loseAckOfQueuedSend(
+    message: String,
+    openedChat: String? = null,
+  ): Pair<ChatController, String> {
+    gateway.inputCustody = true
+    gateway.online = true
+    val chat = controller()
+    chat.load("main")
+    advanceUntilIdle()
+    gateway.online = false
+    chat.onDisconnected("Offline")
+    advanceUntilIdle()
+    chat.sendMessageAwaitAcceptance(message = message, thinkingLevel = "off", attachments = emptyList())
+    advanceUntilIdle()
+    val id = outbox.rows().keys.single()
+    assertTrue(gateway.sentMessages.isEmpty())
+    openedChat?.let { chat.switchSession(it) }
+
+    gateway.online = true
+    gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
+    chat.handleGatewayEvent("health", null)
+    advanceUntilIdle()
+    assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+    return chat to id
+  }
+
   @Test
-  fun droppedAckFailsUnconfirmedAndNeverReplaysUntilExplicitRetry() =
+  fun lostMessageIsSentAgainAsTheSameRequest() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id, id), gateway.sentIdempotencyKeys)
+      assertEquals(gateway.sentParams.first(), gateway.sentParams.last())
+      assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun laterMessageWaitsForOneTheGatewayMayNotHave() =
+    outboxTest {
+      gateway.inputCustody = true
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
+      assertTrue(chat.send("first"))
+      runCurrent()
+      gateway.sendFailureAfterDispatch = null
+      assertTrue(chat.send("second"))
+      advanceUntilIdle()
+      assertEquals(listOf("first", "first", "second"), gateway.sentMessages)
+      assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun lostMessageIsSentAgainWhileAnotherChatIsOpen() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once", openedChat = "agent:other:main")
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      assertEquals("session-1", outbox.rows()[id]?.sentSessionId)
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id, id), gateway.sentIdempotencyKeys)
+      assertEquals(gateway.sentParams.first(), gateway.sentParams.last())
+      assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun lostMessageIsNotSentIntoAReplacedSessionWhileAnotherChatIsOpen() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once", openedChat = "agent:other:main")
+      gateway.sessionId = "session-2"
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+    }
+
+  @Test
+  fun preparedResendStopsWhenItsChatIsResetWhileAnotherChatIsOpen() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      gateway.sendFailureAfterDispatch = null
+      gateway.settingsPatchStarted = CompletableDeferred()
+      gateway.settingsPatchGate = CompletableDeferred()
+      chat.setSessionModel("main", "openai/gpt-5.6-sol")
+      gateway.settingsPatchStarted?.await()
+      chat.switchSession("agent:other:main")
+      chat.handleGatewayEvent("health", null)
+      advanceTimeBy(3_000)
+      runCurrent()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      gateway.sessionId = "session-2"
+      chat.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"reset","sessionKey":"main","agentId":"main","session":{"key":"main","sessionId":"session-2"}}""",
+      )
+      runCurrent()
+      gateway.settingsPatchGate?.complete(Unit)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+    }
+
+  @Test
+  fun messageTheGatewayAlreadyHasIsNotSentAgain() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      gateway.consumedRunId = id
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun lostMessageIsNotSentIntoAReplacedSession() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      gateway.sessionId = "session-2"
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+    }
+
+  private suspend fun OutboxScenario.stopBeforeResend(
+    chat: ChatController,
+    id: String,
+  ) {
+    gateway.sendFailureAfterDispatch = GatewayRequestNotEnqueued("socket closed")
+    chat.handleGatewayEvent("health", null)
+    advanceUntilIdle()
+    assertEquals(listOf(id, id), gateway.sentIdempotencyKeys)
+    gateway.sentIdempotencyKeys.clear()
+    gateway.online = false
+    chat.onDisconnected("Offline")
+    advanceUntilIdle()
+    gateway.sendFailureAfterDispatch = null
+  }
+
+  @Test
+  fun waitingResendIsNotSentIntoAReplacedSession() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      stopBeforeResend(chat, id)
+      gateway.sessionId = "session-2"
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(gateway.sentIdempotencyKeys.isEmpty())
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+    }
+
+  @Test
+  fun waitingResendIsNotSentIntoAReplacedSessionWhileAnotherChatIsOpen() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      stopBeforeResend(chat, id)
+      chat.switchSession("agent:other:main")
+      gateway.sessionId = "session-2"
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(gateway.sentIdempotencyKeys.isEmpty())
+    }
+
+  @Test
+  fun waitingResendIsNotSentOnceTheGatewayHasTheMessage() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      gateway.echoDeliveredSendsInHistory = false
+      stopBeforeResend(chat, id)
+      gateway.consumedRunId = id
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(gateway.sentIdempotencyKeys.isEmpty())
+    }
+
+  @Test
+  fun messageTheGatewayStillHoldsIsNotSentAgain() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      gateway.offPageRunId = id
+      gateway.offPageQueued = false
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+    }
+
+  @Test
+  fun unconfirmedSlashCommandIsNeverSentAgain() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("/btw what time is it")
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+      gateway.sendFailureAfterDispatch = null
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+    }
+
+  @Test
+  fun preparedResendStopsWhenTheGatewayReportsTheQueuedMessage() = checkPreparedResendStops(queued = true)
+
+  @Test
+  fun preparedResendStopsWhenTheGatewayReportsThePendingMessage() = checkPreparedResendStops(queued = false)
+
+  private fun checkPreparedResendStops(queued: Boolean) =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      gateway.echoDeliveredSendsInHistory = false
+      gateway.sendFailureAfterDispatch = null
+      gateway.settingsPatchStarted = CompletableDeferred()
+      gateway.settingsPatchGate = CompletableDeferred()
+      chat.setSessionModel("main", "openai/gpt-5.6-sol")
+      gateway.settingsPatchStarted?.await()
+      chat.handleGatewayEvent("health", null)
+      advanceTimeBy(3_000)
+      runCurrent()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+
+      gateway.offPageRunId = id
+      gateway.offPageQueued = queued
+      chat.refresh()
+      runCurrent()
+      gateway.settingsPatchGate?.complete(Unit)
+      advanceTimeBy(3_000)
+      runCurrent()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+
+      gateway.offPageRunId = null
+      gateway.consumedRunId = id
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      if (queued) assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun resendsThatNeverLeaveThePhoneDoNotUseUpTheLimit() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      gateway.echoDeliveredSendsInHistory = false
+      repeat(7) {
+        gateway.sendFailureAfterDispatch = GatewayRequestNotEnqueued("socket closed")
+        chat.handleGatewayEvent("health", null)
+        advanceUntilIdle()
+        gateway.online = false
+        chat.onDisconnected("Offline")
+        advanceUntilIdle()
+        gateway.online = true
+      }
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      gateway.sendFailureAfterDispatch = null
+      gateway.echoDeliveredSendsInHistory = true
+      gateway.sentIdempotencyKeys.clear()
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+    }
+
+  @Test
+  fun missingReceiptIsSentAgainAndThenLeftToTheUser() =
+    outboxTest {
+      gateway.inputCustody = true
+      gateway.online = true
+      gateway.echoDeliveredSendsInHistory = false
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      chat.sendMessageAwaitAcceptance(message = "never recorded", thinkingLevel = "off", attachments = emptyList())
+      repeat(20) {
+        advanceUntilIdle()
+        chat.handleGatewayEvent("health", null)
+      }
+      advanceUntilIdle()
+
+      assertEquals(1, gateway.sentIdempotencyKeys.toSet().size)
+      assertEquals(6, gateway.sentIdempotencyKeys.size)
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+    }
+
+  @Test
+  fun droppedAckOnAnOlderGatewayWaitsForExplicitRetry() =
     outboxTest {
       val first = controller()
       first.load("main")
@@ -1171,10 +1701,39 @@ class ChatControllerOutboxTest {
       assertEquals(1, gateway.sentMessages.size)
       assertEquals(ChatOutboxStatus.Failed, restarted.singleOutboxStatus())
 
+      // Checking an unconfirmed message neither resends it nor lets it be rewritten.
+      assertEquals(ChatDeliveryCheck.NotFound, restarted.checkDelivery(ambiguous.id))
+      restarted.retryOutboxCommand(ambiguous.id, "rewritten")
+      advanceUntilIdle()
+      assertEquals(1, gateway.sentMessages.size)
+      assertEquals(ChatOutboxStatus.Failed, restarted.singleOutboxStatus())
+
       restarted.retryOutboxCommand(ambiguous.id)
       advanceUntilIdle()
       assertEquals(listOf(ambiguous.id, ambiguous.id), gateway.sentIdempotencyKeys)
       assertTrue(restarted.outboxItems.value.isEmpty())
+    }
+
+  @Test
+  fun refusedMessageIsEditedAndSentOnceAsANewRequest() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      chat.load("agent:main:main")
+      advanceUntilIdle()
+      gateway.sendFailureBeforeDispatch = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "message refused"))
+      chat.sendMessageAwaitAcceptance("too long", "off", emptyList())
+      advanceUntilIdle()
+      val refused = chat.outboxItems.value.single()
+      assertEquals(ChatOutboxStatus.Failed, refused.status)
+      assertFalse(refused.deliveryUncertain)
+
+      gateway.sendFailureBeforeDispatch = null
+      chat.retryOutboxCommand(refused.id, "shorter")
+      advanceUntilIdle()
+      assertEquals(listOf("shorter"), gateway.sentMessages)
+      assertFalse("The Gateway would repeat its refusal for the old ID", refused.id in gateway.sentIdempotencyKeys)
+      assertTrue(chat.outboxItems.value.isEmpty())
     }
 
   @Test
@@ -1409,6 +1968,7 @@ class ChatControllerOutboxTest {
       // Recent timestamp: startup recovery must surface this row before any retry decision.
       seed(
         id = "interrupted",
+        sessionKey = "agent:main:other",
         text = "crashed mid-send",
         createdAtMs = System.currentTimeMillis(),
         status = ChatOutboxStatus.Sending,
@@ -1423,6 +1983,34 @@ class ChatControllerOutboxTest {
       assertEquals(ChatOutboxStatus.Failed, recovered.status)
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, recovered.lastError)
       assertEquals(1, recovered.retryCount)
+
+      seed(id = "next", sessionKey = "agent:main:other", text = "follow up", createdAtMs = recovered.createdAtMs + 1)
+      gateway.inputCustody = true
+      gateway.online = true
+      gateway.offPageRunId = recovered.id
+      gateway.offPageQueued = false
+      chat.handleGatewayEvent("health", null)
+      runCurrent()
+      assertTrue(gateway.sentMessages.isEmpty())
+
+      gateway.offPageRunId = null
+      gateway.consumedRunId = recovered.id
+      gateway.historyMessagesJson = """[{"role":"assistant","content":"later","timestamp":2,"__openclaw":{"id":"later"}}]"""
+      gateway.branchesJson = """[{"leafEntryId":"later","headline":"Current","messageCount":2,"active":true}]"""
+      gateway.sendFailureAfterDispatch =
+        GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "branch changed", GatewayErrorDetails(null, false, null, reason = "active-leaf-changed")))
+      advanceUntilIdle()
+      assertEquals(listOf("earlier-event"), gateway.sentLeaves)
+      val parked = chat.outboxItems.value.single()
+      assertEquals("follow up", parked.text)
+      assertEquals(OUTBOX_BRANCH_CHANGED_ERROR, chatOutboxDisplayError(parked.lastError))
+
+      gateway.sendFailureAfterDispatch = null
+      gateway.sendResponse = { key -> """{"runId":"$key","status":"ok"}""" }
+      chat.retryOutboxCommand(parked.id)
+      advanceUntilIdle()
+      assertEquals(listOf("earlier-event", "later"), gateway.sentLeaves)
+      assertTrue(chat.outboxItems.value.isEmpty())
     }
 
   @Test
@@ -1851,63 +2439,139 @@ class ChatControllerOutboxTest {
     }
 
   @Test
-  fun gatedCommandRowsParkAcrossReconnectAndSendOnlyOnExplicitRetry() =
+  fun queuedCommandsThatDoNotRenameAutoSendOnReconnect() =
     outboxTest {
-      var generation = 1L
-      val chat = controller(cacheScope = { ChatCacheScope(gatewayId = "gateway-test", connectionGeneration = generation) })
+      val chat = controller()
       chat.load("main")
       advanceUntilIdle()
+      // Older clients recorded a socket epoch even for plugins and read-only commands.
+      seed(id = "old-command", text = "/help", createdAtMs = System.currentTimeMillis() - 1000L, gatedEpoch = 5L)
+      assertTrue(chat.sendMessageAwaitAcceptance(message = "/name", thinkingLevel = "off", attachments = emptyList()))
 
-      // A slash command captured offline is connection-gated to the epoch that captured it.
-      chat.sendMessageAwaitAcceptance(message = "/clear", thinkingLevel = "off", attachments = emptyList())
-      val row = outbox.rows().values.single()
-      assertEquals(1L, row.gatedEpoch)
-
-      // Reconnecting bumps the connection epoch, so the command parks instead of replaying.
-      generation = 2L
       gateway.online = true
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
-      val parked = outbox.rows().values.single()
-      assertEquals(ChatOutboxStatus.Failed, parked.status)
-      assertEquals(OUTBOX_CONNECTION_CHANGED_ERROR, parked.lastError)
-      assertTrue(gateway.sentMessages.isEmpty())
-
-      // An explicit retry while connected re-arms the row for the live epoch and sends it.
-      chat.retryOutboxCommand(parked.id)
-      advanceUntilIdle()
-      assertEquals(listOf("/clear"), gateway.sentMessages)
-      assertTrue(chat.outboxItems.value.isEmpty())
+      assertEquals(listOf("/help", "/name"), gateway.sentMessages)
     }
 
   @Test
-  fun directSlashSendParksWhenReconnectLandsBeforeDispatch() =
+  fun lateSideAnswerResolvesQuestionFirstSentAfterReconnect() =
     outboxTest {
-      var generation = 1L
-      val chat = controller(cacheScope = { ChatCacheScope(gatewayId = "gateway-test", connectionGeneration = generation) })
-      gateway.online = true
-      chat.load("main")
+      val key = "agent:main:side"
+      var epoch = 1L
+      val chat = controller(cacheScope = { ChatCacheScope("gateway-test", epoch) })
+      chat.load(key)
       advanceUntilIdle()
+      assertTrue(chat.send("/btw what changed?"))
+      val rowId =
+        outbox
+          .rows()
+          .values
+          .single()
+          .id
 
-      // Hold the direct dispatch at its durable claim, then reconnect underneath it. The
-      // command was captured under epoch 1 and must not auto-send on the new connection.
+      epoch++
+      gateway.online = true
+      gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(rowId), gateway.sentIdempotencyKeys)
+      assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue(rowId).lastError)
+
+      chat.handleGatewayEvent("chat.side_result", """{"kind":"btw","sessionKey":"$key","runId":"$rowId","text":"The build passed."}""")
+      advanceUntilIdle()
+      assertEquals(
+        "The build passed.",
+        chat.sideAnswers.value[
+          chat.messages.value
+            .single()
+            .id,
+        ],
+      )
+      assertTrue(outbox.rows().isEmpty())
+      assertEquals(listOf(rowId), gateway.sentIdempotencyKeys)
+    }
+
+  @Test
+  fun queuedRenameSendsWhenManualNameIsUnchangedOrAlreadyDesired() =
+    outboxTest {
+      val key = "agent:main:rename"
+      val chat = controller()
+      gateway.online = true
+      chat.load(key)
+      advanceUntilIdle()
+      for (current in listOf(null, "Wanted")) {
+        gateway.online = false
+        chat.onDisconnected("offline")
+        assertTrue(chat.send("/NAME: Wanted"))
+        assertEquals(
+          ChatOutboxStatus.Queued,
+          outbox
+            .rows()
+            .values
+            .single()
+            .status,
+        )
+        gateway.sessionSettings["main" to key] = buildJsonObject { current?.let { put("label", JsonPrimitive(it)) } }
+        gateway.online = true
+        chat.handleGatewayEvent("health", null)
+        advanceUntilIdle()
+        assertTrue(outbox.rows().isEmpty())
+      }
+      assertEquals(listOf("/NAME: Wanted", "/NAME: Wanted"), gateway.sentMessages)
+    }
+
+  @Test
+  fun reconnectDuringOnlineRenameClaimChecksTheNewTitleBeforeSending() =
+    outboxTest {
+      val key = "agent:main:rename"
+      val chat = controller()
+      gateway.online = true
+      chat.load(key)
+      advanceUntilIdle()
       outbox.claimGate = CompletableDeferred()
-      var accepted: Boolean? = null
-      val send =
-        launch {
-          accepted = chat.sendMessageAwaitAcceptance(message = "/clear", thinkingLevel = "off", attachments = emptyList())
-        }
+      val send = launch { assertTrue(chat.send("/name Wanted")) }
       runCurrent()
-      generation = 2L
+      gateway.online = false
+      chat.onDisconnected("offline")
+      gateway.sessionSettings["main" to key] = buildJsonObject { put("label", JsonPrimitive("Desktop")) }
+      gateway.online = true
       outbox.claimGate?.complete(Unit)
       send.join()
+      chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
-
-      assertEquals(true, accepted)
       assertTrue(gateway.sentMessages.isEmpty())
-      val parked = outbox.rows().values.single()
-      assertEquals(ChatOutboxStatus.Failed, parked.status)
-      assertEquals(OUTBOX_CONNECTION_CHANGED_ERROR, parked.lastError)
+      assertEquals(
+        OUTBOX_RENAME_CHANGED_ERROR,
+        outbox
+          .rows()
+          .values
+          .single()
+          .lastError,
+      )
+    }
+
+  @Test
+  fun restoredRenameNeedsRetryEvenWithFreshHistory() =
+    outboxTest {
+      val key = "agent:main:rename"
+      seed(id = "restored", text = "/name Offline", sessionKey = key, createdAtMs = System.currentTimeMillis())
+      val chat = controller()
+      gateway.online = true
+      chat.load(key)
+      advanceUntilIdle()
+      assertEquals(OUTBOX_RENAME_UNVERIFIED_ERROR, outbox.rows().getValue("restored").lastError)
+      assertTrue(gateway.sentMessages.isEmpty())
+      gateway.online = false
+      chat.onDisconnected("offline")
+      chat.retryOutboxCommand("restored")
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Queued, outbox.rows().getValue("restored").status)
+      assertTrue(gateway.sentMessages.isEmpty())
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf("restored"), gateway.sentIdempotencyKeys)
     }
 
   @Test
@@ -1950,6 +2614,90 @@ class ChatControllerOutboxTest {
       assertTrue(chat.messages.value.any { message -> message.content.any { it.text == "captured main turn" } })
       assertEquals(1, chat.pendingRunCount.value)
       assertNull(chat.errorText.value)
+    }
+
+  @Test
+  fun waitingMessagesLeaveOneAtATimeWithTheirLatestText() =
+    outboxTest {
+      gateway.inputCustody = true
+      val chat = controller()
+      gateway.echoDeliveredSendsInHistory = false
+      chat.load("agent:main:main")
+      runCurrent()
+      for (text in listOf("first", "second", "third", "fourth", "fifth")) assertTrue(chat.sendMessageAwaitAcceptance(text, "off", emptyList()))
+
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      runCurrent()
+      assertEquals(listOf("first"), gateway.sentMessages)
+
+      val waiting = chat.outboxItems.value.filter { it.status == ChatOutboxStatus.Queued }
+      assertTrue(chat.editQueuedMessage(waiting.first().id, "second, edited"))
+      assertFalse(chat.editQueuedMessage(gateway.sentIdempotencyKeys.single(), "too late"))
+      runCurrent()
+      assertEquals(listOf("first"), gateway.sentMessages)
+
+      fun recordSentMessages() {
+        gateway.historyMessagesJson =
+          gateway.sentMessages
+            .zip(gateway.sentIdempotencyKeys) { text, key -> """{"role":"user","content":"$text","timestamp":1,"idempotencyKey":"$key:user"}""" }
+            .joinToString(",", "[", "]")
+      }
+
+      // A finished reply and a stopped one each release exactly the next message.
+      recordSentMessages()
+      chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[0], 1))
+      runCurrent()
+      assertEquals(listOf("first", "second, edited"), gateway.sentMessages)
+      recordSentMessages()
+      chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[1], 1, state = "aborted"))
+      runCurrent()
+      assertEquals(listOf("first", "second, edited", "third"), gateway.sentMessages)
+
+      // An older Gateway cannot confirm receipt, so what still waits leaves at once, in order.
+      gateway.inputCustody = false
+      chat.handleGatewayEvent("health", null)
+      runCurrent()
+      assertEquals(listOf("first", "second, edited", "third", "fourth", "fifth"), gateway.sentMessages)
+    }
+
+  @Test
+  fun sendReachesTheRunningReplyOrWaitsForItAsChosen() =
+    outboxTest {
+      gateway.inputCustody = true
+      var chat = controller()
+      gateway.online = true
+      gateway.echoDeliveredSendsInHistory = false
+      chat.load("agent:main:main")
+      runCurrent()
+
+      suspend fun send(
+        text: String,
+        mode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+      ) = assertTrue(chat.sendMessageAwaitAcceptance(text, "off", emptyList(), followUpMode = mode))
+
+      send("question")
+      send("default")
+      send("later", ChatFollowUpMode.WaitForReply)
+      send("behind the queue")
+      send("now", ChatFollowUpMode.SendNow)
+      send("/status")
+      runCurrent()
+      // Automatic leaves the choice to the chat; only an explicit choice names a mode.
+      assertEquals(listOf("question" to null, "default" to null, "now" to "steer", "/status" to null), gateway.sentMessages.zip(gateway.sentQueueModes))
+
+      // The choice belongs to the message, so it survives the app being closed.
+      gateway.inFlightRunId = gateway.sentIdempotencyKeys.first()
+      chat = controller()
+      chat.load("agent:main:main")
+      runCurrent()
+      assertEquals(
+        listOf("later" to "followup", "behind the queue" to null),
+        chat.outboxItems.value
+          .filter { it.status == ChatOutboxStatus.Queued }
+          .map { it.text to it.delivery.queueMode },
+      )
+      gateway.inFlightRunId = null
     }
 
   @Test
@@ -1998,6 +2746,7 @@ class ChatControllerOutboxTest {
       chat.load("agent:main:main")
       advanceUntilIdle()
 
+      var saved = false
       val send =
         async {
           chat.sendMessageAwaitAcceptance(
@@ -2010,9 +2759,11 @@ class ChatControllerOutboxTest {
                 agentId = "main",
                 sessionKey = "agent:main:main",
               ),
+            onSaved = { saved = true },
           )
         }
       runCurrent()
+      assertTrue("The editor is free before the Gateway answers", saved)
       chat.switchSession("agent:other:main")
       gateway.sendGate?.complete(Unit)
       assertTrue(send.await())
@@ -2083,6 +2834,91 @@ class ChatControllerOutboxTest {
       assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
       chat.switchSession("agent:main:main")
       assertEquals(0, chat.pendingRunCount.value)
+    }
+
+  @Test
+  fun queuedSendSurvivesLeavingItsChatUntilTheGatewaySettlesIt() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.echoDeliveredSendsInHistory = false
+      gateway.inFlightRunId = "earlier-run"
+      chat.load("agent:main:main")
+      runCurrent()
+
+      assertTrue(chat.sendMessageAwaitAcceptance("queued then hidden", "off", emptyList()))
+      runCurrent()
+      val queuedId = gateway.sentIdempotencyKeys.single()
+      gateway.offPageRunId = queuedId
+
+      chat.switchSession("agent:other:main")
+      gateway.receiptQueries.clear()
+      advanceTimeBy(240_002)
+      runCurrent()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      assertTrue(gateway.receiptQueries.any { it["sessionKey"] == JsonPrimitive("agent:main:main") })
+
+      chat.switchSession("agent:main:main")
+      runCurrent()
+      assertEquals(1, chat.pendingRunCount.value)
+      assertTrue(chat.messages.value.any { message -> message.content.any { it.text == "queued then hidden" } })
+      assertTrue(chat.sendMessageAwaitAcceptance("next message", "off", emptyList()))
+      runCurrent()
+      assertEquals(listOf("queued then hidden", "next message"), gateway.sentMessages)
+
+      chat.switchSession("agent:other:main")
+      gateway.inFlightRunId = null
+      gateway.offPageRunId = null
+      gateway.consumedRunId = queuedId
+      advanceTimeBy(120_001)
+      runCurrent()
+      val dropped = outbox.rows().values.single()
+      assertEquals("next message", dropped.text)
+      assertEquals(ChatOutboxStatus.Failed, dropped.status)
+
+      chat.switchSession("agent:main:main")
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertEquals(0, chat.pendingRunCount.value)
+      assertNull(chat.errorText.value)
+      assertEquals(2, gateway.sentMessages.size)
+    }
+
+  @Test
+  fun consumedHiddenFirstSendKeepsItsQueuedFollowUpOnTheSameBranch() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.echoDeliveredSendsInHistory = false
+      chat.load("agent:main:main")
+      runCurrent()
+      assertTrue(chat.sendMessageAwaitAcceptance("first in an empty chat", "off", emptyList()))
+      assertTrue(chat.sendMessageAwaitAcceptance("follow-up", "off", emptyList()))
+      runCurrent()
+      val (firstId, followUpId) = gateway.sentIdempotencyKeys
+
+      chat.switchSession("agent:other:main")
+      gateway.consumedRunId = firstId
+      gateway.offPageRunId = followUpId
+      gateway.historyMessagesByAgent["main"] =
+        """[{"role":"user","content":"first in an empty chat","timestamp":1,"idempotencyKey":"$firstId:user","__openclaw":{"id":"entry-first"}}]"""
+      gateway.branchesJson = """[{"leafEntryId":"entry-first","headline":"Current","messageCount":1,"active":true}]"""
+      advanceTimeBy(130_000)
+      runCurrent()
+      assertEquals(setOf(followUpId), outbox.rows().keys)
+
+      chat.switchSession("agent:main:main")
+      runCurrent()
+      val followUp = outbox.rows().values.single()
+      assertNull(followUp.lastError)
+      assertEquals(ChatOutboxStatus.Accepted, followUp.status)
+
+      gateway.offPageRunId = null
+      gateway.consumedRunId = followUpId
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertTrue(outbox.rows().isEmpty())
+      assertEquals(2, gateway.sentMessages.size)
     }
 
   @Test
@@ -2200,7 +3036,7 @@ class ChatControllerOutboxTest {
         "chat",
         """{"sessionKey":"custom","runId":"owner-a-row","state":"delta","message":{"role":"assistant","content":[{"type":"text","text":"private A stream"}]}}""",
       )
-      assertNull(chat.streamingAssistantText.value)
+      assertNull(chat.streamingAssistant.value?.text)
 
       chat.switchSession("agent:other:main")
       defaultAgentId = "owner-a"
@@ -2706,7 +3542,7 @@ class ChatControllerOutboxTest {
           )
         }.toString(),
       )
-      assertEquals("Original run is still working.", chat.streamingAssistantText.value)
+      assertEquals("Original run is still working.", chat.streamingAssistant.value?.text)
 
       // A follow-up send must see the accepted head as live-owned: it dispatches directly,
       // without erasing the running turn or parking its durable row.
@@ -2714,7 +3550,7 @@ class ChatControllerOutboxTest {
       advanceTimeBy(10_000)
       assertTrue(followUp)
       assertEquals(listOf("slow turn", "second"), gateway.sentMessages)
-      assertEquals("Original run is still working.", chat.streamingAssistantText.value)
+      assertEquals("Original run is still working.", chat.streamingAssistant.value?.text)
       assertTrue(outbox.rows().values.none { it.status == ChatOutboxStatus.Failed })
     }
 
@@ -2802,10 +3638,10 @@ class ChatControllerOutboxTest {
     }
 
   @Test
-  fun staleGatedParkFailureFailsClosedInsteadOfSpinning() =
+  fun renameParkWriteFailureFailsClosedInsteadOfSpinning() =
     outboxTest {
       val chat = controller()
-      seed(id = "stale-command", text = "/clear", createdAtMs = System.currentTimeMillis(), gatedEpoch = 5L)
+      seed(id = "stale-command", text = "/name New title", createdAtMs = System.currentTimeMillis(), gatedEpoch = 5L)
       chat.load("main")
       advanceUntilIdle()
 
@@ -2825,7 +3661,7 @@ class ChatControllerOutboxTest {
       advanceUntilIdle()
       val parked = outbox.rows().getValue("stale-command")
       assertEquals(ChatOutboxStatus.Failed, parked.status)
-      assertEquals(OUTBOX_CONNECTION_CHANGED_ERROR, parked.lastError)
+      assertEquals(OUTBOX_RENAME_UNVERIFIED_ERROR, parked.lastError)
       assertTrue(gateway.sentMessages.isEmpty())
     }
 
@@ -2833,6 +3669,7 @@ class ChatControllerOutboxTest {
   fun orphanedAcceptedHeadBlocksItsSessionUntilReconciliationParksIt() =
     outboxTest {
       val now = System.currentTimeMillis()
+      seed(id = "retry-a", text = "earlier failure", createdAtMs = now - 1, sessionKey = "agent:a:main", status = ChatOutboxStatus.Failed, ownerAgentId = "a")
       seed(
         id = "ambiguous-a",
         text = "unresolved head",
@@ -2856,6 +3693,10 @@ class ChatControllerOutboxTest {
         ownerAgentId = "b",
       )
       val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      chat.retryOutboxCommand("retry-a")
+      advanceUntilIdle()
       gateway.online = true
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
@@ -2863,13 +3704,38 @@ class ChatControllerOutboxTest {
       // The unproven accepted head held its session while the unrelated session flowed first;
       // once reconciliation parked it for review, the released successor followed. Full virtual
       // idle also reaches both hidden runs' proof deadlines, so their accepted rows park too.
-      assertEquals(listOf("independent session", "blocked successor"), gateway.sentMessages)
+      assertEquals(listOf("independent session", "earlier failure", "blocked successor"), gateway.sentMessages)
       assertEquals(ChatOutboxStatus.Failed, outbox.rows().getValue("ambiguous-a").status)
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue("ambiguous-a").lastError)
       assertEquals(ChatOutboxStatus.Failed, outbox.rows().getValue("queued-a").status)
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue("queued-a").lastError)
       assertEquals(ChatOutboxStatus.Failed, outbox.rows().getValue("queued-b").status)
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue("queued-b").lastError)
+    }
+
+  @Test
+  fun watchdogPersistsStopDiscoveredAfterLostAck() =
+    outboxTest {
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+
+      gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
+      chat.send("stopped elsewhere")
+      runCurrent()
+      val id = gateway.sentIdempotencyKeys.single()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      assertEquals(1, chat.pendingRunCount.value)
+
+      // Earlier recovery reads see no stop; only the watchdog at the deadline sees it.
+      advanceTimeBy(120_000)
+      gateway.pendingInputsJson = """[{"runId":"$id","state":"cancelled","endCause":"user-stop"}]"""
+      runCurrent()
+
+      assertEquals(ChatOutboxStatus.Stopped, outbox.singleStatus())
+      assertEquals(ChatOutboxStatus.Stopped, chat.singleOutboxStatus())
+      assertEquals(0, chat.pendingRunCount.value)
     }
 
   @Test
@@ -3042,6 +3908,46 @@ class ChatControllerOutboxTest {
     }
 
   @Test
+  fun interruptedOversizedSendBecomesDeleteOnlyAndLetsLaterTextSend() =
+    outboxTest {
+      val now = System.currentTimeMillis()
+      seed(id = "old-video", text = "video", createdAtMs = now, status = ChatOutboxStatus.Sending)
+      seed(id = "later-text", text = "later text", createdAtMs = now + 1)
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      val interrupted = outbox.rows().getValue("old-video")
+      assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, interrupted.lastError)
+      assertTrue(interrupted.canRetry)
+
+      chat.retryOutboxCommand(interrupted.id)
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Queued, outbox.rows().getValue(interrupted.id).status)
+      gateway.sendFailureBeforeDispatch = GatewayRequestTooLarge()
+      outbox.onStatusUpdated = { status ->
+        if (status == ChatOutboxStatus.Failed) gateway.sendFailureBeforeDispatch = null
+      }
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+
+      val oversized = outbox.rows().getValue(interrupted.id)
+      assertEquals(ChatOutboxStatus.Failed, oversized.status)
+      assertEquals(OUTBOX_TOO_LARGE_ERROR, oversized.lastError)
+      assertFalse(oversized.canRetry)
+      assertTrue(chat.healthOk.value)
+      assertEquals(listOf("later text"), gateway.sentMessages)
+
+      chat.retryOutboxCommand(oversized.id)
+      advanceUntilIdle()
+      assertEquals(oversized, outbox.rows().getValue(oversized.id))
+      assertEquals(listOf("later text"), gateway.sentMessages)
+      chat.deleteOutboxCommand(oversized.id)
+      advanceUntilIdle()
+      assertFalse(outbox.rows().containsKey(oversized.id))
+    }
+
+  @Test
   fun directDispatchWaitsForStartupRecoveryBeforeClaimingItsRow() =
     outboxTest {
       val recoveryGate = CompletableDeferred<Unit>()
@@ -3136,5 +4042,173 @@ class ChatControllerOutboxTest {
 
       assertEquals(listOf("ambiguous head", "younger successor"), gateway.sentMessages)
       assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun steeredMidTurnSendSurvivesLongEarlierTurnWhileQueuedAndSettlesOnReceipt() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.inFlightRunId = "earlier-run"
+      chat.load("main")
+      runCurrent()
+
+      gateway.echoDeliveredSendsInHistory = false
+      assertTrue(chat.sendMessageAwaitAcceptance("Rename thread", "off", emptyList()))
+      runCurrent()
+      val steeredId = gateway.sentIdempotencyKeys.single()
+
+      // Gateway holds the pending steer in pendingInputs while earlier-run runs past 2m.
+      gateway.pendingInputsJson = """[{"runId":"$steeredId","state":"queued"}]"""
+      advanceTimeBy(240_000)
+      runCurrent()
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      // Gateway consumes the steer into earlier-run, persists the user turn, and emits final for steeredId.
+      gateway.pendingInputsJson = "[]"
+      gateway.historyMessagesJson =
+        """[{"role":"user","content":"Rename thread","timestamp":100,"idempotencyKey":"$steeredId:user"}]"""
+      chat.handleGatewayEvent("chat", """{"sessionKey":"main","runId":"$steeredId","seq":2,"state":"final"}""")
+      runCurrent()
+
+      assertNull(chat.errorText.value)
+      assertEquals(1, chat.pendingRunCount.value)
+      assertTrue(outbox.rows().isEmpty())
+
+      // Earlier turn finishes cleanly afterward.
+      gateway.inFlightRunId = null
+      gateway.historyMessagesJson =
+        """[{"role":"user","content":"Rename thread","timestamp":100,"idempotencyKey":"$steeredId:user"},{"role":"assistant","content":"Renamed.","timestamp":101}]"""
+      chat.handleGatewayEvent("chat", """{"sessionKey":"main","runId":"earlier-run","seq":3,"state":"final"}""")
+      advanceUntilIdle()
+
+      assertNull(chat.errorText.value)
+      assertEquals(0, chat.pendingRunCount.value)
+    }
+
+  @Test
+  fun queuedMidTurnFollowUpSurvivesLongEarlierTurnAndIdleGapThenExpiresOnceDropped() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.inFlightRunId = "earlier-run"
+      chat.load("main")
+      runCurrent()
+
+      gateway.echoDeliveredSendsInHistory = false
+      assertTrue(chat.sendMessageAwaitAcceptance("follow-up image", "off", emptyList()))
+      runCurrent()
+      val queuedId = gateway.sentIdempotencyKeys.single()
+
+      gateway.deltaCursor = "cursor-1"
+      gateway.offPageRunId = queuedId
+      gateway.pendingInputsJson = (1..20).joinToString(prefix = "[", postfix = "]") { """{"runId":"old-$it","state":"cancelled"}""" }
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertTrue(gateway.receiptQueries.any { it["cursor"] == JsonPrimitive("cursor-1") })
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      // Survives an idle gap after earlier-run ends while still queued on the gateway.
+      gateway.inFlightRunId = null
+      chat.refresh()
+      advanceTimeBy(2_000)
+      runCurrent()
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      gateway.offPageQueued = false
+      advanceTimeBy(120_000)
+      runCurrent()
+
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+      assertEquals(
+        OUTBOX_DELIVERY_UNCONFIRMED_ERROR,
+        outbox
+          .rows()
+          .values
+          .single()
+          .lastError,
+      )
+      assertEquals("Timed out waiting for a reply; try again or refresh.", chat.errorText.value)
+    }
+
+  @Test
+  fun legacyHistoryRejectingReceiptQueriesStillKeepsVisibleQueuedSendsAlive() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.rejectReceiptQuery = true
+      gateway.echoDeliveredSendsInHistory = false
+      chat.load("main")
+      runCurrent()
+      assertTrue(chat.send("follow-up"))
+      runCurrent()
+      val id = gateway.sentIdempotencyKeys.single()
+      gateway.pendingInputsJson = """[{"runId":"$id","state":"queued"}]"""
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertTrue(gateway.receiptQueries.isNotEmpty())
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      gateway.pendingInputsJson = "[]"
+      advanceUntilIdle()
+    }
+
+  @Test
+  fun coldStartRetiresConsumedSendOutsideTheTranscriptWithoutResending() =
+    outboxTest {
+      seed(id = "consumed", text = "delivered", createdAtMs = System.currentTimeMillis(), status = ChatOutboxStatus.Accepted)
+      gateway.online = true
+      gateway.consumedRunId = "consumed"
+      controller().handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(outbox.rows().isEmpty())
+      assertTrue(gateway.sentMessages.isEmpty())
+    }
+
+  @Test
+  fun coldStartKeepsOffPageSendUntilQueueOwnershipEndsWithoutAnEvent() =
+    outboxTest {
+      val queuedId = "queued-after-cold-start"
+      seed(
+        id = queuedId,
+        text = "queued follow-up",
+        createdAtMs = System.currentTimeMillis(),
+        status = ChatOutboxStatus.Accepted,
+      )
+      val chat = controller()
+      gateway.online = true
+      gateway.offPageRunId = queuedId
+
+      chat.load("main")
+      runCurrent()
+      chat.refresh()
+      runCurrent()
+      chat.refresh()
+      runCurrent()
+
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      gateway.offPageRunId = null
+      gateway.inFlightRunId = queuedId
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      gateway.inFlightRunId = null
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+      assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue(queuedId).lastError)
+      assertTrue(gateway.sentMessages.isEmpty())
     }
 }

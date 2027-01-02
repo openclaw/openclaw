@@ -126,7 +126,6 @@ export function readSubagentActivitySnapshot(history: ChatHistoryResult): Subage
     }
     for (const card of cards) {
       if (!card.callId) {
-        // Legacy unkeyed calls cannot be reconciled with a later result or replay.
         identifiable = false;
         continue;
       }
@@ -173,8 +172,6 @@ export function readSubagentActivitySnapshot(history: ChatHistoryResult): Subage
   }
   return {
     calls,
-    // Ordinary history carries a raw-message total; native imports can instead
-    // certify completeness after their own projection. Never count a tail as a total.
     complete:
       identifiable &&
       (history.completeSnapshot === true ||

@@ -1,8 +1,3 @@
-// Owner-level placement preservation probe (synthetic immutable replicas).
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/placement-preservation-measure.ts
-//   --operations 3000 --replicas 10000 --protected 64 --captures 2 --mode timing
-// Run allocation separately with --mode allocation; --owner-source selects a comparison owner.
-// This measures preservation work, not whole-Gateway latency.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { WorkerSessionPlacementRecord } from "../../src/gateway/worker-environments/placement-record.js";
 import type { PlacementAuthorityOwner } from "../../src/gateway/worker-environments/placement-turn-authority.types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -29,10 +25,11 @@ const { values } = parseArgs({
     "start-at": { type: "string", default: "0" },
     "owner-source": { type: "string" },
     "authority-state-dir": { type: "string" },
+    "local-publication": { type: "boolean", default: false },
     output: { type: "string" },
   },
 });
-const integer = (key: keyof typeof values, min: number) =>
+const integer = (key: Exclude<keyof typeof values, "local-publication">, min: number) =>
   parseStrictIntegerOption({ raw: values[key], label: `--${key}`, min, fallback: min });
 assert(["timing", "allocation", "counts"].includes(values.mode!));
 assert(
@@ -62,7 +59,7 @@ let closeDatabase: (() => Promise<void>) | undefined;
 let authorityOwner: PlacementAuthorityOwner | undefined;
 if (values["authority-state-dir"]) {
   const root = path.resolve(values["authority-state-dir"]);
-  mkdirSync(root); // Each side owns a fresh fixture.
+  mkdirSync(root);
   const syntheticEnv = {
     PATH: process.env.PATH,
     HOME: root,
@@ -190,6 +187,9 @@ async function run(count: number, latencies?: number[]) {
         async () => baseline,
       ));
     try {
+      if (values["local-publication"]) {
+        owner.sequence++;
+      }
       for (let capture = 0; capture < captures; capture++) {
         let capturedRecords = 0;
         for (const placement of read.placements) {
@@ -240,12 +240,7 @@ const observer = new PerformanceObserver((list) => {
   }
 });
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 } else if (values.mode === "timing") {
   observer.observe({ entryTypes: ["gc"] });
   loop.enable();
@@ -300,6 +295,7 @@ const result = {
   protectedCount,
   operations,
   captures,
+  localPublication: values["local-publication"],
   returnedRecords,
   environmentEnumerations: values.mode === "counts" ? environmentEnumerations : undefined,
   environmentEnumerationsPerMinute:

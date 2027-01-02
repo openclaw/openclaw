@@ -1,27 +1,27 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
+import ai.openclaw.app.chat.ComposerMicPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.voice.SpeechRecognitionListenerAdapter
+import ai.openclaw.app.voice.TalkAudioLevel
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -29,9 +29,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -83,6 +85,10 @@ internal sealed interface ChatDictationRecognitionEvent {
     val text: String,
   ) : ChatDictationRecognitionEvent
 
+  data class Level(
+    val value: Float,
+  ) : ChatDictationRecognitionEvent
+
   data class Error(
     val code: Int,
   ) : ChatDictationRecognitionEvent
@@ -100,12 +106,13 @@ internal interface ChatDictationRecognizer {
   fun destroy()
 }
 
+internal fun isOnDeviceDictationAvailable(context: Context): Boolean = runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context.applicationContext) }.getOrDefault(false)
+
 internal class AndroidChatDictationRecognizer(
   context: Context,
 ) : ChatDictationRecognizer {
   private val appContext = context.applicationContext
-  override val isAvailable: Boolean =
-    runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) }.getOrDefault(false)
+  override val isAvailable: Boolean = isOnDeviceDictationAvailable(appContext)
   private var generation = 0L
   private var recognizer: SpeechRecognizer? = null
 
@@ -144,6 +151,11 @@ internal class AndroidChatDictationRecognizer(
 
         override fun onBeginningOfSpeech() {
           emit(ChatDictationRecognitionEvent.Ready)
+        }
+
+        override fun onRmsChanged(rmsdB: Float) {
+          // The platform meter reports roughly -2 dB for silence to 10 dB for close speech.
+          emit(ChatDictationRecognitionEvent.Level(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)))
         }
 
         override fun onEndOfSpeech() {
@@ -195,6 +207,11 @@ internal class AndroidChatDictationRecognizer(
   }
 }
 
+internal data class ChatDictationResult(
+  val text: String,
+  val isFinal: Boolean,
+)
+
 internal class ChatDictationController(
   private val recognizer: ChatDictationRecognizer,
   private val requestPermission: suspend () -> Boolean,
@@ -206,15 +223,22 @@ internal class ChatDictationController(
   val state: StateFlow<ChatDictationState> = _state.asStateFlow()
   private val _partialTranscript = MutableStateFlow("")
   val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
+  private val _inputLevel = MutableStateFlow(0f)
+  val inputLevel: StateFlow<Float> = _inputLevel.asStateFlow()
 
-  private var completion: CompletableDeferred<String?>? = null
+  private var pendingPermission: ComposerMicPermission? = null
+  private var completion: CompletableDeferred<ChatDictationResult?>? = null
   private var ownsMic = false
   private var generation = 0L
 
-  suspend fun start(): String? {
+  suspend fun start(): String? = startForDraft()?.text
+
+  suspend fun startForDraft(): ChatDictationResult? {
+    val permission = ComposerMicPermission()
     val operation =
       synchronized(lock) {
         if (_state.value.isActive) return null
+        pendingPermission = permission
         generation += 1
         _partialTranscript.value = ""
         _state.value = ChatDictationState.Starting
@@ -226,7 +250,7 @@ internal class ChatDictationController(
     }
     val permitted =
       try {
-        requestPermission()
+        permission.await(requestPermission)
       } catch (error: CancellationException) {
         cancel(operation)
         throw error
@@ -239,12 +263,13 @@ internal class ChatDictationController(
     val pending =
       synchronized(lock) {
         if (operation != generation || _state.value !is ChatDictationState.Starting) return null
+        pendingPermission = null
         if (!acquireMic()) {
           _state.value = ChatDictationState.Failure(ChatDictationFailure.Busy)
           return null
         }
         ownsMic = true
-        CompletableDeferred<String?>().also {
+        CompletableDeferred<ChatDictationResult?>().also {
           completion = it
         }
       }
@@ -290,6 +315,8 @@ internal class ChatDictationController(
     }
   }
 
+  fun interrupt() = settle(null, ChatDictationState.Idle, keepPartial = true)
+
   fun cancel() = cancel(null)
 
   private fun cancel(operation: Long?) = settle(operation, ChatDictationState.Idle)
@@ -319,8 +346,16 @@ internal class ChatDictationController(
       }
 
       is ChatDictationRecognitionEvent.PartialTranscript -> {
+        val transcript = event.text.trim()
+        if (transcript.isEmpty()) return
         synchronized(lock) {
-          if (operation == generation && _state.value.isActive) _partialTranscript.value = event.text.trim()
+          if (operation == generation && _state.value.isActive) _partialTranscript.value = transcript
+        }
+      }
+
+      is ChatDictationRecognitionEvent.Level -> {
+        synchronized(lock) {
+          if (operation == generation && _state.value is ChatDictationState.Listening) _inputLevel.value = TalkAudioLevel.smoothed(_inputLevel.value, event.value)
         }
       }
 
@@ -329,7 +364,9 @@ internal class ChatDictationController(
       }
 
       is ChatDictationRecognitionEvent.Error -> {
-        fail(operation, dictationFailureForError(event.code))
+        // Words already on screen survive a recognizer that gives up on the final pass.
+        val finishing = synchronized(lock) { operation == generation && _state.value is ChatDictationState.Transcribing && _partialTranscript.value.isNotEmpty() }
+        if (finishing) settle(operation, ChatDictationState.Idle, keepPartial = true) else fail(operation, dictationFailureForError(event.code))
       }
     }
   }
@@ -344,15 +381,22 @@ internal class ChatDictationController(
     nextState: ChatDictationState,
     transcript: String? = null,
     requireCompletion: Boolean = false,
+    keepPartial: Boolean = false,
   ) {
+    val permission: ComposerMicPermission?
+    val result: String?
     val pending =
       synchronized(lock) {
         if (operation != null && operation != generation) return
         generation += 1
         if (requireCompletion && completion == null) return
+        permission = pendingPermission
+        pendingPermission = null
+        result = if (keepPartial) _partialTranscript.value else transcript
         completion.also {
           completion = null
           _partialTranscript.value = ""
+          _inputLevel.value = 0f
           _state.value = nextState
         }
       }
@@ -366,7 +410,8 @@ internal class ChatDictationController(
         true
       }
     if (shouldRelease) releaseMic()
-    pending?.complete(transcript?.trim()?.takeIf(String::isNotEmpty))
+    permission?.cancel()
+    pending?.complete(result?.trim()?.takeIf(String::isNotEmpty)?.let { ChatDictationResult(it, isFinal = !keepPartial) })
   }
 }
 
@@ -408,7 +453,7 @@ internal fun rememberChatDictationController(viewModel: MainViewModel): ChatDict
   DisposableEffect(controller, lifecycleOwner) {
     val observer =
       LifecycleEventObserver { _, event ->
-        if (event == Lifecycle.Event.ON_STOP) controller.cancel()
+        if (event == Lifecycle.Event.ON_STOP) controller.interrupt()
       }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
@@ -447,12 +492,13 @@ internal fun ChatComposerMicButton(
     } else if (dictationActive) {
       nativeString("Stop Dictation")
     } else {
-      nativeString("Dictation")
+      nativeString("Dictate")
     }
 
   Surface(
     modifier =
       modifier
+        .minimumInteractiveComponentSize()
         .size(ClawTheme.spacing.touchTarget)
         .combinedClickable(
           enabled = interactionEnabled,
@@ -476,7 +522,7 @@ internal fun ChatComposerMicButton(
     contentColor =
       when {
         dictationActive -> ClawTheme.colors.primary
-        dictationEnabled || voiceNoteEnabled -> ClawTheme.colors.textMuted
+        dictationEnabled || voiceNoteEnabled -> ClawTheme.colors.text
         else -> ClawTheme.colors.textSubtle
       },
   ) {
@@ -487,12 +533,12 @@ internal fun ChatComposerMicButton(
       Icon(
         imageVector =
           when (dictationState) {
-            ChatDictationState.Starting, ChatDictationState.Transcribing -> Icons.Default.Close
-            ChatDictationState.Listening -> Icons.Default.Stop
-            else -> Icons.Outlined.MicNone
+            ChatDictationState.Starting, ChatDictationState.Transcribing -> ImageVector.vectorResource(R.drawable.ic_symbol_close)
+            ChatDictationState.Listening -> ImageVector.vectorResource(R.drawable.ic_symbol_stop)
+            else -> ImageVector.vectorResource(R.drawable.ic_symbol_mic_none)
           },
-        contentDescription = null,
-        modifier = Modifier.size(20.dp),
+        contentDescription = dictationActionLabel,
+        modifier = Modifier.size(22.dp),
       )
     }
   }

@@ -1,7 +1,12 @@
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { getOpenClawAgentDatabaseIfOpen } from "../../state/openclaw-agent-db.js";
-import type { AgentDatabaseOperations } from "../../state/openclaw-agent-execution-contract.js";
+import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
+import type {
+  AgentDatabaseOperations,
+  OpenClawAgentDatabaseExecution,
+} from "../../state/openclaw-agent-execution-contract.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
 import type {
   ReclamationDatabaseOptions,
@@ -17,6 +22,8 @@ import type { SessionMaintenancePreservationPlan } from "./store-maintenance-pre
 export function runSessionMaintenanceMetadataInWorker(params: {
   plan: SessionMaintenanceMetadataCommand & { databaseOptions: ReclamationDatabaseOptions };
   claim: SqliteReclamationClaim;
+  retainedExecution?: OpenClawAgentDatabaseExecution;
+  readCustody?: AgentDatabaseRequestExecutionSource["readCustody"];
   assertCurrent: () => void;
   assertMaintenanceCommitAllowed?: (
     plans?: readonly SessionMaintenancePreservationPlan[],
@@ -73,7 +80,6 @@ export function runSessionMaintenanceMetadataInWorker(params: {
             ? openDatabase
             : undefined;
         if (!result) {
-          // A commit receipt can invalidate rows without recovering the lost planning result.
           if (database) {
             invalidateSessionEntryMaintenanceAgeFact(database.db);
           }
@@ -83,10 +89,13 @@ export function runSessionMaintenanceMetadataInWorker(params: {
       },
     },
     {
+      retainedExecution: params.retainedExecution,
+      readCustody: params.readCustody,
       signal: params.signal,
       prepare:
         plan.kind === "maintenance-plan"
           ? (execution, source) => ({
+              onWriter: Boolean(getDatabaseEngineInput("agent")),
               beforeWrite() {
                 Object.assign(plan.input, params.refreshMaintenanceProtection?.());
                 params.assertCurrent();

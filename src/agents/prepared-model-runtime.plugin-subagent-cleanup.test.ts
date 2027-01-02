@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -60,8 +59,6 @@ it.each(["admitted", "inherited", "managed"] as const)(
     if (!published) {
       throw new Error("Expected the child's published runtime");
     }
-    // A lifecycle publication can use a workspace different from config. Neither
-    // that admitted scope nor a session override may be reconstructed from config.
     mocks.configuredWorkspaces.set("work", state.path("configured-workspace"));
     const onSubagentEnded = vi.fn();
     registerContextEngineInRegistry(
@@ -74,7 +71,6 @@ it.each(["admitted", "inherited", "managed"] as const)(
     vi.mocked(registerSubagentRun).mockClear();
     await registerPluginSubagentRunFromGateway({
       ...admittedScope,
-      cfg: config,
       runId: "plugin-run",
       childSessionKey: "agent:work:subagent:plugin-run",
       childAgentId: "work",

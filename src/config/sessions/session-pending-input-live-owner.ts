@@ -1,12 +1,50 @@
-import type { SessionPendingInputOwner } from "./session-pending-input-owner.types.js";
+import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
+import type {
+  SessionPendingInputOwner,
+  SessionPendingInputTransactionOwner,
+} from "./session-pending-input-owner.types.js";
+import type { SessionPendingInputReceipt } from "./session-pending-input-receipt.types.js";
+import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
 import type {
   SessionPendingInputWorkerFacts,
   SessionPendingInputWorkerReceipt,
 } from "./session-pending-input.types.js";
+import type { PreparedSessionMentionInvitation } from "./session-sharing-authority.types.js";
 
-/** Only serializable custody facts cross to the worker; live promotion links stay on the host. */
+export function bindPendingInputMentionInvitation(
+  owner: SessionPendingInputOwner | undefined,
+  prepare: (message: PersistedUserTurnMessage) => PreparedSessionMentionInvitation | undefined,
+): void {
+  if (!owner || owner.consumed || owner.mentionInvitation) {
+    return;
+  }
+  const prepared = prepare(parseSessionPendingInputMessage(owner.messageJson));
+  if (prepared) {
+    owner.mentionInvitation = structuredClone(prepared.invitation);
+    owner.assertMentionInvitationCurrent = prepared.assertCurrent;
+  }
+}
+
+export function hydratePendingInputWorkerOwner(
+  facts: SessionPendingInputWorkerFacts,
+  assertCurrent: () => void,
+): SessionPendingInputTransactionOwner {
+  const hydrate = (
+    current: SessionPendingInputWorkerFacts,
+  ): SessionPendingInputTransactionOwner => ({
+    ...current,
+    workerDatabasePath: current.databasePath,
+    sources: current.sources?.map(hydrate),
+    assertCurrent,
+    assertReadCurrent: assertCurrent,
+  });
+  return hydrate(facts);
+}
+
 export function copySessionPendingInputWorkerFacts(
-  owner: SessionPendingInputOwner,
+  owner: SessionPendingInputTransactionOwner,
 ): SessionPendingInputWorkerFacts {
   return {
     agentId: owner.agentId,
@@ -19,16 +57,18 @@ export function copySessionPendingInputWorkerFacts(
     idempotencyKey: owner.idempotencyKey,
     lifecycleGeneration: owner.lifecycleGeneration,
     messageJson: owner.messageJson,
+    deferredChatRecovery: owner.deferredChatRecovery,
+    redeliveredMedia: owner.redeliveredMedia,
+    mentionInvitation: owner.mentionInvitation,
     preparedAuthority:
       owner.authority || owner.sources?.some((source) => source.authority) ? true : undefined,
     ...(owner.sources ? { sources: owner.sources.map(copySessionPendingInputWorkerFacts) } : {}),
   };
 }
 
-/** Sync commits and worker receipts publish the same host-owned promotion fact. */
 export function publishConsumedSessionPendingInputSources(
-  owner: SessionPendingInputOwner | undefined,
-  sources: readonly SessionPendingInputOwner[],
+  owner: SessionPendingInputTransactionOwner | undefined,
+  sources: readonly SessionPendingInputTransactionOwner[],
   consumedInputIds?: ReadonlySet<string>,
 ): void {
   for (const source of sources) {
@@ -43,7 +83,7 @@ export function publishConsumedSessionPendingInputSources(
 }
 
 export function publishSessionPendingInputWorkerReceipt(
-  owner: SessionPendingInputOwner,
+  owner: SessionPendingInputTransactionOwner,
   receipt: SessionPendingInputWorkerReceipt,
 ): void {
   owner.transcriptInputId = receipt.transcriptInputId;
@@ -54,51 +94,83 @@ export function publishSessionPendingInputWorkerReceipt(
   );
 }
 
-/** A promoted input stays protected while any of its admitted sources is still live. */
-export function collectForeignLiveSessionPendingInputEntries(params: {
-  scope: { databasePath: string; sessionId: string; sessionKey: string };
-  liveOwners: Iterable<SessionPendingInputOwner>;
-  currentOwner: SessionPendingInputOwner | undefined;
-  assertLifetimeCurrent: (owner: SessionPendingInputOwner) => void;
-}): ReadonlyMap<string, string> {
+export async function collectForeignLiveSessionPendingInputEntries(
+  params: {
+    readLiveOwners: () => Iterable<SessionPendingInputOwner>;
+    currentOwner: SessionPendingInputTransactionOwner | undefined;
+    assertActive: (owner: SessionPendingInputOwner) => void;
+  },
+  scope: { databasePath: string; sessionId: string; sessionKey: string },
+): Promise<ReadonlyMap<string, string>> {
   const entries = new Map<string, string>();
-  const current = params.currentOwner?.promotedOwner ?? params.currentOwner;
-  for (const source of params.liveOwners) {
-    const owner = source.promotedOwner ?? source;
-    if (
-      owner === current ||
-      entries.has(owner.transcriptInputId) ||
-      owner.workerDatabasePath !== params.scope.databasePath ||
-      owner.sessionId !== params.scope.sessionId ||
-      owner.sessionKey !== params.scope.sessionKey
-    ) {
+  const eligible = (owner: SessionPendingInputOwner) =>
+    owner !== (params.currentOwner?.promotedOwner ?? params.currentOwner) &&
+    !entries.has(owner.transcriptInputId) &&
+    owner.workerDatabasePath === scope.databasePath &&
+    owner.sessionId === scope.sessionId &&
+    owner.sessionKey === scope.sessionKey;
+  const sources = [...params.readLiveOwners()];
+  for (const source of sources) {
+    if (source.awaitsCommittedReply || !eligible(source.promotedOwner ?? source)) {
       continue;
     }
     try {
-      // Check the registered source, not all siblings: one may already have settled.
-      params.assertLifetimeCurrent(source);
-      entries.set(owner.transcriptInputId, owner.idempotencyKey);
-    } catch {
-      // Finished, cancelled, or superseded sources no longer protect an orphan.
-    }
+      params.assertActive(source);
+      if (source.authority) {
+        source.authority.assertLifetimeCurrent();
+      } else {
+        const checking = source.assertReadCurrent();
+        if (checking !== undefined) {
+          await checking;
+        }
+      }
+      params.assertActive(source);
+      const owner = source.promotedOwner ?? source;
+      if (eligible(owner)) {
+        entries.set(owner.transcriptInputId, owner.idempotencyKey);
+      }
+    } catch {}
   }
   return entries;
 }
 
-export function finishPendingInputSources(
+function visitPendingInputSources(
   sources: readonly SessionPendingInputOwner[],
-  disposition: "cancelled" | "interrupted",
-  userInitiated?: true,
+  verb: "finish" | "release" | "relinquish",
+  visit: (source: SessionPendingInputOwner) => void,
 ): void {
   const failures: unknown[] = [];
   for (const source of sources) {
     try {
-      source.finish(disposition, userInitiated);
+      visit(source);
     } catch (error) {
       failures.push(error);
     }
   }
   if (failures.length) {
-    throw new AggregateError(failures, "Failed to finish collected input custody");
+    throw new AggregateError(failures, `Failed to ${verb} collected input custody`);
   }
+}
+
+export function finishPendingInputSources(
+  sources: readonly SessionPendingInputOwner[],
+  disposition: "cancelled" | "interrupted",
+  endCause: SessionPendingInputEndCause,
+): void {
+  visitPendingInputSources(sources, "finish", (source) => source.finish(disposition, endCause));
+}
+
+export function releasePendingInputSources(sources: readonly SessionPendingInputOwner[]): void {
+  visitPendingInputSources(sources, "release", (source) => source.release());
+}
+
+export function relinquishPendingInputSources(sources: readonly SessionPendingInputOwner[]): void {
+  visitPendingInputSources(sources, "relinquish", (source) => source.relinquish());
+}
+
+export async function settlePendingInputReceipts(
+  receipts: readonly SessionPendingInputReceipt[],
+): Promise<void> {
+  const results = await Promise.allSettled(receipts.map(async (receipt) => receipt.settled?.()));
+  throwIfSettledRejected(results, "Failed to settle collected input custody");
 }

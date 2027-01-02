@@ -1,7 +1,5 @@
-/** Display tone used by memory status renderers. */
 export type Tone = "ok" | "warn" | "muted";
 
-/** Resolve vector indexing state from enabled and availability flags. */
 export function resolveMemoryVectorState(vector: { enabled: boolean; available?: boolean }): {
   tone: Tone;
   state: "ready" | "unavailable" | "disabled" | "unknown";
@@ -18,7 +16,6 @@ export function resolveMemoryVectorState(vector: { enabled: boolean; available?:
   return { tone: "muted", state: "unknown" };
 }
 
-/** Resolve full-text search state from enabled and availability flags. */
 export function resolveMemoryFtsState(fts: { enabled: boolean; available: boolean }): {
   tone: Tone;
   state: "ready" | "unavailable" | "disabled";
@@ -29,7 +26,6 @@ export function resolveMemoryFtsState(fts: { enabled: boolean; available: boolea
   return fts.available ? { tone: "ok", state: "ready" } : { tone: "warn", state: "unavailable" };
 }
 
-/** Format cache state as concise status text with optional entry count. */
 export function resolveMemoryCacheSummary(cache: { enabled: boolean; entries?: number }): {
   tone: Tone;
   text: string;

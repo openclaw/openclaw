@@ -139,7 +139,6 @@ function jsxClass(expression: ts.Expression): string | null | undefined {
   if (!collect(expression)) {
     return undefined;
   }
-  // Solid merges raw array/object keys before splitting them into class tokens.
   const tokens = new Set<string>();
   for (const [name, enabled] of classes) {
     if (enabled) {
@@ -263,7 +262,6 @@ function jsxHtml(node: ts.JsxChild, context: JsxFixtureContext): string {
       return dynamic;
     }
     if (component === "For") {
-      // One branch choice cannot establish the DOM of every callback invocation.
       const repeatedChoice =
         count !== undefined &&
         count > 1 &&
@@ -279,7 +277,6 @@ function jsxHtml(node: ts.JsxChild, context: JsxFixtureContext): string {
     }
     return count === 0 ? "" : children;
   }
-  // Component output and spread props cannot establish literal DOM ancestry.
   if (!/^[a-z][a-z0-9-]*$/u.test(tag)) {
     return dynamic;
   }
@@ -437,7 +434,6 @@ function jsxFixtures(root: ts.JsxChild, components: ReadonlyMap<string, string>)
     }
   };
   visit(root, variants[0]!.choices);
-  // One witness per branch keeps mutually exclusive controls out of the same DOM.
   return variants.map(({ range, choices }) => ({
     range,
     html: jsxHtml(root, { components, choices }),
@@ -466,7 +462,6 @@ function jsxWitnessKey(control: Element, root: DocumentFragment): string {
     );
     child = parent;
   }
-  // Descendant-sensitive selectors are deferred; direct emptiness still distinguishes siblings.
   context.push(
     JSON.stringify(
       [...root.children].map((sibling) => (sibling === child ? null : shape(sibling))),
@@ -490,7 +485,6 @@ function unresolvedJsxChildren(parent: Element | DocumentFragment, icon: Element
   );
 }
 
-/** Only literal HTML ancestry and a single known SVG are witnesses, not invented class combinations. */
 export function collectIconFixtures(
   parsed: ts.SourceFile,
   file: string,
@@ -522,7 +516,6 @@ export function collectIconFixtures(
       }
     }
   }
-  // Plain stylesheets cannot establish the cascade inside a shadow/custom render root.
   let customRoot = false;
   const shadowed = (name: ts.BindingName): void => {
     if (ts.isIdentifier(name)) {
@@ -533,7 +526,6 @@ export function collectIconFixtures(
       }
     } else {
       for (const element of name.elements) {
-        // Native AST array elisions are binding elements without a name.
         if (ts.isBindingElement(element) && element.name) {
           shadowed(element.name);
         }
@@ -645,7 +637,6 @@ export function collectIconFixtures(
           const dynamicAttributes = new Set<string>();
           let ancestor: Element | null = jsx ? icon : control;
           while (ancestor) {
-            // An unresolved sibling may be an element and change structural selectors.
             if (jsx && unresolvedJsxChildren(ancestor, icon)) {
               unresolved = true;
             }

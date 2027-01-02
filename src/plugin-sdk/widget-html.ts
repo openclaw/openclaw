@@ -1,6 +1,5 @@
 const COMPLETE_HTML_DOCUMENT_PATTERN = /^(?:<!doctype\s+html\b|<html\b)/i;
 
-/** Public static assets available to widget documents; never a connect-src grant. */
 export const WIDGET_CDN_ORIGINS: readonly string[] = Object.freeze([
   "https://cdnjs.cloudflare.com",
   "https://cdn.jsdelivr.net",
@@ -11,7 +10,6 @@ export const WIDGET_CDN_ORIGINS: readonly string[] = Object.freeze([
   "https://fonts.bunny.net",
 ]);
 
-/** Input error surfaced by tools that accept agent-supplied widget HTML. */
 export class WidgetHtmlInputError extends Error {
   constructor(message: string) {
     super(message);
@@ -19,12 +17,10 @@ export class WidgetHtmlInputError extends Error {
   }
 }
 
-/** Returns true when HTML already contains its own document shell. */
 export function isCompleteHtmlDocument(html: string): boolean {
   return COMPLETE_HTML_DOCUMENT_PATTERN.test(html.trimStart());
 }
 
-/** Enforces a widget HTML size limit while preserving the caller's input label and unit. */
 export function assertWidgetHtmlSize(
   html: string,
   maxSize: number,

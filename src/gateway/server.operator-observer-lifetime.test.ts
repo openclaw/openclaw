@@ -1,4 +1,3 @@
-// Real Gateway proof: execute only on a machine with isolated SQLite coordination.
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -9,6 +8,7 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveStateDir } from "../config/paths.js";
 import * as devicePairing from "../infra/device-pairing.js";
 import * as questionChannel from "../infra/question-channel-runtime.js";
@@ -21,6 +21,7 @@ import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import * as approvalStore from "./operator-approval-store.js";
 import { observeHeldGatewayWorkDrain } from "./server-held-work.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import * as restartResume from "./session-restart-resume.js";
 import { resetTestPluginRegistry, setTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import {
   connectOk,
@@ -145,6 +146,16 @@ async function proveObserverLifetime(
     const { admin, gateway, questionManager: questions, upgrades } = started;
     const entered = createDeferredCore();
     const releaseRead = createDeferredCore();
+    const markerGate = createEnteredGate();
+    if (mode === "queued-wake") {
+      const persistMarkers = restartResume.persistRunningSessionsForRestart;
+      vi.spyOn(restartResume, "persistRunningSessionsForRestart").mockImplementation(
+        async (params) => {
+          await markerGate.hold();
+          await persistMarkers(params);
+        },
+      );
+    }
     const readPending = devicePairing.getPendingDevicePairing;
     const readPaired = devicePairing.getPairedDevice;
     const reads: Promise<unknown>[] = [];
@@ -177,6 +188,7 @@ async function proveObserverLifetime(
       );
     };
     const unblock = () => {
+      markerGate.release();
       releaseRead.resolve();
       if (question) {
         questions.close();
@@ -225,7 +237,6 @@ async function proveObserverLifetime(
         pairedBefore = await readPaired(deviceId, stateDir);
         expect(pairedBefore).not.toBeNull();
         if (mode === "held-absent") {
-          // A durable decision without an in-process notification.
           expect(await devicePairing.rejectDevicePairing(id, stateDir)).not.toBeNull();
         }
         pendingBefore = await readPending(id, stateDir);
@@ -291,7 +302,6 @@ async function proveObserverLifetime(
         await observed;
       }
       if (mode === "held-pending") {
-        // Wake the captured read with a real decision, independently of its poll timer.
         expect((await rpcReq(admin, "device.pair.reject", { requestId: id })).ok).toBe(true);
         pendingBefore = await readPending(id, stateDir);
         expect(pendingBefore).toBeNull();
@@ -309,9 +319,19 @@ async function proveObserverLifetime(
         .close({ reason: `${mode} observer lifetime proof`, drainTimeoutMs: 0 })
         .then(() => {
           atClose = { observerSettled: settled, heldReadFinished };
-          // Preserve failure-path cleanup if public close returns before the held read.
           releaseRead.resolve();
         });
+      if (mode === "queued-wake") {
+        await markerGate.entered;
+        await nextTurn();
+        expect(postCloseReads).toBe(0);
+        await expect(observed).resolves.toMatchObject({
+          status: "rejected",
+          reason: { name: "AbortError" },
+        });
+        expect(atClose).toBeUndefined();
+        markerGate.release();
+      }
       if (expectHeldWork) {
         await expectHeldWork(closing);
         expect(atClose).toBeUndefined();
@@ -433,7 +453,6 @@ describe("public Gateway close startup presentation lifetime", () => {
         serverOptions: { bind: "loopback", auth: { mode: "none" } },
       });
       const gateway = await startup;
-      // No RPC admits this work, and the held recovery must not delay public startup.
       expect(recoveries).toHaveLength(1);
       expect(recoveryFinished).toBe(false);
 
@@ -454,8 +473,6 @@ describe("public Gateway close startup presentation lifetime", () => {
       signal.removeEventListener("abort", unblock);
       const [started] = await Promise.allSettled([startup]);
       try {
-        // Baseline public close leaves recovery detached. Join the original operation
-        // while the fixture still owns its synthetic state, even on the red path.
         await Promise.all(recoveries);
       } finally {
         await (closing ??

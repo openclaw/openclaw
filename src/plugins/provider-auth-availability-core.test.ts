@@ -125,4 +125,15 @@ describe("capability-aware provider auth", () => {
       }),
     ).resolves.toBe(false);
   });
+  it("does not report image readiness for credentials excluded by the selected auth order", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
+    const params = {
+      ...local,
+      capability: "image-generation",
+      cfg: { auth: { order: { openai: ["openai:siwc"] } } },
+    };
+    await expect(auth.resolveProviderAuthProfileApiKey(params)).resolves.toBeUndefined();
+    expect(resolveApiKeyForProfile).not.toHaveBeenCalled();
+    await expect(isConfigured(params)).resolves.toBe(false);
+  });
 });

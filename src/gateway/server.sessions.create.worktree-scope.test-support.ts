@@ -15,7 +15,6 @@ export async function expectNonAdminWorktreeSetupIsSkipped(params: {
   workspaceTemplate: string;
   prepareSessionStore: () => Promise<unknown>;
 }) {
-  // The suite Gateway can retain readers while this case selects its own state directory.
   const suiteRead = expectDefined(
     borrowOpenClawStateDatabaseForAsyncRead(openOpenClawStateDatabase().path),
     "suite database read",
@@ -47,7 +46,6 @@ export async function expectNonAdminWorktreeSetupIsSkipped(params: {
             throw new Error("expected worktree path");
           }
           worktreeId = created.payload?.worktree.id;
-          // Write-scoped callers get provisioning but never repo-script execution.
           await expect(fs.stat(path.join(worktree, "setup-marker.txt"))).rejects.toThrow();
         } finally {
           try {

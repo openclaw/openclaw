@@ -109,7 +109,6 @@ describe("qa channel transport", () => {
     await expect(
       transport.waitForOutbound({ conversation, textIncludes: "QA-PORTABLE-OK" }),
     ).resolves.toMatchObject({ text: "QA-PORTABLE-OK" });
-    // The synthetic fixture has no channel poller; record its completed turn.
     state.recordPollReceipts({ completedEventCursors: [inboundCursor] });
     await transport.reset();
     expect(transport.state.getSnapshot().messages).toEqual([]);

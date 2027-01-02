@@ -3,6 +3,7 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { hasExplicitOptions } from "../command-options.js";
 import { formatDocsHelp, formatHelpExamples } from "../help-format.js";
 import { collectOption } from "./helpers.js";
+import { applyParentDefaultHelpAction } from "./parent-default-help.js";
 
 async function runAgentsCommandAction(action: () => Promise<void>): Promise<void> {
   const [{ defaultRuntime }, { runCommandWithRuntime }] = await Promise.all([
@@ -96,9 +97,9 @@ export function registerAgentsCommands(program: Command): void {
       });
     });
 
-  agents
-    .command("team")
-    .description("Create a coordinated team of agents")
+  const team = agents.command("team").description("Create a coordinated team of agents");
+  applyParentDefaultHelpAction(team.helpCommand(true));
+  team
     .command("create")
     .description("Create a coordinator and specialists from a bundled preset")
     .option("--preset <name>", "Team preset (team)", "team")
@@ -153,6 +154,40 @@ ${formatHelpExamples([
         const { agentsSetIdentityCommand } =
           await import("../../commands/agents.commands.identity.js");
         await agentsSetIdentityCommand(opts);
+      });
+    });
+
+  agents
+    .command("render-blobster <design>")
+    .description("Render a validated Blobster design JSON to SVG or PNG")
+    .requiredOption("--out <path>", "Output file path (.svg or .png)")
+    .option("--json", "Output JSON summary", false)
+    .addHelpText(
+      "after",
+      () =>
+        `
+${theme.heading("Examples:")}
+${formatHelpExamples([
+  [
+    "openclaw agents render-blobster design.json --out avatars/blobster.svg",
+    "Render a Blobster SVG.",
+  ],
+  [
+    "openclaw agents render-blobster design.json --out avatars/blobster.png",
+    "Render a 256x256 PNG.",
+  ],
+  [
+    "openclaw agents render-blobster - --out avatars/blobster.svg --json",
+    "Render design JSON from stdin.",
+  ],
+])}
+`,
+    )
+    .action(async (design, opts): Promise<void> => {
+      await runAgentsCommandAction(async () => {
+        const { agentsRenderBlobsterCommand } =
+          await import("../../commands/agents.commands.blobster.js");
+        await agentsRenderBlobsterCommand({ ...opts, design });
       });
     });
 

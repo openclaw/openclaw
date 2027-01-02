@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -15,6 +14,7 @@ import {
   readVerifiedSessionColdArchiveSync,
   type SessionColdRecord,
 } from "./session-cold-storage-codec.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 const chunkMetadataColumns = [
   "session_id",
   "chunk_index",
@@ -27,7 +27,6 @@ const chunkMetadataColumns = [
   "archive_bytes",
 ] as const;
 
-/** Fixed field order binds the parent identity to every ordered chunk and its restore bounds. */
 export function hashSessionColdChunks(chunks: readonly SessionColdChunkMetadata[]): string {
   return createHash("sha256")
     .update(
@@ -53,7 +52,7 @@ export function readSessionColdChunks(
 ): SessionColdChunkMetadata[] {
   const chunks = executeSqliteQuerySync(
     database,
-    getNodeSqliteKysely<DB>(database)
+    getTranscriptKysely<DB>(database)
       .selectFrom("session_transcript_cold_archive_chunks")
       .select(chunkMetadataColumns)
       .where("session_id", "=", archive.session_id)
@@ -82,14 +81,13 @@ export function readSessionColdChunks(
   return chunks;
 }
 
-/** The caller verifies the parent manifest once, then reads only selected immutable chunks. */
 export function readVerifiedSessionColdChunk(
   database: EngineConnection,
   storePath: string,
   archive: Omit<SessionColdArchive, "archive_blob">,
   chunk?: SessionColdChunkMetadata,
 ) {
-  const db = getNodeSqliteKysely<DB>(database);
+  const db = getTranscriptKysely<DB>(database);
   const embedded =
     archive.storage !== "sqlite"
       ? null
@@ -118,7 +116,6 @@ export function readVerifiedSessionColdChunk(
   };
 }
 
-/** Verify the parent manifest and each compressed payload before restoration admission. */
 export function* readVerifiedSessionColdChunks(
   database: EngineConnection,
   storePath: string,
@@ -140,7 +137,6 @@ export function* readVerifiedSessionColdChunks(
   }
 }
 
-/** Only one decompressed chunk and one parsed record are retained during restoration. */
 export function* iterateSessionColdRecords(
   database: EngineConnection,
   storePath: string,

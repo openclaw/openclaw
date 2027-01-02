@@ -10,7 +10,6 @@ export type CodexContextEngineThreadBootstrapProjection = Pick<
   CodexAppServerContextEngineProjectionBinding,
   "mode" | "epoch" | "fingerprint"
 > & {
-  /** Final selection identity; the ordinary fingerprint admits the previous native prefix. */
   deliveredFingerprint?: string;
 };
 

@@ -41,12 +41,9 @@ const TAR_USTAR_MAGIC = Buffer.from("ustar\0", "ascii");
 const TAR_USTAR_VERSION = Buffer.from("00", "ascii");
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 512 * 1024 * 1024;
-// The publication manifest carries one inventory row per packed file, so it must
-// fit MAX_TAR_ENTRIES rows; bundled SDKs already exceed 14k files (~4.5 MiB).
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 const MAX_PACKAGE_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_PLUGIN_MANIFEST_BYTES = 2 * 1024 * 1024;
-// Bundled SDKs can exceed 10k files; byte, path, and expansion caps remain authoritative.
 const MAX_TAR_ENTRIES = 20_000;
 const MAX_TAR_PATH_BYTES = 4 * 1024 * 1024;
 const MAX_TAR_TOTAL_FILE_BYTES = 512 * 1024 * 1024;
@@ -1131,8 +1128,6 @@ export function verifyPluginPublicationArtifact(params) {
     if (!normalized.sourcePackageJsonSha256) {
       throw new Error("A publication qualification receipt requires the exact source manifest.");
     }
-    // Carry the consumed tuple, including retained producer attempts. Parent
-    // verification must not rediscover a different artifact or trust local paths.
     writeFileSync(
       params.verificationOutput,
       `${JSON.stringify({ ...normalized, ...expectedBinding })}\n`,

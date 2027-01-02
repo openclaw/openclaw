@@ -14,13 +14,14 @@ import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import type { ChatPaneProps } from "./chat-pane.tsx";
 import "./chat-pane.tsx";
 import { discardPrewarmedChatSnapshot, prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
+import * as desktop from "./components/chat-details-desktop-loader.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 import * as snapshotDatabase from "./session-snapshot-database.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
-import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-record.ts";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-projection.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 function mountedFixture(
@@ -65,6 +66,7 @@ it.each([false, true])(
     onTestFinished(() => {
       retireBootComposer();
       document.documentElement.removeAttribute("data-openclaw-boot-chat");
+      document.documentElement.removeAttribute("data-openclaw-warm-frame");
       yielding.resolve();
       hidden.mockRestore();
       vi.unstubAllGlobals();
@@ -225,22 +227,25 @@ it("opens provider findings through the mounted pane's first rendered frame", as
   await waitForSolid(() => expect(dialog()?.textContent).toContain(review.explanation));
 });
 
-it.each(["ready", "unavailable"] as const)(
+it.each([
+  "ready",
+  "dashboard-link",
+  "holding",
+  "fallback",
+  "unavailable",
+  "unavailable-holding",
+  "unavailable-fallback",
+] as const)(
   "admits the first pane from a pending snapshot, bounded at 100ms (%s)",
   async (outcome) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const yielding = createDeferred();
     const yieldTask = vi.fn(() => yielding.promise);
-    if (outcome === "ready") {
-      vi.stubGlobal("chrome", {});
-      vi.stubGlobal("scheduler", { yield: yieldTask });
-      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-      onTestFinished(() => {
-        yielding.resolve();
-        hidden.mockRestore();
-        vi.unstubAllGlobals();
-      });
-    }
+    vi.stubGlobal("scheduler", { yield: yieldTask });
+    onTestFinished(() => {
+      yielding.resolve();
+      vi.unstubAllGlobals();
+    });
     const bootComposer = document.createElement("textarea");
     bootComposer.id = "openclaw-boot-composer";
     bootComposer.value = "Keep the pending draft";
@@ -253,8 +258,13 @@ it.each(["ready", "unavailable"] as const)(
     onTestFinished(() => {
       retireBootComposer();
       document.documentElement.removeAttribute("data-openclaw-boot-chat");
+      document.documentElement.removeAttribute("data-openclaw-warm-frame");
     });
     const fixture = mountedFixture("snapshot-admission");
+    const details = outcome === "dashboard-link" ? createDeferred<never>() : undefined;
+    using load = details
+      ? vi.spyOn(desktop, "loadChatDetailsDesktopComposition").mockReturnValue(details.promise)
+      : undefined;
     const gateway = fixture.context.gateway;
     gateway.snapshot.phase = "connecting";
     Object.defineProperty(gateway.snapshot.client, "offlineRecoveryScope", { value: "account-a" });
@@ -278,10 +288,19 @@ it.each(["ready", "unavailable"] as const)(
       vi.useRealTimers();
     });
     const prepared = prewarmChatSnapshot(key);
+    const warmFrame = outcome.endsWith("holding")
+      ? "holding"
+      : outcome.endsWith("fallback")
+        ? "fallback"
+        : undefined;
+    if (warmFrame) {
+      document.documentElement.setAttribute("data-openclaw-warm-frame", warmFrame);
+    }
     const view = fixture.render({
       active: true,
       ownsRouteComposer: true,
       presentationId: "snapshot-active",
+      routeFace: details ? "dashboard" : undefined,
       sessionSnapshotStore: new SessionSnapshotStore(),
     });
     const inactive = fixture.render({
@@ -301,7 +320,7 @@ it.each(["ready", "unavailable"] as const)(
     expect(view.pane.querySelector("textarea")).toBe(bootComposer);
     expect(bootComposer.value).toBe("Keep the pending draft");
     inactive.container.remove();
-    if (outcome === "ready") {
+    if (!outcome.startsWith("unavailable")) {
       read.resolve({
         projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
         savedAt: 1,
@@ -311,6 +330,9 @@ it.each(["ready", "unavailable"] as const)(
           messages: [{ role: "assistant", content: "Stored conversation" }],
           pagination: { hasMore: false, completeSnapshot: true },
           sessionId: "snapshot-session",
+          details: details
+            ? { locale: "en", docking: { layout: JSON.stringify([window.innerWidth]), wide: true } }
+            : undefined,
           sessionState: {
             archived: true,
             unarchiveAllowed: false,
@@ -321,19 +343,50 @@ it.each(["ready", "unavailable"] as const)(
       await prepared;
       await vi.advanceTimersByTimeAsync(0);
       flush();
+      if (details) {
+        expect(view.pane.routeFace).toBe("dashboard");
+        expect(load).toHaveBeenCalledOnce();
+        expect(view.pane.querySelector(".lazy-view-state--route")).not.toBeNull();
+        expect(view.pane.querySelector("textarea")).toBe(bootComposer);
+        expect(bootComposer.value).toBe("Keep the pending draft");
+        details.reject(new Error("Details unavailable"));
+        await vi.advanceTimersByTimeAsync(0);
+        flush();
+      }
       expect(view.pane.querySelector(".chat-pane__header")).not.toBeNull();
       expect(view.pane.querySelector(".lazy-view-state--route")).toBeNull();
       expect(view.pane.querySelector(".chat-pane__parent-session")?.textContent).toContain(
         "Stored parent",
       );
-      expect(view.pane.querySelector(".agent-chat__disabled-banner--replacement")).not.toBeNull();
+      await waitForSolid(() =>
+        expect(view.pane.querySelector(".agent-chat__disabled-banner--replacement")).not.toBeNull(),
+      );
       expect(view.pane.querySelector(".agent-chat__input")).toBeNull();
-      expect(view.pane.textContent).toContain("Stored conversation");
       expect(view.pane.querySelector('[data-cached-session="true"]')).not.toBeNull();
-      expect(yieldTask).not.toHaveBeenCalled();
+      if (outcome === "holding") {
+        expect(yieldTask).toHaveBeenCalledOnce();
+        expect(view.pane.textContent).not.toContain("Stored conversation");
+        expect(view.pane.querySelector(".chat-conversation-loading")).toBeNull();
+        yielding.resolve();
+        await yielding.promise;
+        flush();
+      } else {
+        expect(yieldTask).not.toHaveBeenCalled();
+      }
+      expect(view.pane.textContent).toContain("Stored conversation");
     } else {
       await vi.advanceTimersByTimeAsync(1);
       flush();
+      if (warmFrame) {
+        expect(yieldTask).not.toHaveBeenCalled();
+      } else {
+        expect(view.pane.querySelector(".chat-pane__header")).toBeNull();
+        expect(view.pane.querySelector("textarea")).toBe(bootComposer);
+        expect(yieldTask).toHaveBeenCalledOnce();
+        yielding.resolve();
+        await yielding.promise;
+        flush();
+      }
       expect(view.pane.querySelector(".chat-pane__header")).not.toBeNull();
       expect(view.pane.querySelector(".lazy-view-state--route")).toBeNull();
       const composer = view.pane.querySelector<HTMLTextAreaElement>(composerSelector);

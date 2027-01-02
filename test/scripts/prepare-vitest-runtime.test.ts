@@ -97,19 +97,22 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it.each(["0", "1"])(
-  "admits E2E readers after one equivalent AI writer: caller DTS=%s",
+it.each([undefined, "0", "1"])(
+  "preserves the caller's declaration scope before admitting E2E readers: skip DTS=%s",
   async (dts) => {
-    env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD = dts;
+    if (dts !== undefined) {
+      env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD = dts;
+    }
     mockPreparation(true, true);
     const writers: string[] = [];
     mockCompiler({
       steps: undefined,
       runStep: async ({ args, options }) => {
         if (args.includes("scripts/tsdown-build.mts")) {
-          expect(options.env?.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe("0");
-          writers.push("typed runtime");
-          await fs.writeFile(entryPath(), "typed runtime\n");
+          expect(options.env?.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe(dts ?? "1");
+          const runtime = dts === "0" ? "typed runtime" : "runtime";
+          writers.push(runtime);
+          await fs.writeFile(entryPath(), `${runtime}\n`);
         }
         return { status: 0 };
       },
@@ -136,8 +139,12 @@ it.each(["0", "1"])(
       }
       return standalone(commandEnv);
     }, env);
-    expect(writers).toEqual(dts === "1" ? ["typed runtime", "standalone"] : ["typed runtime"]);
-    expect(await readEntry()).toBe(dts === "1" ? "standalone DTS=1\n" : "typed runtime\n");
+    expect(writers).toEqual(
+      dts === undefined ? ["runtime", "standalone"] : [dts === "0" ? "typed runtime" : "runtime"],
+    );
+    expect(await readEntry()).toBe(
+      dts === undefined ? "standalone DTS=undefined\n" : `${writers[0]}\n`,
+    );
   },
 );
 
@@ -149,7 +156,7 @@ it.each(["warm", "postbuild", "locked recheck"])(
     if (preparation === "locked recheck") {
       resolvePreparation.mockReturnValueOnce({ build: true, runtime: true, immutable: false });
     }
-    vi.spyOn(postbuild, "runRuntimePostBuild").mockImplementation(() => {});
+    vi.spyOn(postbuild, "runRuntimePostBuild").mockResolvedValue();
     const build = vi.spyOn(buildAll, "runBuildAllSteps");
     commands.prepare.mockImplementation(async ({ env: commandEnv, signal }) => {
       expect(commandEnv).toBe(env);
@@ -278,22 +285,27 @@ it.each(["current artifacts", "immutable deployment"])("does not rebuild %s", as
 it.each(["success", "failure", "unverified service"])(
   "does not compile when only postbuild is stale: %s",
   async (outcome) => {
+    const controller = new AbortController();
     mockPreparation(true);
     const build = vi.spyOn(buildAll, "runBuildAllSteps");
     const sync = vi.spyOn(postbuild, "runRuntimePostBuild");
     if (outcome === "unverified service") {
       vi.mocked(gatewayService.readGatewayServiceState).mockRejectedValue(new Error("unavailable"));
     } else {
-      sync.mockImplementation(() => {
+      sync.mockImplementation(async () => {
         if (outcome === "failure") {
           throw new Error("postbuild failed");
         }
       });
     }
     if (outcome === "failure") {
-      await expect(prepareTestRuntime(root, env)).rejects.toThrow("postbuild failed");
+      await expect(prepareTestRuntime(root, env, controller.signal)).rejects.toThrow(
+        "postbuild failed",
+      );
     } else {
-      expect(await prepareTestRuntime(root, env)).toBe(outcome === "unverified service" ? 1 : 0);
+      expect(await prepareTestRuntime(root, env, controller.signal)).toBe(
+        outcome === "unverified service" ? 1 : 0,
+      );
     }
     if (outcome !== "success") {
       await expect(
@@ -305,6 +317,7 @@ it.each(["success", "failure", "unverified service"])(
       expect(await readEntry()).toBe("original\n");
     } else {
       expect(sync).toHaveBeenCalledOnce();
+      expect(sync).toHaveBeenCalledWith({ cwd: root, env, signal: controller.signal });
     }
     expect(build).not.toHaveBeenCalled();
   },

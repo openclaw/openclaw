@@ -292,6 +292,51 @@
       }
     },
     {
+      "name": "@openclaw/celeris",
+      "description": "OpenClaw Celeris native Decision provider.",
+      "source": "official",
+      "kind": "provider",
+      "openclaw": {
+        "plugin": {
+          "id": "celeris",
+          "label": "Celeris"
+        },
+        "providerEndpoints": [
+          {
+            "endpointClass": "celeris-native",
+            "hosts": [
+              "inference.celeris.ai"
+            ]
+          }
+        ],
+        "providers": [
+          {
+            "id": "celeris",
+            "name": "Celeris",
+            "docs": "/providers/celeris",
+            "categories": [
+              "cloud",
+              "llm"
+            ],
+            "envVars": [
+              "CELERIS_API_KEY"
+            ]
+          }
+        ],
+        "contracts": {
+          "decisionProviders": [
+            "celeris"
+          ]
+        },
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/celeris",
+          "npmSpec": "@openclaw/celeris",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.11.2"
+        }
+      }
+    },
+    {
       "name": "@openclaw/cerebras-provider",
       "description": "OpenClaw Cerebras provider plugin.",
       "source": "official",
@@ -735,6 +780,43 @@
       }
     },
     {
+      "name": "@openclaw/fastino-provider",
+      "description": "OpenClaw Fastino GLiDE Decision provider plugin.",
+      "source": "official",
+      "kind": "provider",
+      "openclaw": {
+        "plugin": {
+          "id": "fastino",
+          "label": "Fastino GLiDE"
+        },
+        "providers": [
+          {
+            "id": "fastino",
+            "name": "Fastino GLiDE",
+            "docs": "/providers/fastino",
+            "categories": [
+              "cloud",
+              "llm"
+            ],
+            "envVars": [
+              "FASTINO_API_KEY"
+            ]
+          }
+        ],
+        "contracts": {
+          "decisionProviders": [
+            "fastino"
+          ]
+        },
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/fastino-provider",
+          "npmSpec": "@openclaw/fastino-provider",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.11.2"
+        }
+      }
+    },
+    {
       "name": "@openclaw/featherless-provider",
       "description": "OpenClaw Featherless AI provider plugin.",
       "source": "official",
@@ -1036,6 +1118,51 @@
           "npmSpec": "@openclaw/mistral-provider",
           "defaultChoice": "npm",
           "minHostVersion": ">=2026.7.2"
+        }
+      }
+    },
+    {
+      "name": "@openclaw/nace",
+      "description": "OpenClaw Nace native Decision provider.",
+      "source": "official",
+      "kind": "provider",
+      "openclaw": {
+        "plugin": {
+          "id": "nace",
+          "label": "Nace"
+        },
+        "providerEndpoints": [
+          {
+            "endpointClass": "nace-native",
+            "hosts": [
+              "console.nace.ai"
+            ]
+          }
+        ],
+        "providers": [
+          {
+            "id": "nace",
+            "name": "Nace",
+            "docs": "/providers/nace",
+            "categories": [
+              "cloud",
+              "llm"
+            ],
+            "envVars": [
+              "NACE_API_KEY"
+            ]
+          }
+        ],
+        "contracts": {
+          "decisionProviders": [
+            "nace"
+          ]
+        },
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/nace",
+          "npmSpec": "@openclaw/nace",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.11.2"
         }
       }
     },
@@ -2014,6 +2141,60 @@
           "npmSpec": "@openclaw/moonshot-provider",
           "defaultChoice": "npm",
           "minHostVersion": ">=2026.6.9"
+        }
+      }
+    },
+    {
+      "name": "@openclaw/stencil-provider",
+      "description": "OpenClaw omp pass (Stencil Cloud) provider plugin.",
+      "source": "official",
+      "kind": "provider",
+      "openclaw": {
+        "plugin": {
+          "id": "stencil",
+          "label": "omp pass"
+        },
+        "providers": [
+          {
+            "id": "stencil",
+            "name": "omp pass",
+            "docs": "/providers/stencil",
+            "categories": ["cloud", "llm"],
+            "envVars": ["STENCIL_API_KEY"],
+            "authChoices": [
+              {
+                "method": "device-code",
+                "choiceId": "stencil",
+                "choiceLabel": "omp pass (browser sign-in)",
+                "choiceHint": "Approve OpenClaw in your browser",
+                "groupId": "stencil",
+                "groupLabel": "omp pass",
+                "groupHint": "Browser sign-in or API key",
+                "onboardingScopes": ["text-inference"]
+              },
+              {
+                "method": "api-key",
+                "choiceId": "stencil-api-key",
+                "appGuidedSecret": true,
+                "choiceLabel": "omp pass API key",
+                "choiceHint": "Claude, GPT, Gemini and DeepSeek on one omp pass",
+                "groupId": "stencil",
+                "groupLabel": "omp pass",
+                "groupHint": "Browser sign-in or API key",
+                "optionKey": "stencilApiKey",
+                "cliFlag": "--stencil-api-key",
+                "cliOption": "--stencil-api-key <key>",
+                "cliDescription": "omp pass (Stencil Cloud) API key",
+                "onboardingScopes": ["text-inference"]
+              }
+            ]
+          }
+        ],
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/stencil-provider",
+          "npmSpec": "@openclaw/stencil-provider",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.12.16"
         }
       }
     },

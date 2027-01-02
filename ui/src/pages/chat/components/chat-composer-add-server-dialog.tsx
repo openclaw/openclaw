@@ -52,13 +52,11 @@ export function ComposerAddServerDialog(props: {
               disabled={props.busy || props.scopeBlockedReason !== null}
               onChange={props.onScopeChange}
             />
-            <span class="mcp-server-dialog__scope-hint">
-              {t(
-                props.scope === "session"
-                  ? "chat.composer.menu.scopeSessionHint"
-                  : "chat.composer.menu.scopeEverywhereHint",
-              )}
-            </span>
+            <Show when={props.scope === "session"}>
+              <span class="mcp-server-dialog__scope-hint">
+                {t("chat.composer.menu.scopeSessionHint")}
+              </span>
+            </Show>
           </div>
           <McpServersForm
             onNameRef={(element) => {

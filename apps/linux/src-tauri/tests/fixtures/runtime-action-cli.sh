@@ -9,18 +9,28 @@ esac
 printf '%s\n' "$0" >> "$root/executables"
 case "$*" in
   *--version*) printf 'OpenClaw 2026.10.1\n' ;;
+  *'setup --terminal-path '*)
+    if test -f "$root/path-reject"; then printf 'terminal fixture refusal\n' >&2; exit 1; fi
+    printf '%s' "$PATH" > "$root/terminal-path"
+    printf 'CLI available in new terminals.\n' ;;
   *'setup --baseline --json'*)
     printf 'setup\n' >> "$root/setup-calls"
     if test -f "$root/setup-reject"; then printf 'baseline setup failed\n' >&2; exit 1; fi
     if test -f "$root/setup-state.json"; then /bin/cp "$root/setup-state.json" "$root/state.json"; fi
     printf '{"ok":true}\n' ;;
   *'gateway status'*)
+    if test -f "$root/calls" && test -f "$root/startup-refusal"; then
+      /bin/cat "$root/startup-refusal"
+      /bin/mv "$root/startup-refusal" "$root/observed-refusal"
+      exit 1
+    fi
     /bin/cat "$root/state.json"
     if test -f "$root/next.json"; then /bin/mv "$root/next.json" "$root/state.json"; fi ;;
   *'gateway install'*)
     printf 'install\n' >> "$root/calls"
     printf '%s\n' "$@" > "$root/args"
     if test -f "$root/reject"; then printf 'changed pin or definition\n' >&2; exit 1; fi
+    if test -f "$root/install-refusal"; then /bin/cat "$root/install-refusal"; exit 1; fi
     /bin/cp "$root/healthy.json" "$root/state.json"
     if test -f "$root/replacement-launcher"; then
       replacement=$(mktemp "$root/launcher.XXXXXX") || exit 1

@@ -1,4 +1,3 @@
-/** Typed credential ownership and unavailable-provider results for runtime web tools. */
 import type { SecretRef, SecretRefSource } from "../config/types.secrets.js";
 import type { SecretDegradationReason } from "./runtime-degraded-state.js";
 import type { SecretResolverWarningCode } from "./runtime-shared.js";
@@ -43,7 +42,6 @@ export type RuntimeWebProviderSelectionResult = {
   unavailableProviders: RuntimeWebUnavailableProvider[];
 };
 
-/** Carries typed web-provider ownership through strict reload failures. */
 export class RuntimeWebProviderUnavailableError extends Error {
   readonly unavailableProviders: RuntimeWebUnavailableProvider[];
 

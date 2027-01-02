@@ -127,7 +127,7 @@ suite.define(() => {
           phase: "preparing_context",
           seq: 1,
         });
-        await expect.poll(() => working.textContent()).toContain("Preparing reply…");
+        await expect.poll(() => working.textContent()).toContain("Preparing reply");
         await gateway.emitGatewayEvent("chat", {
           sessionKey,
           runId,
@@ -233,7 +233,6 @@ suite.define(() => {
         attachments: [{ fileName: "pixel.png", content: ONE_PIXEL_PNG_B64 }],
       });
       await waitForCommittedChatRoute(page);
-      // Keep automatic retries unacknowledged until the pending turn survives reload.
       await gateway.deferNext("chat.send");
       await gateway.rejectDeferred("chat.send", {
         code: "UNAVAILABLE",
@@ -369,7 +368,7 @@ suite.define(() => {
       await expect
         .poll(() =>
           page.evaluate(() =>
-            Object.keys(sessionStorage).filter((key) =>
+            [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter((key) =>
               key.startsWith("openclaw.new-session.session-placement-recovery.v1:"),
             ),
           ),

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach } from "vitest";
 
-/** Keep route and history state local to UI suites sharing one browser environment. */
 export function installBrowserHistoryIsolation(): void {
   let previousLocation: { state: unknown; url: string };
 

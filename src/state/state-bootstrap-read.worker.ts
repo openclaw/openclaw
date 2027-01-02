@@ -2,6 +2,8 @@ import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-fact
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { readRetainedAgentDeletionsFromDatabase } from "./agent-deletion-journal.read.js";
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { inspectOpenClawStateOwnershipFromDatabase } from "./openclaw-state-ownership.js";
 import type {
   StateSchemaInspection,
@@ -14,15 +16,21 @@ export const stateBootstrapReadOperations = {
     ownership: inspectOpenClawStateOwnershipFromDatabase(db, input.pathname),
   }),
   "stateBootstrap.inspect": (input: StateSchemaInspectionInput, db: EngineConnection) => {
-    const version = isPostgresSqlConnection(db) && getPostgresPhysicalFacts(db)?.version;
-    if (!version) {
+    const facts = isPostgresSqlConnection(db) ? getPostgresPhysicalFacts(db) : undefined;
+    if (!facts?.version) {
       throw new Error("PostgreSQL startup inspection requires an admitted state connection");
     }
+    const { version, minReader } = facts;
+    const requiredVersion =
+      version === WITHDRAWN_STATE_SCHEMA_VERSION ||
+      (input.purpose === "runtime" && input.supportedVersion === OPENCLAW_STATE_SCHEMA_VERSION)
+        ? minReader
+        : version;
     const inspection: StateSchemaInspection = {
       schemas: { incompatible: [], indeterminate: [] },
       inspectionErrors: [],
     };
-    if (version !== input.supportedVersion) {
+    if (version < input.supportedVersion || requiredVersion > input.supportedVersion) {
       const versions =
         version < input.supportedVersion
           ? (inspection.schemas.pendingMigrations ??= [])
@@ -32,6 +40,7 @@ export const stateBootstrapReadOperations = {
         path: input.pathname,
         foundVersion: version,
         supportedVersion: input.supportedVersion,
+        ...(version > input.supportedVersion && minReader < version && { readerFloor: minReader }),
       });
     }
     if (input.scope !== "state") {

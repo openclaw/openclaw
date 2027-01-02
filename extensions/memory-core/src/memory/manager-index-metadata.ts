@@ -1,10 +1,16 @@
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { rekeyMemoryEmbeddingCache } from "./manager-embedding-cache.js";
+import {
+  EMBEDDING_REFUSAL_META_KEY,
+  parseMemoryEmbeddingRefusal,
+  type MemoryEmbeddingRefusal,
+} from "./manager-embedding-refusal.js";
 import type { MemoryIndexMeta } from "./manager-reindex-state.js";
 import { MEMORY_INDEX_META_KEY } from "./manager-retrieval-read.js";
 
@@ -21,7 +27,39 @@ export function writeMemoryIndexMetadata(database: EngineConnection, meta: Memor
   );
 }
 
-/** The publication owner holds one transaction for metadata and its cache namespace. */
+export function readMemoryEmbeddingRefusal(database: EngineConnection) {
+  const row = executeSqliteQueryTakeFirstSync(
+    database,
+    getNodeSqliteKysely<MetadataDatabase>(database)
+      .selectFrom("memory_index_meta")
+      .select("value")
+      .where("key", "=", EMBEDDING_REFUSAL_META_KEY),
+  );
+  return parseMemoryEmbeddingRefusal(row?.value);
+}
+
+export function writeMemoryEmbeddingRefusal(
+  database: EngineConnection,
+  refusal: MemoryEmbeddingRefusal | null,
+): void {
+  const query = getNodeSqliteKysely<MetadataDatabase>(database);
+  if (!refusal) {
+    executeSqliteQuerySync(
+      database,
+      query.deleteFrom("memory_index_meta").where("key", "=", EMBEDDING_REFUSAL_META_KEY),
+    );
+    return;
+  }
+  const value = JSON.stringify(refusal);
+  executeSqliteQuerySync(
+    database,
+    query
+      .insertInto("memory_index_meta")
+      .values({ key: EMBEDDING_REFUSAL_META_KEY, value })
+      .onConflict((conflict) => conflict.column("key").doUpdateSet({ value })),
+  );
+}
+
 export function upgradeMemoryIndexProviderKey(
   database: EngineConnection,
   { meta, providerKey }: { meta: MemoryIndexMeta; providerKey: string },

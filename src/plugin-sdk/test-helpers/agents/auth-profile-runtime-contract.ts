@@ -1,6 +1,3 @@
-/**
- * Shared contract fixtures for agent auth profile runtime behavior.
- */
 import type { PluginManifestRegistry } from "../../../plugins/manifest-registry.js";
 
 export const AUTH_PROFILE_RUNTIME_CONTRACT = {
