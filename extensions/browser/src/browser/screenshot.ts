@@ -47,16 +47,28 @@ export async function normalizeBrowserScreenshot(
   const maxSide = Math.max(1, Math.round(opts?.maxSide ?? DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE));
   const maxBytes = DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES;
 
-  const meta = await getImageMetadata(buffer);
-  const width = meta?.width ?? 0;
-  const height = meta?.height ?? 0;
-  const maxDim = Math.max(width, height);
+  const probed = await getImageMetadata(buffer);
 
-  if (buffer.byteLength <= maxBytes && (maxDim === 0 || (width <= maxSide && height <= maxSide))) {
-    return { buffer, sourceDimensions: meta };
+  if (
+    probed &&
+    buffer.byteLength <= maxBytes &&
+    probed.width <= maxSide &&
+    probed.height <= maxSide
+  ) {
+    return { buffer, sourceDimensions: probed };
   }
 
-  const sideStart = maxDim > 0 ? Math.min(maxSide, maxDim) : maxSide;
+  const { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS, readImageMetadataFromHeader } =
+    await import("openclaw/plugin-sdk/image-header-runtime");
+  const meta = probed ?? readImageMetadataFromHeader(buffer);
+
+  if (meta && meta.width * meta.height > MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS) {
+    throw new Error(
+      `Screenshot is ${meta.width}x${meta.height}, over the ${MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS.toLocaleString("en-US")} pixel limit. Take a viewport or element screenshot instead.`,
+    );
+  }
+
+  const sideStart = meta ? Math.min(maxSide, Math.max(meta.width, meta.height)) : maxSide;
   const sideGrid = buildImageResizeSideGrid(maxSide, sideStart);
 
   let smallestSize: number | undefined;
@@ -67,6 +79,7 @@ export async function normalizeBrowserScreenshot(
         maxSide: side,
         quality,
         withoutEnlargement: true,
+        maxInputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
       });
 
       smallestSize = Math.min(smallestSize ?? Infinity, out.byteLength);

@@ -19,6 +19,9 @@ vi.mock("openclaw/plugin-sdk/media-understanding-runtime", () => {
 vi.mock("openclaw/plugin-sdk/media-runtime", () => {
   throw new Error("Browser CLI registration must not load media runtime");
 });
+vi.mock("openclaw/plugin-sdk/image-header-runtime", () => {
+  throw new Error("Browser CLI registration must not load image header runtime");
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
