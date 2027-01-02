@@ -266,6 +266,35 @@ it.each([
   expect(formatError(raw)).toBe(expected);
 });
 
+it("unwraps provider-prefixed JSON and Retry-After tails in fallback notices", () => {
+  const message = "You've reached your monthly Google AI Ultra allowance in third-party apps.";
+  const payload = JSON.stringify({ error: { message } });
+  expect(formatError(`429 Google Interactions API error HTTP 429: ${payload}`)).toBe(
+    `HTTP 429: ${message}`,
+  );
+  expect(formatError(`Google Interactions API error HTTP 429: ${payload}`)).toBe(
+    `HTTP 429: ${message}`,
+  );
+  expect(formatError('429 {"error":{"message":"Slow down"}}; Retry-After: 30 seconds')).toBe(
+    "HTTP 429: Slow down; Retry-After: 30 seconds",
+  );
+  expect(
+    parseError(
+      'HTTP 503: Provider API error (400): {"error":{"code":"unknown_parameter","message":"Request failed."}}',
+    ),
+  ).toBeNull();
+  expect(
+    parseError('400: Proxy API error (503): {"error":{"code":"1261","message":"Request failed."}}'),
+  ).toBeNull();
+  expect(
+    formatError(
+      'HTTP 401: Proxy API error (503): {"error":"no_service","message":"Provider unavailable."}',
+    ),
+  ).not.toContain("credential gateway");
+  const malformedWrapper = 'Provider API error (429: {"error":{"message":"Slow down"}}';
+  expect(formatError(malformedWrapper)).toBe(malformedWrapper);
+});
+
 it("does not attach invalid status prefixes to API payloads", () => {
   const error = { type: "server_error", message: "Provider failed." };
   const payload = JSON.stringify({ type: "error", error });

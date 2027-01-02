@@ -6,6 +6,7 @@ import {
   extractLeadingHttpStatus,
   extractSingleLineHttpStatus,
   extractErrorHttpStatus,
+  extractProviderWrappedHttpStatus,
   readDiagnostic,
   isErrorPayloadObject,
   parseApiErrorInfo,
@@ -297,19 +298,42 @@ export function formatGatewayCredentialError(
   return failure && GATEWAY_CREDENTIAL_COPY[failure];
 }
 
+const DISPLAY_WRAPPED_STATUS_RE =
+  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s+http\s+(\d{3})\s*:\s*([\s\S]*)$/i;
+
+function unwrapDisplayError(trimmed: string): {
+  code?: number;
+  candidate: string;
+  retrySuffix: string;
+} {
+  let code: number | undefined;
+  let candidate = trimmed;
+  for (let depth = 0; depth < 3 && !candidate.startsWith("{"); depth++) {
+    const leading =
+      extractLeadingHttpStatus(candidate) ?? extractProviderWrappedHttpStatus(candidate);
+    const wrapped = leading ? null : candidate.match(DISPLAY_WRAPPED_STATUS_RE);
+    const wrappedCode = wrapped ? Number(wrapped[1]) : undefined;
+    if (!leading && (wrappedCode === undefined || wrappedCode < 100 || wrappedCode > 599)) {
+      break;
+    }
+    code ??= leading?.code ?? wrappedCode;
+    candidate = (leading?.rest ?? wrapped?.[2] ?? "").trim();
+  }
+  const stripped = stripRetryTiming(candidate);
+  return { code, candidate: stripped, retrySuffix: candidate.slice(stripped.length) };
+}
+
 export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?: string): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) {
     return "LLM request failed with an unknown error.";
   }
 
-  const leading = extractLeadingHttpStatus(trimmed);
-  const candidate = leading?.rest ?? trimmed;
+  const leading = unwrapDisplayError(trimmed);
+  const candidate = leading.candidate;
   const json = candidate.startsWith("{");
   const payload = json ? readDiagnostic(candidate) : undefined;
-  const gateway = json
-    ? gatewayFailureFromPayload(payload, code, body, leading?.code)
-    : readGatewayCredentialFailure(trimmed, code, leading?.code, body);
+  const gateway = readGatewayCredentialFailure(trimmed, code, undefined, body);
   if (gateway) {
     return GATEWAY_CREDENTIAL_COPY[gateway];
   }
@@ -322,7 +346,10 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
     return GENERIC_PROVIDER_INTERNAL_ERROR_USER_MESSAGE;
   }
 
-  if ((!json || (leading && leading.code >= 500)) && isCloudflareOrHtmlErrorPage(trimmed)) {
+  if (
+    (!json || (leading.code !== undefined && leading.code >= 500)) &&
+    isCloudflareOrHtmlErrorPage(trimmed)
+  ) {
     return "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
   }
 
@@ -335,13 +362,13 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
 
   const info = json
     ? isErrorPayloadObject(payload)
-      ? apiErrorInfo(payload, leading?.code)
+      ? apiErrorInfo(payload, leading.code)
       : null
     : parseApiErrorInfo(trimmed);
   if (info?.message) {
     const prefix = info.httpCode ? `HTTP ${info.httpCode}` : "LLM error";
     const type = info.type ? ` ${info.type}` : "";
-    return `${prefix}${type}: ${info.message}`;
+    return `${prefix}${type}: ${info.message}${leading.retrySuffix}`;
   }
 
   return trimmed.length > 600 ? `${truncateUtf16Safe(trimmed, 600)}…` : trimmed;
