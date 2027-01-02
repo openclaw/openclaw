@@ -83,13 +83,31 @@ export function eligible(data: Snapshot, withdrawn = new Set<string>(), historic
   );
   const redirects = mergeRedirects(data.records),
     target = (id: string) => (withdrawn.has(id) ? id : (redirects.get(id) ?? id));
-  let changed = true;
-  while (changed) {
-    changed = false;
+  const removed: string[] = [];
+  for (const [id, r] of allowed) {
+    if (referenceIds(r.metadata).some((ref) => !allowed.has(target(ref)))) {
+      allowed.delete(id);
+      removed.push(id);
+    }
+  }
+  if (removed.length && allowed.size) {
+    const dependents = new Map<string, string[]>();
     for (const [id, r] of allowed) {
-      if (referenceIds(r.metadata).some((ref) => !allowed.has(target(ref)))) {
-        allowed.delete(id);
-        changed = true;
+      for (const ref of referenceIds(r.metadata)) {
+        const key = target(ref);
+        const ids = dependents.get(key);
+        if (ids) {
+          ids.push(id);
+        } else {
+          dependents.set(key, [id]);
+        }
+      }
+    }
+    while (removed.length) {
+      for (const id of dependents.get(removed.pop()!) ?? []) {
+        if (allowed.delete(id)) {
+          removed.push(id);
+        }
       }
     }
   }

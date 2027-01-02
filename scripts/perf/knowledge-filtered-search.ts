@@ -26,6 +26,7 @@ const { values } = parseArgs({
     sample: { type: "boolean", default: false },
     "body-repeats": { type: "string", default: "20" },
     "writer-probe": { type: "boolean", default: false },
+    "withdrawn-chain": { type: "boolean", default: false },
     journal: { type: "string", default: "WAL" },
   },
 });
@@ -41,6 +42,10 @@ const count = integer("records"),
   selected = integer("selected"),
   iterations = integer("iterations");
 assert(selected < count, "--selected must be smaller than --records");
+assert(
+  !values["writer-probe"] || !values["withdrawn-chain"],
+  "--writer-probe requires a partial corpus and cannot be used with --withdrawn-chain",
+);
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const owner = new URL("../../extensions/knowledge/src/retrieval.ts", import.meta.url);
 const source = values.source ? pathToFileURL(path.resolve(values.source)) : owner;
@@ -66,9 +71,12 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 const at = "2026-01-01T00:00:00.000Z";
 mock.timers.enable({ apis: ["Date"], now: new Date(at) });
 assert(values.journal === "DELETE" || values.journal === "WAL");
+const recordId = (n: number) => `record_${String(n).padStart(6, "0")}`;
+const withdrawn = values["withdrawn-chain"] ? new Set([recordId(count - 1)]) : undefined;
 const records = Array.from({ length: count }, (_, n): LoadedRecord => {
-  const id = `record_${String(n).padStart(6, "0")}`;
-  const lifecycle = n % 20 === 0 && n + 1 < count ? "superseded" : "active";
+  const id = recordId(n);
+  const linked = values["withdrawn-chain"] && n >= selected;
+  const lifecycle = !linked && n % 20 === 0 && n + 1 < count ? "superseded" : "active";
   const title = n % 3 === 0 ? `Orchid ${n}` : `Record ${n}`;
   const body = `${"Synthetic knowledge about botany and gardening. ".repeat(bodyRepeats)}\n${n % 2 ? "orchid flower" : "violet flower"} ${n} ${lifecycle === "superseded" ? "ancestorword" : ""}`;
   const metadata: LoadedRecord["metadata"] = {
@@ -82,9 +90,8 @@ const records = Array.from({ length: count }, (_, n): LoadedRecord => {
     recorded_at: at,
     updated_at: at,
     lifecycle,
-    ...(lifecycle === "superseded"
-      ? { superseded_by: `record_${String(n + 1).padStart(6, "0")}` }
-      : {}),
+    ...(lifecycle === "superseded" ? { superseded_by: recordId(n + 1) } : {}),
+    ...(linked && n + 1 < count ? { dependencies: [recordId(n + 1)] } : {}),
     aliases: [`Flower ${n}`, `Café ${n}`],
     tags: n < selected ? ["selected"] : ["outside"],
   };
@@ -184,7 +191,7 @@ try {
     `PRAGMA journal_mode=${values.journal}; CREATE TABLE concurrent_writes(id INTEGER PRIMARY KEY); CREATE TABLE keyword_state_v1(binding TEXT PRIMARY KEY,snapshot TEXT NOT NULL,indexed_at TEXT NOT NULL) STRICT`,
   );
   const search = (input: SearchInput) => {
-    const result = keywordSearch(db, data, input, "synthetic", "generation");
+    const result = keywordSearch(db, data, input, "synthetic", "generation", withdrawn);
     assert.equal(result.index.state, "ready");
     return result;
   };
@@ -264,6 +271,7 @@ try {
       writerWaitMs,
       writerHoldMs: holds,
       selected,
+      ...(withdrawn ? { withdrawnChain: count - selected } : {}),
       iterations,
       resultDigest,
       hostBefore,

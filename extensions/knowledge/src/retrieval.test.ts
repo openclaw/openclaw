@@ -8,7 +8,7 @@ import { stringify } from "yaml";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { COMPACT_SNIPPET_CHARS } from "./limits.js";
-import { keywordExpression, keywordSearch, verifyKeywordIndex } from "./retrieval.js";
+import { eligible, keywordExpression, keywordSearch, verifyKeywordIndex } from "./retrieval.js";
 import { digest } from "./scan-primitives.js";
 import { createKnowledgeService } from "./service.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -184,6 +184,44 @@ it("scope isolates results, counts, exact identity, snippets, corpus statistics 
     shared,
   );
   expect(JSON.stringify(await f.service.grep({ query: "comet" }, f.owner))).not.toMatch(/PRIVATE/);
+});
+
+it("excludes withdrawal chains without rescanning every record per link", async () => {
+  const f = await fixture();
+  const chain = Array.from({ length: 16 }, (_, i) => `dep_link_${String(i).padStart(2, "0")}`);
+  for (const [index, id] of chain.entries()) {
+    const dependencies = [chain[index + 1] ?? "withdrawn_note"];
+    if (index === 3) {
+      dependencies.push(chain[0]!);
+    }
+    await f.put(id, id, "Dependent", { dependencies });
+  }
+  await f.put("withdrawn_note", "Withdrawn", "Previously withdrawn");
+  await f.put("keep_one", "First", "Independent cycle", { dependencies: ["keep_two"] });
+  await f.put("keep_two", "Second", "Independent cycle", { dependencies: ["keep_one"] });
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const data = await storage.run(plainAccess(), (vault) => vault.scan());
+  expect(data.issues).toEqual([]);
+  const ordered = data.records.toSorted((a, b) => a.id.localeCompare(b.id));
+  for (const historical of [false, true]) {
+    let reads = 0;
+    const records: typeof data.records = [];
+    for (const record of ordered) {
+      records.push({
+        ...record,
+        metadata: {
+          ...record.metadata,
+          get dependencies() {
+            reads++;
+            return record.metadata.dependencies;
+          },
+        },
+      });
+    }
+    const result = eligible({ ...data, records }, new Set(["withdrawn_note"]), historical);
+    expect(result.map((record) => record.id)).toEqual(["keep_one", "keep_two"]);
+    expect(reads).toBeLessThanOrEqual(records.length * 2);
+  }
 });
 
 it("invalid, duplicate, broken evidence and unavailable dependent records cannot leak through retrieval", async () => {
