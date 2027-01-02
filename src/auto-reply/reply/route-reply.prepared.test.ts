@@ -344,7 +344,9 @@ describe("prepared reply routing", () => {
         expect(blockOutcome.hasPendingDelivery()).toBe(false);
         operation.complete();
         await withinTest(writeStarted.promise, signal);
-        expect(visible).toEqual(stale ? [] : [{ text: "earlier block" }, { text: "earlier answer" }]);
+        expect(visible).toEqual(
+          stale ? [] : [{ text: "earlier block" }, { text: "earlier answer" }],
+        );
         expect(taskWrites).toEqual([]);
         expect(outcome.getDeliveredPayload()).toBeUndefined();
         writeGate.resolve();
