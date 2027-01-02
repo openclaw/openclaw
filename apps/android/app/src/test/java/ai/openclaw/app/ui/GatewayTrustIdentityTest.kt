@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -38,8 +39,6 @@ class GatewayTrustIdentityTest {
       ClawDesignTheme {
         GatewayTrustDialog(
           prompt = shown,
-          confirmLabel = "Trust",
-          cancelLabel = "Cancel",
           onAccept = { accepted.add(shown) },
           onUseSystemTrust = {},
           onDecline = {},
@@ -47,10 +46,9 @@ class GatewayTrustIdentityTest {
       }
     }
 
-    composeRule.onNodeWithText("gateway.example.test:443/one").assertIsDisplayed()
+    composeRule.onNodeWithText("gateway.example.test/one").assertIsDisplayed()
     composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
-    composeRule.onNodeWithText("Trust").assertIsEnabled()
-    composeRule.onNodeWithText("Trust").performClick()
+    composeRule.onNodeWithText("Trust and connect").assertIsEnabled().performClick()
     composeRule.waitForIdle()
     assertEquals(listOf(first), accepted)
 
@@ -59,9 +57,12 @@ class GatewayTrustIdentityTest {
         .copy(previousFingerprintSha256 = "cd".repeat(32))
     composeRule.runOnIdle { current.value = replacement }
     composeRule.onNodeWithText("[2001:db8::1]:8443/two").assertIsDisplayed()
-    composeRule.onNodeWithText("gateway.example.test:443/one").assertDoesNotExist()
-    composeRule.onNodeWithText("Old SHA-256:", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Trust").performClick()
+    composeRule.onNodeWithText("gateway.example.test/one").assertDoesNotExist()
+    composeRule.onNodeWithText("Certificate changed").assertIsDisplayed()
+    for (byte in listOf("AB", "CD")) {
+      composeRule.onNodeWithContentDescription(List(32) { byte }.joinToString(":")).performScrollTo().assertIsDisplayed()
+    }
+    composeRule.onNodeWithText("Trust new certificate").performClick()
     composeRule.waitForIdle()
     assertEquals(listOf(first, replacement), accepted)
   }
@@ -76,8 +77,6 @@ class GatewayTrustIdentityTest {
       ClawDesignTheme {
         GatewayTrustDialog(
           prompt = manual,
-          confirmLabel = "Trust",
-          cancelLabel = "Cancel",
           onAccept = { accepted.add(it) },
           onUseSystemTrust = {},
           onDecline = {},
@@ -86,15 +85,13 @@ class GatewayTrustIdentityTest {
     }
 
     composeRule.onNodeWithText("manual.example.test:9443/gateway").assertIsDisplayed()
-    val trust = composeRule.onNodeWithText("Trust")
+    val trust = composeRule.onNodeWithText("Trust and connect")
     trust.assertIsNotEnabled()
     val input = composeRule.onNode(hasSetTextAction())
-    input.performScrollTo()
     input.performTextReplacement("not-a-fingerprint")
     trust.assertIsNotEnabled()
     assertTrue(accepted.isEmpty())
     input.performTextReplacement("ab".repeat(32))
-    trust.performScrollTo()
     trust.assertIsEnabled()
     trust.performClick()
     composeRule.waitForIdle()

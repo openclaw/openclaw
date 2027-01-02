@@ -63,17 +63,19 @@ export type GatewayClientOptions = BaseGatewayClientOptions & {
 };
 
 function shouldSuppressStoredDeviceAuth(opts: GatewayClientOptions): boolean {
+  const hasPassword = Boolean(opts.password?.trim());
+  if (opts.deviceAuthScope) {
+    return hasPassword || Boolean(opts.token?.trim());
+  }
+  const hasDeviceToken = Boolean(opts.deviceToken?.trim());
   return (
-    Boolean(opts.deviceAuthScope && (opts.token?.trim() || opts.password?.trim())) ||
-    (!opts.deviceAuthScope &&
-      opts.sharedStateMode === "read-only" &&
-      Boolean(opts.password?.trim()) &&
-      !opts.token?.trim() &&
-      !opts.bootstrapToken?.trim() &&
-      !opts.deviceToken?.trim() &&
-      !opts.approvalRuntimeToken?.trim() &&
-      !opts.agentRuntimeIdentityToken?.trim() &&
-      !opts.preferBootstrapToken)
+    opts.sharedStateMode === "read-only" &&
+    hasPassword !== hasDeviceToken &&
+    !opts.token?.trim() &&
+    !opts.bootstrapToken?.trim() &&
+    !opts.approvalRuntimeToken?.trim() &&
+    !opts.agentRuntimeIdentityToken?.trim() &&
+    !opts.preferBootstrapToken
   );
 }
 

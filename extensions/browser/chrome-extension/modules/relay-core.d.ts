@@ -9,6 +9,7 @@ export type BrowserRelayPairing = {
   localRelayPort?: number;
   defaultProfile?: string;
 };
+export function parseGatewayHint(raw: unknown): string | null;
 export function parsePairingString(raw: unknown): BrowserRelayPairing | null;
 export function createPairingConfigStore(): {
   readonly invalidationRevision: number;

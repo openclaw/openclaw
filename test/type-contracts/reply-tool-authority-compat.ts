@@ -19,7 +19,12 @@ type Route = Readonly<{ provider: string; model: string }>;
 type Injection = NonNullable<Parameters<Operation["attachBackend"]>[0]["messageInjectionV2"]>;
 type Options = Parameters<Injection["queueMessage"]>[1];
 type Kind = "run" | "source-bound";
-type QueueResult = void | { transcriptCommit: "unconfirmed"; errorMessage: string };
+type ReleasedQueueResult = void | { transcriptCommit: "unconfirmed"; errorMessage: string };
+type QueueResult = void | {
+  transcriptCommit: "unconfirmed";
+  errorMessage: string;
+  cause?: unknown;
+};
 type Preparation = {
   assertCurrent(this: void): void;
   prepareCurrent(this: void): Promise<void>;
@@ -67,7 +72,7 @@ type ReleasedInjection = {
     options: Options,
     assertCurrent: () => void,
     kind: Kind,
-  ) => Promise<QueueResult>;
+  ) => Promise<ReleasedQueueResult>;
   claimPendingUserInputAnswer?: (
     text: string,
     options: Options,

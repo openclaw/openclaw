@@ -150,7 +150,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
     > => {
       if (request.kind === "transcript-search") {
         if (!channel) {
-          throw new Error("Transcript search requires its host status channel");
+          throw new Error("Transcript search requires its host channel");
         }
         const { searchSessionTranscriptsReadOnlySync, searchSessionTranscriptsFiltered } =
           await import("./session-transcript-search.worker.js");
@@ -158,24 +158,12 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           ...request.database,
           env: cloneEnvWithPlatformSemantics(request.params.env ?? process.env),
         };
-        const { found, ...result } = request.params.filterCandidates
+        const result = request.params.filterCandidates
           ? await searchSessionTranscriptsFiltered(request.params, options, channel, () =>
               control.throwIfCancelled(),
             )
           : searchSessionTranscriptsReadOnlySync(request.params, options);
-        let indexing = false;
-        if (found) {
-          const status = await channel.request("transcript-index-status");
-          try {
-            if (typeof status.input !== "boolean") {
-              throw new Error("Invalid transcript search index status");
-            }
-            indexing = status.input;
-          } finally {
-            status.consumed();
-          }
-        }
-        return { kind: request.kind, result: { ...result, indexing } };
+        return { kind: request.kind, result };
       }
       if (isSessionHistoryReadOperation(request)) {
         const { prepareSessionHistoryReadOperation } =

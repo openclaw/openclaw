@@ -226,7 +226,7 @@ describe("resident profile display and reference catalog", () => {
     const profile = ensureProfileForEmail("cold@example.test", options);
     const native = vi.spyOn(stateReads, "withExistingOpenClawStateDatabaseReadOnly");
     const queries = spyOnQueries(options);
-    expect(profiles.readUserProfileIdentity(profile.id, options)).toBeUndefined();
+    expect(profiles.readUserProfileId(profile.id, options)).toBeUndefined();
     expect(options.aliases(profile.id)).toEqual(new Set([profile.id]));
     expect(profiles.hasMultipleSessionSharingIdentities(options)).toBe(false);
     expect(() => options.display(profile.id)).toThrow("user profile not found");

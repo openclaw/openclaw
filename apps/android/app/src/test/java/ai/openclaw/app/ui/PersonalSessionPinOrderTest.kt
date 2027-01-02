@@ -28,18 +28,13 @@ class PersonalSessionPinOrderTest {
   }
 
   @Test
-  fun browserSortChangesOrdinaryRowsWithoutReversingThePersonsPins() {
-    fun sections(
-      recentFirst: Boolean,
-      personalPins: Boolean,
-    ): List<List<String>> {
-      val entries = resolveSessionBrowserEntries(rows, "", SessionFilter.Recent, recentFirst, nowMs = 100, personalPins = personalPins)
+  fun browserKeepsThePersonsPinsAndSortsTheRestByActivity() {
+    fun sections(personalPins: Boolean): List<List<String>> {
+      val entries = resolveSessionBrowserEntries(rows, "", SessionFilter.Recent, nowMs = 100, personalPins = personalPins)
       return buildSessionTreeSections(entries, collapsedSessionKeys = setOf("a-second"), nowMs = 100)
         .map { section -> section.entries.map { it.session.key } }
     }
-    val pins = listOf("z-first", "a-second")
-    assertEquals(listOf(pins, listOf("new", "old")), sections(recentFirst = true, personalPins = true))
-    assertEquals(listOf(pins, listOf("old", "new")), sections(recentFirst = false, personalPins = true))
-    assertEquals(listOf(listOf("a-second", "z-first"), listOf("new", "old")), sections(recentFirst = true, personalPins = false))
+    assertEquals(listOf(listOf("z-first", "a-second"), listOf("new", "old")), sections(personalPins = true))
+    assertEquals(listOf(listOf("a-second", "z-first"), listOf("new", "old")), sections(personalPins = false))
   }
 }

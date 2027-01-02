@@ -4,7 +4,9 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.js";
 import {
+  builtinCommandKeepsFollowingLines,
   normalizeCommandHeadLine,
+  preservesCommandArguments,
   resolveCommandTargetRange,
 } from "./command-normalize-primitives.js";
 import { getChatCommands } from "./commands-registry.data.js";
@@ -20,18 +22,11 @@ type TextAliasSpec = {
 
 let cachedTextAliases: Map<string, TextAliasSpec> | undefined;
 
-const ARGUMENT_PRESERVING_COMMAND_KEYS = new Set([
-  "acp",
-  "btw",
-  "dashboard",
-  "followup",
-  "goal",
-  "loop",
-  "steer",
-]);
-
 function appendMultilineTail(head: string, tail: string | undefined, spec?: TextAliasSpec): string {
-  if (!tail) {
+  if (
+    !tail ||
+    (spec && !builtinCommandKeepsFollowingLines(spec.command.key, head.replace(/^\/\S+/u, "")))
+  ) {
     return head;
   }
   if (!spec || spec.command.key === "skill" || spec.command.key === "learn") {
@@ -40,14 +35,11 @@ function appendMultilineTail(head: string, tail: string | undefined, spec?: Text
     const normalizedTail = hasPayload && spec?.command.key !== "learn" ? tail : tail.trimStart();
     return `${head}\n${normalizedTail}`;
   }
-  if (/^\/tts audio(?:\s|$)/i.test(head)) {
-    return `${head}\n${tail}`;
-  }
   if (spec.command.key === "reset") {
     const flattened = tail.replace(/\s+/g, " ").trim();
     return flattened ? `${head} ${flattened}` : head;
   }
-  return head;
+  return `${head}\n${tail}`;
 }
 
 function getTextAliases(): Map<string, TextAliasSpec> {
@@ -78,7 +70,7 @@ export function normalizeCommandBody(raw: string, options?: CommandNormalizeOpti
   const commandSpec = commandAlias ? getTextAliases().get(commandAlias) : undefined;
   const preserveArguments =
     options?.preserveArguments ||
-    (commandSpec !== undefined && ARGUMENT_PRESERVING_COMMAND_KEYS.has(commandSpec.command.key));
+    (commandSpec !== undefined && preservesCommandArguments(commandSpec.command.key));
   const newline = preserveArguments ? -1 : trimmed.indexOf("\n");
   const singleLine = newline === -1 ? trimmed : trimmed.slice(0, newline).trim();
   const multilineTail = newline === -1 ? undefined : trimmed.slice(newline + 1);

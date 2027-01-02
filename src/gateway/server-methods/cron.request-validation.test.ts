@@ -24,11 +24,16 @@ describe("cron request validation", () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cron = new CronService(cronTestDeps({ storePath: state.path("cron", "jobs.json") }));
       try {
-        const job = await cron.add({
-          ...createHistoryJob("main", "agent:main:owner"),
-          delivery: { mode: "announce", channel: "telegram", to: "-1001111111111", threadId: 33 },
-          failureAlert: { after: 1, threadId: 41 },
-        });
+        const pinnedModel = "openai/gpt-4.1@openai:primary";
+        const job = await cron.add(
+          {
+            ...createHistoryJob("main", "agent:main:owner"),
+            payload: { kind: "agentTurn", message: "fixture", model: pinnedModel },
+            delivery: { mode: "announce", channel: "telegram", to: "-1001111111111", threadId: 33 },
+            failureAlert: { after: 1, threadId: 41 },
+          },
+          { saver: { profileId: "owner" } },
+        );
         const patch = { delivery: { to: "-1002222222222", threadId: 77 } };
         const preview = await assertValidCronUpdatePatch({ cfg: {}, currentJob: job, patch });
         const saved = await cron.update(job.id, patch);
@@ -36,6 +41,36 @@ describe("cron request validation", () => {
         expect(resolveCronRequesterExecutionRevision(preview)).toBe(
           resolveCronRequesterExecutionRevision(saved),
         );
+        expect(saved.payload).toMatchObject({ model: pinnedModel });
+
+        const sourceConversation = { sessionKey: "agent:main:recipient", sessionId: "recipient" };
+        const transfer = {
+          ownerProfileId: "recipient",
+          delivery: { to: "-1003333333333", threadId: 88 },
+        };
+        const transferPreview = await assertValidCronUpdatePatch({
+          cfg: {},
+          currentJob: saved,
+          patch: transfer,
+          sourceConversation,
+        });
+        const transferred = await cron.update(job.id, transfer, {
+          saver: { profileId: transfer.ownerProfileId },
+          sourceConversation,
+        });
+        expect(transferred).toMatchObject({
+          ...transfer,
+          sourceConversation,
+          failureAlert: { threadId: 88 },
+          payload: { model: "openai/gpt-4.1" },
+        });
+        expect(transferPreview).toMatchObject({
+          ownerProfileId: transferred.ownerProfileId,
+          sourceConversation: transferred.sourceConversation,
+          delivery: transferred.delivery,
+          failureAlert: transferred.failureAlert,
+          payload: transferred.payload,
+        });
       } finally {
         cron.stop();
       }

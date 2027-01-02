@@ -831,6 +831,17 @@ export function resolveNonVisibleTurnRetryInstructions(
     : [resolveReasoningOnlyRetryInstruction(params), resolveEmptyResponseRetryInstruction(params)];
 }
 
+export function resolveEmptyFinalization(params: {
+  acceptableSilence: boolean;
+  preserveOriginalTerminal: boolean;
+  canRetry: boolean;
+}): "silent" | "preserve-failure" | "retry" | "unanswered" {
+  if (params.acceptableSilence) {
+    return params.preserveOriginalTerminal ? "preserve-failure" : "silent";
+  }
+  return params.canRetry ? "retry" : "unanswered";
+}
+
 export function resolveSettledTurnFinalizationRequest(input: {
   runParams: TerminalRunParams;
   attempt: EmbeddedRunAttemptResult;
