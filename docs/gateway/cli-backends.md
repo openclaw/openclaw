@@ -177,7 +177,6 @@ OpenClaw runs Claude Code, which manages login and subscriptions. Agent turns ne
 - **When busy.** Users queue first. [`agent.cli-session-slot-user`](/gateway/configuration-reference#operation-timeouts) defaults to unlimited; internal turns to 10s. **Stop** cancels. `agent` RPCs reserve half the wait for fallback.
 - **Memory.** Idle sessions close below `agents.defaults.cliLiveSessionMinFreeMiB` (default 1024). Lowering or disabling (`0`) risks exhaustion. Above 16, processes need 2 GiB beyond the floor.
 - **Linux only.** `agents.defaults.cliLiveSessionSwapWeight` (0–1, default `0`) credits available swap toward this floor. Swapping can slow turns.
-- **Thinking summaries.** On agent turns that run on the Gateway host, OpenClaw passes `--thinking-display summarized`, so models with adaptive thinking return summarized thinking text instead of empty thinking blocks. Paired-node turns and `/compact` do not get it. [Reasoning visibility](/tools/thinking#reasoning-visibility-reasoning) still decides whether that text reaches a channel. A `--thinking-display` that a CLI backend plugin already puts in `args` is kept.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
 - **Permissions.** OpenClaw uses Claude Code's default permission mode and checks each native tool's availability, even when Claude settings preapprove it. Its exec policy does not gate Claude's own or third-party MCP tools.
 
