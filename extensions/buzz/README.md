@@ -49,9 +49,10 @@ openclaw directory groups members --channel buzz --group-id buzz:<ROOM_UUID>
 ```
 
 Buzz profile and room names are used as display labels, while public keys and
-room UUIDs remain the stable identities. Archived rooms are omitted; an
-archive or restore event rebuilds only the Buzz connection's room
-subscriptions and does not stop the Gateway.
+room UUIDs remain the stable identities. Archiving a room removes it from the
+directory and stops work in that room. Replies in other rooms continue on the
+same connection. When you restore the room, OpenClaw checks the signed roster
+for the Bot role before subscribing again.
 
 Send a test message:
 

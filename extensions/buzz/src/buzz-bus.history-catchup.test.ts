@@ -214,6 +214,7 @@ describe("Buzz reconnect history catch-up", () => {
         onMessageEvent: onEvent,
         signal: abort.signal,
       });
+      await tracker.start();
       history.historyRequests.length = 0;
       onEvent.mockClear();
       const reservation = await queue.reserveCapacity(HISTORY_LIMIT);

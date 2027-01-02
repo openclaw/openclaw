@@ -40,7 +40,7 @@ function createProfileRelay(relayClose?: ReturnType<typeof vi.fn>) {
   return {
     subscriptions,
     start: (onFatalError?: (error: Error) => void) =>
-      startBuzzDirectoryRelay({ ...params, subscribedRoomIds: new Set(), onFatalError }),
+      startBuzzDirectoryRelay({ ...params, onFatalError }),
     query: (signal?: AbortSignal) =>
       queryBuzzDirectoryRooms({ ...params, channelIds: ROOM_IDS, signal }),
   };
@@ -120,3 +120,62 @@ it.each(["abort", "standalone", "active"])(
     expect(subscriptions[0]?.close).toHaveBeenCalledOnce();
   },
 );
+
+it("keeps the shared relay open and closes the timed-out subscription when a room-local metadata refresh omits EOSE", async () => {
+  vi.useFakeTimers();
+  const relayClose = vi.fn();
+  const onFatalError = vi.fn();
+  const { start, subscriptions } = createProfileRelay(relayClose);
+  const directory = start(onFatalError);
+
+  const refresh = directory.refreshRoom(ROOM_IDS[0]!);
+  const rejection = expect(refresh).rejects.toThrow(TIMEOUT);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await rejection;
+
+  expect(onFatalError).not.toHaveBeenCalled();
+  expect(relayClose).not.toHaveBeenCalled();
+  expect(subscriptions[0]?.close).toHaveBeenCalledOnce();
+  directory.close();
+});
+
+it("refreshes a room again when another edit arrives before the first room-local snapshot settles", async () => {
+  const relayClose = vi.fn();
+  const onFatalError = vi.fn();
+  const { start, subscriptions } = createProfileRelay(relayClose);
+  const directory = start(onFatalError);
+
+  const first = directory.refreshRoom(ROOM_IDS[0]!);
+  const second = directory.refreshRoom(ROOM_IDS[0]!);
+  expect(subscriptions).toHaveLength(1);
+  subscriptions[0]?.handlers.oneose?.();
+  await vi.waitFor(() => expect(subscriptions).toHaveLength(2));
+  subscriptions[1]?.handlers.oneose?.();
+  await Promise.all([first, second]);
+
+  expect(onFatalError).not.toHaveBeenCalled();
+  expect(relayClose).not.toHaveBeenCalled();
+  directory.close();
+});
+
+it("still runs a queued room edit after the first room-local metadata snapshot times out", async () => {
+  vi.useFakeTimers();
+  const relayClose = vi.fn();
+  const onFatalError = vi.fn();
+  const { start, subscriptions } = createProfileRelay(relayClose);
+  const directory = start(onFatalError);
+
+  const first = directory.refreshRoom(ROOM_IDS[0]!);
+  const second = directory.refreshRoom(ROOM_IDS[0]!);
+  expect(subscriptions).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+
+  expect(subscriptions[0]?.close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(subscriptions).toHaveLength(2));
+  subscriptions[1]?.handlers.oneose?.();
+  await Promise.all([first, second]);
+
+  expect(onFatalError).not.toHaveBeenCalled();
+  expect(relayClose).not.toHaveBeenCalled();
+  directory.close();
+});

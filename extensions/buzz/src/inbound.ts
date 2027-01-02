@@ -1,6 +1,7 @@
 import { normalizeURL } from "nostr-tools/utils";
 import {
   type buildChannelInboundEventContext,
+  hasVisibleInboundReplyDispatch,
   logInboundDrop,
   recordDroppedChannelInboundHistory,
   createChannelInboundEnvelopeBuilderAsync,
@@ -40,6 +41,7 @@ export async function handleBuzzInbound(params: {
   assertCurrent: () => void;
   historyMap: Map<string, HistoryEntry[]>;
   buildContext: typeof buildChannelInboundEventContext;
+  onDeferredSettlement?: (settlement: Promise<void>) => void;
 }) {
   const runtime = getBuzzRuntime();
   const { account, cfg, bus, message, signal, historyMap } = params;
@@ -76,7 +78,7 @@ export async function handleBuzzInbound(params: {
     !wasMentioned &&
     groupConfig?.requireMentionInBotThreads !== undefined &&
     groupConfig.requireMentionInBotThreads !== requireMention
-      ? await bus.isBotOwnedThread({ channelId, threadId: message.threadId })
+      ? await bus.isBotOwnedThread({ channelId, threadId: message.threadId, signal })
       : false;
   params.assertCurrent();
   const mentionPolicy = resolveBotThreadMentionPolicy({
@@ -246,6 +248,17 @@ export async function handleBuzzInbound(params: {
     replyToId: account.config.replyToMode === "off" ? undefined : (message.threadId ?? message.id),
   };
 
+  let turnAdopted = false;
+  let deferredOutcome: "settled" | "abandoned" | undefined;
+  let resolveDeferredOutcome: ((outcome: "settled" | "abandoned") => void) | undefined;
+  const deferredSettlement = new Promise<"settled" | "abandoned">((resolve) => {
+    resolveDeferredOutcome = (outcome) => {
+      if (deferredOutcome === undefined) {
+        deferredOutcome = outcome;
+        resolve(outcome);
+      }
+    };
+  });
   const result = await runtime.channel.inbound.dispatch({
     cfg,
     channel: "buzz",
@@ -274,6 +287,7 @@ export async function handleBuzzInbound(params: {
         if (!text.trim()) {
           return;
         }
+        signal.throwIfAborted();
         await bus.sendText({ ...replyTarget, text });
       },
       onError: (error) => {
@@ -282,10 +296,23 @@ export async function handleBuzzInbound(params: {
     },
     replyOptions: {
       abortSignal: signal,
+      turnAdoptionLifecycle: {
+        abortSignal: signal,
+        onAdopted: () => {
+          turnAdopted = true;
+        },
+        onAbandoned: () => {
+          resolveDeferredOutcome?.("abandoned");
+        },
+        onSettled: () => {
+          resolveDeferredOutcome?.("settled");
+        },
+      },
     },
     replyPipeline: {
       typing: {
         start: async () => {
+          signal.throwIfAborted();
           await bus.sendTyping(replyTarget);
         },
         keepaliveIntervalMs: 3_000,
@@ -303,13 +330,53 @@ export async function handleBuzzInbound(params: {
     },
   });
   if (result.dispatched) {
-    const remaining = historyMap
-      .get(historyKey)
-      ?.filter((entry) => !consumedIds.has(entry.messageId));
-    if (remaining?.length) {
-      historyMap.set(historyKey, remaining);
-    } else {
-      historyMap.delete(historyKey);
+    const dispatchResult = result.dispatchResult;
+    const consumeHistory = () => {
+      const remaining = historyMap
+        .get(historyKey)
+        ?.filter((entry) => !consumedIds.has(entry.messageId));
+      if (remaining?.length) {
+        historyMap.set(historyKey, remaining);
+      } else {
+        historyMap.delete(historyKey);
+      }
+    };
+    if (dispatchResult?.deferredToActiveRun === "followup") {
+      const awaitFollowup = async () => {
+        const outcome = await (signal.aborted
+          ? Promise.resolve(deferredOutcome ?? "abandoned")
+          : new Promise<"settled" | "abandoned">((resolve) => {
+              const onAbort = () => resolve(deferredOutcome ?? "abandoned");
+              signal.addEventListener("abort", onAbort, { once: true });
+              void deferredSettlement.then((settled) => {
+                signal.removeEventListener("abort", onAbort);
+                resolve(settled);
+              });
+            }));
+        if (outcome !== "settled" && signal.aborted && !turnAdopted) {
+          signal.throwIfAborted();
+        }
+        consumeHistory();
+      };
+      if (params.onDeferredSettlement) {
+        params.onDeferredSettlement(awaitFollowup());
+        return;
+      }
+      await awaitFollowup();
+      return;
     }
+    const hasEffect = Boolean(
+      turnAdopted ||
+      hasVisibleInboundReplyDispatch(dispatchResult) ||
+      dispatchResult?.commandReply ||
+      dispatchResult?.noVisibleReplyFallbackDelivered ||
+      dispatchResult?.deliberateSilentTerminalReply ||
+      dispatchResult?.deferredToActiveRun === "steer" ||
+      (dispatchResult?.sessionMetadataChanges?.length ?? 0) > 0,
+    );
+    if (signal.aborted && !hasEffect) {
+      signal.throwIfAborted();
+    }
+    consumeHistory();
   }
 }

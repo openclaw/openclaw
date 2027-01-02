@@ -56,7 +56,9 @@ describe("Buzz relay subscriptions", () => {
         result: () => id,
       });
     relay.idleSince = Date.now();
-    const active = [query(1), query(2), query(3)];
+    const retiring = new AbortController();
+    const cancelled = query(1, retiring.signal);
+    const active = [query(2), query(3)];
     const abort = new AbortController();
     const onAborted = vi.fn();
     const aborted = query(4, abort.signal).catch(onAborted);
@@ -68,6 +70,8 @@ describe("Buzz relay subscriptions", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(Date.now()).toBe(beforeAbort);
       expect(onAborted).toHaveBeenCalledExactlyOnceWith(reason);
+      retiring.abort(reason);
+      await expect(cancelled).rejects.toBe(reason);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(prepareSubscription).toHaveBeenCalledTimes(3);
       expect(send).toHaveBeenNthCalledWith(1, '["REQ","1",{"ids":["1"]}]');
@@ -78,11 +82,39 @@ describe("Buzz relay subscriptions", () => {
       expect(prepareSubscription).toHaveBeenCalledTimes(4);
       expect(send).toHaveBeenLastCalledWith('["REQ","4",{"ids":["5"]}]');
       ready.slice(1).forEach((finish) => finish());
-      await expect(Promise.all([...active, queued])).resolves.toEqual([1, 2, 3, 5]);
+      await expect(Promise.all([...active, queued])).resolves.toEqual([2, 3, 5]);
     } finally {
       cleanup.abort(new Error("test cleanup"));
       abort.abort(reason);
       await Promise.allSettled([...active, aborted, queued]);
     }
+  });
+
+  it("retires an aborted snapshot query at timeout without calling onTimeout or closing the relay", async () => {
+    vi.useFakeTimers();
+    const { relay, sub } = relayFixture();
+    const closeRelay = vi.fn();
+    (relay as unknown as { close: () => void }).close = closeRelay;
+    const onTimeout = vi.fn();
+    const abort = new AbortController();
+    const reason = new Error("Buzz room archived");
+    const pending = queryBuzzRelaySnapshot({
+      relay,
+      filters: [{ kinds: [39002] }],
+      signal: abort.signal,
+      timeoutMessage: "snapshot timeout",
+      abortMessage: "snapshot aborted",
+      closeReason: "snapshot complete",
+      closeMessage: (r) => r,
+      onEvent: () => {},
+      onTimeout,
+      result: () => "ok",
+    });
+    abort.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(closeRelay).not.toHaveBeenCalled();
+    expect(sub.close).toHaveBeenCalledWith("snapshot complete");
   });
 });

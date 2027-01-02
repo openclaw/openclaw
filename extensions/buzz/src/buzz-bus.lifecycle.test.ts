@@ -371,8 +371,9 @@ describe("Buzz bus lifecycle", () => {
         expect(onMessage).toHaveBeenCalledWith(
           expect.objectContaining({ id: dropped.id }),
           expect.anything(),
-          expect.anything(),
-          expect.anything(),
+          expect.any(AbortSignal),
+          expect.any(Function),
+          expect.any(Function),
         );
         expect(turnSignal?.aborted).toBe(false);
         expect(onFatalError).not.toHaveBeenCalled();
@@ -502,19 +503,17 @@ describe("Buzz bus lifecycle", () => {
       }
       const bus = await startTestBus({ onFatalError, onRoomDirectoryChanged });
       if (startup) {
-        await vi.waitFor(() =>
-          expectError(
-            onFatalError,
-            `Buzz room ${CHANNEL_ID} archive status changed; rebuilding subscriptions`,
-          ),
-        );
+        await bus.refreshDirectory();
+        expect(bus.directory.activeRoomIds()).toEqual([]);
+        expect(findSubscription(9_002)?.close).toHaveBeenCalledOnce();
+        expect(onFatalError).not.toHaveBeenCalled();
       } else {
         await vi.waitFor(() => expect(bus.directory.listGroups({})[0]?.name).toBe("Engineering"));
         updateSnapshot();
         findSubscription(9_002)?.handlers.onevent(edit);
         await vi.waitFor(() => expect(bus.directory.listGroups({})[0]?.name).toBe("Platform"));
-        expect(onRoomDirectoryChanged).toHaveBeenCalledOnce();
       }
+      expect(onRoomDirectoryChanged).toHaveBeenCalledOnce();
     },
   );
 });
