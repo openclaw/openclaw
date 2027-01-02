@@ -36,19 +36,22 @@ are allowed.
 
 ## CDP startup failure vs navigation SSRF block
 
-Run these commands to find out which problem you have:
+Use the affected browser profile in each command. Replace `TAB_ID` with the ID
+returned by `open`.
 
 ```bash
 openclaw browser --browser-profile openclaw start
 openclaw browser --browser-profile openclaw tabs
 openclaw browser --browser-profile openclaw open https://example.com
+openclaw browser --browser-profile openclaw snapshot --target-id TAB_ID
 ```
 
-| Result                          | Meaning                                                                     |
-| ------------------------------- | --------------------------------------------------------------------------- |
-| `start` or `tabs` fails         | OpenClaw cannot reach the browser over CDP. Fix this first.                 |
-| Only `open` or `navigate` fails | The browser works. The navigation policy or the page itself is the problem. |
-| All three work                  | The browser is healthy. Another address can still be blocked by policy.     |
+| Result                                      | Meaning                                                                                     |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `start` or `tabs` fails                     | OpenClaw cannot reach the browser over CDP. Fix this first.                                 |
+| `open` or `navigate` reports a policy block | Check the rejected address against the SSRF policy below.                                   |
+| Public HTTPS pages time out on macOS        | If Chrome can display `chrome://version`, check the login keychain on that Mac.             |
+| The snapshot shows the example page's text  | The test page loaded over HTTPS. For signed-in tasks, verify the workspace in this profile. |
 
 **CDP errors:**
 
@@ -64,6 +67,12 @@ Browser panel input and downloads report the error. OpenClaw blocks private dest
 default, even without a `browser.ssrfPolicy` block. To allow a host, add it to
 `browser.ssrfPolicy.allowedHostnames`. Use `dangerouslyAllowPrivateNetwork: true` only in
 environments you trust. See [SSRF policy](/tools/browser/configuration#ssrf-policy).
+
+**macOS login keychain:** On the Mac running Chrome, open Keychain Access in the
+desktop session. If the login keychain is locked, unlock it and repeat the checks.
+While HTTPS is stalled, you can [sample Chrome in Activity Monitor](https://support.apple.com/guide/activity-monitor/run-system-diagnostics-actmntr2225/mac).
+Repeated waits in `copy_certificates_from_keychain` indicate that Chrome is waiting
+for macOS to load certificates.
 
 **Snapshot times out and the error names another page:** that page is unresponsive. Close it
 in the browser or provider dashboard and retry. If you cannot, restart the browser profile.
