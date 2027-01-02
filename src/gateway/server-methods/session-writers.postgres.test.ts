@@ -14,10 +14,12 @@ import { loadSessionEntryForAdmission as admit } from "../../config/sessions/ses
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
+import { persistSessionTranscriptTurn } from "../../config/sessions/session-accessor.transcript-turn.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
 import { patchSessionEntryInWorker } from "../../config/sessions/session-entry-patch.js";
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
+import { initializeSessionTranscriptInWorker } from "../../config/sessions/session-transcript-initialization.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
@@ -178,39 +180,176 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const done = track(admission.runOpenClawAgentWorkerWrite(options, start));
     return { index: await entered.promise, release: free, done, [Symbol.dispose]: free };
   }
-  it.each(["source", "unrelated", "SQL", "initial", "initial SQL"])("blocks %s", async (mode) => {
-    const initial = mode.startsWith("initial");
-    const b = chat({ fresh: initial });
+  async function lockKey(target: Chat, key: string) {
+    const hash = createHash("sha256").update(`${target.key}:${key}`).digest();
+    await gate!.query("select pg_advisory_xact_lock($1,$2)", [
+      hash.readInt32BE(0),
+      hash.readInt32BE(4),
+    ]);
+  }
+  async function firstActorTurn(b: Chat, label?: string) {
+    const { agentId, sessionId, sessionKey } = b.scope;
+    await using owner = await actorFor(b);
+    const { version: expected } = await owner.actor.read(authority);
+    const options = {
+      expectedSessionId: sessionId,
+      sessionFile: sessionKey,
+      initialSessionEntry: { sessionId, updatedAt: 1, label },
+      messages: [{ eventId: sessionId + ":first", message: { role: "user", content: "first" } }],
+    };
+    const turn = { agentId, sessionKey, options };
+    const command = { commandId: randomUUID(), phaseId: "first", expected, lifecycle: {}, turn };
+    expect(await owner.actor.acceptInput(command, authority)).toMatchObject({ kind: "committed" });
+    return sessionId + ":first";
+  }
+  function firstTurn({ scope }: Chat) {
+    const { sessionId } = scope;
+    return persistSessionTranscriptTurn(scope, {
+      config: {},
+      expectedSessionId: sessionId,
+      initialSessionEntry: { sessionId, updatedAt: 1 },
+      messages: [{ eventId: sessionId + ":first", message: { role: "user", content: "first" } }],
+      updateMode: "none",
+    });
+  }
+  async function initialRows({ scope, schema }: Chat) {
+    const sql = `select n.current_session_id, e.event_json::jsonb->>'type' as type
+      from ${schema}.session_nodes n join ${schema}.session_windows w
+        on w.session_key=n.session_key and w.session_id=n.current_session_id
+      join ${schema}.transcript_events e on e.session_id=w.session_id
+      where n.session_key=$1 order by e.seq`;
+    return (await client.query(sql, [scope.sessionKey])).rows;
+  }
+  it.each(["turn", "actor", "append", "manager", "header"])(
+    "creates a chat beside a blocked write: %s",
+    async (mode) => {
+      const a = chat();
+      const b = chat({ fresh: true });
+      const { sessionId, sessionKey } = b.scope;
+      const blocked = await block(a);
+      const create = async () => {
+        const message = { role: "user" as const, content: "first", timestamp: 1 };
+        if (mode === "append") {
+          await using owner = await actorFor(b);
+          const scope = b.scope;
+          const append = {
+            kind: "message" as const,
+            input: { scope, cwd: "/synthetic", messageJson: JSON.stringify(message) },
+            initialization: { scope, entry: { sessionId, updatedAt: 1 } },
+          };
+          const result = await owner.actor.appendTranscriptEvent(
+            { commandId: randomUUID(), phaseId: "first", append },
+            authority,
+          );
+          assert(
+            result.kind === "committed" &&
+              "kind" in result.value &&
+              result.value.kind === "message",
+          );
+          const { snapshot } = result.value.value;
+          assert(snapshot.ok && snapshot.value.result);
+          return snapshot.value.result.messageId;
+        }
+        if (mode === "manager") {
+          const manager = await SessionManager.openAsync(b.scope);
+          return manager.appendMessageAsync(message);
+        }
+        if (mode === "header") {
+          const db = dbFor(b);
+          const identity = await prepareIdentity(db, checkCurrent);
+          assert(identity);
+          return initializeSessionTranscriptInWorker(
+            db,
+            identity.physicalIdentity,
+            { sessionId, sessionKey },
+            checkCurrent,
+          );
+        }
+        if (mode === "actor") {
+          return firstActorTurn(b);
+        }
+        const result = await firstTurn(b);
+        expect(result.messages).toMatchObject([{ appended: true }]);
+        return sessionId + ":first";
+      };
+      const id = await inTime(create());
+      expect(id).not.toBe("blocked");
+      const types = mode === "header" ? ["session"] : ["session", "message"];
+      expect(await initialRows(b)).toEqual(
+        types.map((type) => ({ current_session_id: sessionId, type })),
+      );
+      expect(await ids(b)).toEqual(mode === "header" ? [] : [id]);
+      expect(await blocked()).toBe(1);
+    },
+  );
+  it("serializes concurrent first turns for the same session key", async () => {
+    const b = chat({ fresh: true });
+    const other = { ...b, scope: { ...b.scope, sessionId: randomUUID() } };
+    const blocked = await hold();
+    await lockKey(b, b.scope.sessionKey);
+    const winner = track(firstTurn(b));
+    await poll(blocked).toBe(1);
+    const loser = track(firstTurn(other));
+    await poll(pending(b.scope.storePath)).toBe(1);
+    await gate!.query("ROLLBACK");
+    expect((await winner).messages).toMatchObject([{ appended: true }]);
+    expect(await loser).toMatchObject({ rejectedReason: "session-rebound", messages: [] });
+    expect(await initialRows(b)).toEqual([
+      { current_session_id: b.scope.sessionId, type: "session" },
+      { current_session_id: b.scope.sessionId, type: "message" },
+    ]);
+    expect(await ids(b)).toEqual([b.scope.sessionId + ":first"]);
+    expect(await ids(other)).toEqual([]);
+  });
+  it.each(["queue", "SQL"])("orders initial label claims in the %s", async (mode) => {
+    const b = chat({ fresh: true });
+    const label = randomUUID();
+    const key = "label:" + label;
+    using held = mode === "queue" ? await reserve(b, undefined, key) : undefined;
+    const blocked = held ? pending(b.scope.storePath) : await hold();
+    if (!held) {
+      await lockKey(b, key);
+    }
+    const result = track(firstActorTurn(b, label));
+    await poll(() => blocked()).toBe(1);
+    held?.release();
+    await gate?.query("ROLLBACK");
+    await result;
+    expect(await ids(b)).toEqual([b.scope.sessionId + ":first"]);
+  });
+  it.each(["source", "unrelated", "SQL"])("blocks custody behind %s", async (mode) => {
+    const b = chat();
     const { agentId, sessionKey, sessionId, storePath } = b.scope;
     const user = userInput(sessionId, "move", sessionId + ":user");
-    const receipt = initial ? undefined : await stage(b.scope, user);
-    assert(initial || receipt);
+    const receipt = await stage(b.scope, user);
+    assert(receipt);
     try {
-      const custody = receipt?.run(capture)!.facts;
+      const custody = receipt.run(capture)!.facts;
       await using owner = await actorFor(b);
       const { version: expected } = await owner.actor.read(authority);
-      using held = mode.endsWith("SQL") ? undefined : await reserve(mode === "source" ? b : chat());
+      using held = mode === "SQL" ? undefined : await reserve(mode === "source" ? b : chat());
       const blocked = held ? pending(storePath) : await hold();
       await gate?.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-      const first = { eventId: randomUUID(), message: { role: "user", content: "first" } };
-      const messages = [receipt ? { message: receipt.message } : first];
-      const initialSessionEntry = initial ? { sessionId, updatedAt: 1 } : undefined;
-      const target = { expectedSessionId: sessionId, sessionFile: sessionKey };
-      const options = { ...target, messages, initialSessionEntry };
-      const relocation = custody?.transcriptInputId;
-      const turn = { agentId, sessionKey, options, custody, relocation };
-      const command = { commandId: randomUUID(), phaseId: "move", expected, lifecycle: {}, turn };
-      const result = initial
-        ? track(owner.actor.acceptInput(command, authority))
-        : track(owner.actor.adoptRun({ ...command, sessionId }, authority));
+      const messages = [{ message: receipt.message }];
+      const options = { expectedSessionId: sessionId, sessionFile: sessionKey, messages };
+      const turn = { agentId, sessionKey, options, custody, relocation: custody.transcriptInputId };
+      const command = {
+        commandId: randomUUID(),
+        phaseId: "move",
+        expected,
+        lifecycle: {},
+        turn,
+        sessionId,
+      };
+      const result = track(owner.actor.adoptRun(command, authority));
       await poll(() => blocked()).toBe(1);
       held?.release();
       await gate?.query("ROLLBACK");
       expect(await result).toMatchObject({ kind: "committed" });
-      expect(await ids(b)).toEqual([receipt?.inputId ?? first.eventId]);
+      expect(await ids(b)).toEqual([receipt.inputId]);
     } finally {
-      receipt?.finish("interrupted", "failed");
-      await receipt?.settled?.();
+      receipt.finish("interrupted", "failed");
+      await receipt.settled?.();
     }
   });
   it("does not retire an admitted writer when a peer fails to open", async () => {
