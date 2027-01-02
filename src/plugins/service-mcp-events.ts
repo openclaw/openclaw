@@ -12,6 +12,7 @@ import { McpConnectionAuthorityError } from "../agents/mcp-connection-authority-
 import { partitionMcpServersByConnectionScope } from "../agents/mcp-connection-resolver.js";
 import { prepareMcpEventCredentialConnection } from "../agents/mcp-event-connection.js";
 import { requestMcpEvent } from "../agents/mcp-event-request.js";
+import { readOwnerRoom } from "../agents/requester-tool-policy.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { collectExplicitDenylist } from "../agents/tool-policy.js";
 import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
@@ -56,6 +57,7 @@ export async function prepareMcpEventConnection(params: {
     throw new Error("MCP Events agent is no longer configured.");
   }
   let sessionChanged = false;
+  const policySessions = new Set<string>();
   let disposed = false;
   let credentialConnection:
     | Awaited<ReturnType<typeof prepareMcpEventCredentialConnection>>
@@ -63,8 +65,7 @@ export async function prepareMcpEventConnection(params: {
   const releaseSession = sessionChanges.subscribeFacts((change) => {
     if (
       "all" in change ||
-      (principal.sessionKey &&
-        change.sessionKey === principal.sessionKey &&
+      (policySessions.has(change.sessionKey) &&
         (!change.agentId || change.agentId === principal.agentId))
     ) {
       sessionChanged = true;
@@ -88,21 +89,20 @@ export async function prepareMcpEventConnection(params: {
     credentialConnection?.assertCurrent();
   };
   try {
-    const entry = principal.sessionKey
-      ? await withSessionEntryReadOnlyInWorker(
-          {
-            agentId: principal.agentId,
-            sessionKey: principal.sessionKey,
-          },
-          assertCurrent,
-          async (read) => {
-            if (!read.ok) {
-              throw new Error("MCP Events creator session cannot be read.");
-            }
-            return read.value;
-          },
-        )
-      : undefined;
+    const readEntry = (sessionKey: string) => {
+      policySessions.add(sessionKey);
+      return withSessionEntryReadOnlyInWorker(
+        { agentId: principal.agentId, sessionKey },
+        assertCurrent,
+        async (read) => {
+          if (!read.ok) {
+            throw new Error("MCP Events creator session cannot be read.");
+          }
+          return read.value;
+        },
+      );
+    };
+    const entry = principal.sessionKey ? await readEntry(principal.sessionKey) : undefined;
     assertCurrent();
     if (principal.sessionKey && !entry) {
       throw new Error("MCP Events creator session is unavailable.");
@@ -122,12 +122,19 @@ export async function prepareMcpEventConnection(params: {
     ) {
       throw new Error("MCP Events creator account is disabled.");
     }
+    let room = readOwnerRoom(principal.sessionKey, entry);
+    const conversationScope = room.conversationScope;
+    while (principal.account && room.parentKey && !policySessions.has(room.parentKey)) {
+      room = readOwnerRoom(room.parentKey, await readEntry(room.parentKey));
+      assertCurrent();
+    }
     const groupPolicy = principal.account
       ? resolveGroupToolPolicy({
           config: cfg,
           sessionKey: principal.sessionKey,
           accountId: principal.account.id,
-          groupSpace: entry?.space,
+          conversationScope,
+          groupSpace: room.groupSpace,
           messageProvider: principal.account.channel,
           requireConfiguredAccount: true,
           senderPolicyMode: principal.requester ? "always" : "never",

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { McpConnectionAuthorityError } from "../agents/mcp-connection-authority-error.js";
 import { withTestChannelRegistry } from "../channels/message-access/host-ingress.test-support.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { createGatewayRequestContext } from "../gateway/server-request-context.js";
@@ -18,6 +18,7 @@ import type { McpServerConnectionResolved } from "./types.mcp-connection.js";
 
 const mocks = vi.hoisted(() => ({
   entry: { sessionId: "creator-session", updatedAt: 1 } as SessionEntry | undefined,
+  forks: new Map<string, SessionEntry>(),
   deny: [] as string[],
   group: vi.fn(),
   resolver: vi.fn(),
@@ -65,12 +66,12 @@ vi.mock("./runtime/gateway-request-scope.js", async (importOriginal) => ({
 vi.mock("../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-entry-read-runtime.js")>()),
   withSessionEntryReadOnlyInWorker: async (
-    _input: unknown,
+    input: { sessionKey: string },
     guard: () => void,
     consume: (read: unknown) => Promise<unknown>,
   ) => {
     guard();
-    return await consume({ ok: true, value: mocks.entry });
+    return await consume({ ok: true, value: mocks.forks.get(input.sessionKey) ?? mocks.entry });
   },
 }));
 vi.mock("../gateway/scheduled-run-gateway-context.js", async (importOriginal) => ({
@@ -206,6 +207,7 @@ let f: ReturnType<typeof fixture>;
 beforeEach(() => {
   f = fixture();
   mocks.entry = { sessionId: "creator-session", updatedAt: 1 };
+  mocks.forks.clear();
   mocks.deny = [];
   mocks.useResolver = false;
   mocks.resolver.mockReset();
@@ -239,18 +241,33 @@ it("rejects a Teams creator's denied server before resolving credentials", async
   const policy = await vi.importActual<typeof import("../agents/agent-tools.policy.js")>(
     "../agents/agent-tools.policy.js",
   );
-  mocks.group.mockImplementationOnce(policy.resolveGroupToolPolicy);
-  mocks.entry!.space = "staff";
+  mocks.group.mockImplementation(policy.resolveGroupToolPolicy);
   const teams = { staff: { channels: { "*": { tools: { deny: ["calendar__*"] } } } } };
   f.cfg.channels = { msteams: { teams } };
-  const sessionKey = "agent:main:msteams:channel:room";
-  f.job.owner!.sessionKey = sessionKey;
-  f.job.scheduledToolPolicy!.ownerSessionKey = sessionKey;
+  const room = "agent:main:msteams:channel:room";
+  const fork = "agent:main:fork:room";
+  const nested = "agent:main:fork:nested";
+  const conversationScope = { channel: "msteams", kind: "channel", id: "room" } as const;
+  mocks.forks.set(room, { sessionId: "room", updatedAt: 1, space: "staff" });
+  mocks.forks.set(fork, {
+    sessionId: "fork",
+    updatedAt: 1,
+    forkSource: { sessionKey: room, sessionId: "room", conversationScope },
+  });
+  mocks.forks.set(nested, {
+    sessionId: "nested",
+    updatedAt: 1,
+    forkSource: { sessionKey: fork, sessionId: "fork", conversationScope },
+  });
   f.job.toolsAllowProvenance!.callerOrigin = { kind: "external", channel: "msteams" };
   f.job.toolsAllowProvenance!.channelRequester!.channel = "msteams";
   useResolver();
   await withTestChannelRegistry(msteamsPlugin, async () => {
-    await expect(prepare()).rejects.toThrow("unavailable under the creator's policy");
+    for (const sessionKey of [room, fork, nested]) {
+      f.job.owner!.sessionKey = sessionKey;
+      f.job.scheduledToolPolicy!.ownerSessionKey = sessionKey;
+      await expect(prepare()).rejects.toThrow("unavailable under the creator's policy");
+    }
   });
   expect(mocks.resolver).not.toHaveBeenCalled();
 });

@@ -417,6 +417,14 @@ describe("resolveRequesterToolPolicies", () => {
     const guest = "agent:main:msteams:channel:guest-room";
     await writeSession(owner, { space: "staff" });
     await writeSession(guest, { space: "guest" });
+    const fork = "agent:main:fork:owner";
+    const nested = "agent:main:fork:nested";
+    const conversationScope = { channel: "msteams", kind: "channel", id: "owner-room" } as const;
+    const forkOf = (sessionKey: string) => ({
+      forkSource: { sessionKey, sessionId: `${sessionKey}-session`, conversationScope },
+    });
+    await writeSession(fork, forkOf(owner));
+    await writeSession(nested, forkOf(fork));
     const teams = { staff: { channels: { "*": { tools: { deny: ["exec"] } } } }, guest: {} };
     const scheduled = (groupPolicySessionKey: string, groupSpace: string) =>
       resolvePolicy({
@@ -429,6 +437,8 @@ describe("resolveRequesterToolPolicies", () => {
       });
     await withTestChannelRegistry(msteamsPlugin, async () => {
       expect((await scheduled(owner, "guest")).groupPolicy).toEqual({ deny: ["exec"] });
+      expect((await scheduled(fork, "guest")).groupPolicy).toEqual({ deny: ["exec"] });
+      expect((await scheduled(nested, "guest")).groupPolicy).toEqual({ deny: ["exec"] });
       expect((await scheduled(guest, "staff")).groupPolicy).toBeUndefined();
     });
   });

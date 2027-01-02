@@ -7,7 +7,10 @@ import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
-import { readSessionConversationScope } from "../sessions/session-conversation-scope.js";
+import {
+  readSessionConversationScope,
+  resolveSessionKeyConversationScope,
+} from "../sessions/session-conversation-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
@@ -360,13 +363,7 @@ export function resolveRequesterConversationToolPolicy(
   );
 }
 
-function readScheduledOwnerContext(
-  params: RequesterToolPolicyParams,
-): Pick<RequesterToolPolicyParams, "conversationScope" | "groupSpace"> {
-  const sessionKey = params.groupPolicySessionKey;
-  if (!sessionKey || params.requesterOrigin) {
-    return {};
-  }
+function readScheduledOwnerRoom(params: RequesterToolPolicyParams, sessionKey: string) {
   let entry: SessionCapabilityEntry | undefined;
   try {
     entry =
@@ -382,15 +379,40 @@ function readScheduledOwnerContext(
       throw error;
     }
   }
-  const forkSource = entry?.forkSource;
-  return {
-    groupSpace: entry && "space" in entry ? normalizeOptionalString(entry.space) : undefined,
-    conversationScope:
-      params.conversationScope ??
-      (isRecord(forkSource)
-        ? readSessionConversationScope(forkSource.conversationScope)
-        : undefined),
-  };
+  return readOwnerRoom(sessionKey, entry);
+}
+
+export function readOwnerRoom(
+  sessionKey: string | undefined,
+  entry: { space?: unknown; forkSource?: unknown } | undefined,
+) {
+  const groupSpace = normalizeOptionalString(entry?.space);
+  const fork = isRecord(entry?.forkSource) ? entry.forkSource : undefined;
+  const conversationScope = readSessionConversationScope(fork?.conversationScope);
+  const parentKey =
+    !groupSpace &&
+    conversationScope?.channel === "msteams" &&
+    !resolveSessionKeyConversationScope(sessionKey)
+      ? normalizeOptionalString(fork?.sessionKey)
+      : undefined;
+  return { groupSpace, conversationScope, parentKey };
+}
+
+function readScheduledOwnerContext(
+  params: RequesterToolPolicyParams,
+): Pick<RequesterToolPolicyParams, "conversationScope" | "groupSpace"> {
+  const sessionKey = params.groupPolicySessionKey;
+  if (!sessionKey || params.requesterOrigin) {
+    return {};
+  }
+  const seen = new Set([sessionKey]);
+  let room = readScheduledOwnerRoom(params, sessionKey);
+  const conversationScope = params.conversationScope ?? room.conversationScope;
+  while (room.parentKey && !seen.has(room.parentKey)) {
+    seen.add(room.parentKey);
+    room = readScheduledOwnerRoom(params, room.parentKey);
+  }
+  return { groupSpace: room.groupSpace, conversationScope };
 }
 
 export function hasVerifiedRequesterCompletionHandoff(
