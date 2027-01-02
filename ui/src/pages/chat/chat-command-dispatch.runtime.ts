@@ -46,7 +46,7 @@ import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
-  chatResetCommandMode,
+  isChatResetCommand,
   chatSendHoldReason,
   storedChatSendHoldReason,
   chatOfflineQueueStorageError,
@@ -367,7 +367,7 @@ export async function executeQueuedChatCommand(
       setChatError(host, initialAccess.reason);
       return "blocked";
     }
-    if (chatResetCommandMode(item.text) === "soft") {
+    if (isChatResetCommand(item.text) === false) {
       return sendAsChatMessage(resetTarget);
     }
     const confirmation = await confirmConversationResetForCurrentSession(host, {

@@ -112,7 +112,7 @@ import {
 import type { ChatHost } from "./chat-send-contract.ts";
 import { beginChatSending, resetChatSending } from "./chat-send-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { chatResetCommandMode } from "./chat-send-support.ts";
+import { isChatResetCommand } from "./chat-send-support.ts";
 import { switchChatSetting } from "./chat-session.ts";
 import { getPendingChatPickerPatch, patchChatSessionSettings } from "./chat-settings-patches.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -2463,7 +2463,7 @@ describe("handleSendChat", () => {
 
   it("matches reset modes after input cleanup", () => {
     for (const [input, hardReset] of CHAT_RESET_MODE_CASES) {
-      expect(chatResetCommandMode(input) === "hard", JSON.stringify(input)).toBe(hardReset);
+      expect(isChatResetCommand(input) === true, JSON.stringify(input)).toBe(hardReset);
     }
   });
 
