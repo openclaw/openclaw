@@ -423,31 +423,42 @@ export async function prepareLlamaServerSetup(
 }
 
 function llamaModelGuidance(app: LlamaServerDiscoveryResult) {
+  const wait = (message: string) => ({ message, retry: "retry" });
   if (app.kind === "unreachable") {
-    return "OpenClaw lost its connection to Llama. Reopen Llama on the Gateway computer, then check for models.";
+    return wait(
+      "OpenClaw lost its connection to Llama. Reopen Llama on the Gateway computer, then check for models.",
+    );
   }
   if (app.kind !== "success") {
     if (app.kind === "http-error" && app.status === 503) {
-      return "Llama is temporarily unavailable. Wait for it to be ready, then check for models.";
+      return wait(
+        "Llama is temporarily unavailable. Wait for it to be ready, then check for models.",
+      );
     }
     throw interactiveDiscoveryError(app, LLAMA_APP_SERVER);
   }
   if (app.appLoading) {
-    return "Llama is starting. Wait for it to finish, then check for models.";
+    return wait("Llama is starting. Wait for it to finish, then check for models.");
   }
   if (!app.readyApp) {
     throw new Error("Llama is not ready. Check its server address, then retry setup.");
   }
   if (app.download === "downloading") {
-    return "Llama is downloading a model. Wait for the download to finish on the Gateway computer, then check for models.";
+    return wait(
+      "Llama is downloading a model. Wait for the download to finish on the Gateway computer, then check for models.",
+    );
   }
   if (app.download === "incomplete") {
-    return "A model download is incomplete. Finish it in Llama on the Gateway computer, then check for models.";
+    return wait(
+      "A model download is incomplete. Finish it in Llama on the Gateway computer, then check for models.",
+    );
   }
   if (setupChatModels(app).some((model) => model.failed)) {
-    return "Llama couldn't load a chat model. Check the error in Llama on the Gateway computer or choose another model, then check for models.";
+    return wait(
+      "Llama couldn't load a chat model. Check the error in Llama on the Gateway computer or choose another model, then check for models.",
+    );
   }
-  return [
+  const message = [
     app.models.length
       ? "None of the available models can be used for chat."
       : "Llama needs a chat model.",
@@ -456,6 +467,7 @@ function llamaModelGuidance(app: LlamaServerDiscoveryResult) {
       : "On the Gateway computer, open Llama from the menu bar. Check the size under Recommended for your Mac or Browse models. Choosing a recommendation starts the download.",
     "When the download finishes, check for models.",
   ].join(" ");
+  return { message, retry: "retry-empty" };
 }
 
 async function confirmLlamaModel(ctx: ProviderAuthContext, modelId: string, name?: string) {
@@ -498,15 +510,16 @@ async function guideLlamaAppSetup(
         return { discovery: app, modelId };
       }
     }
+    const { message, retry } = llamaModelGuidance(app);
     const choice = await ctx.prompter.select({
-      message: llamaModelGuidance(app),
+      message,
       options: [
-        { value: "retry", label: "Check for models" },
+        { value: retry, label: "Check for models" },
         { value: "cancel", label: "Cancel" },
       ],
-      initialValue: "retry",
+      initialValue: retry,
     });
-    if (choice !== "retry") {
+    if (choice !== retry) {
       throw new WizardCancelledError();
     }
     ctx.signal?.throwIfAborted();
