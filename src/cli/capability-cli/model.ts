@@ -207,7 +207,11 @@ export function registerModelCapabilityCommands(capability: Command): void {
         });
         const agent = resolveCapabilityAgentOption(command, opts.agent);
         const run = async (
-          gateway?: <R>(params: Record<string, unknown>, modelOverride: boolean) => Promise<R>,
+          gateway?: <R>(
+            params: Record<string, unknown>,
+            modelOverride: boolean,
+            bareRemoteAlias?: boolean,
+          ) => Promise<R>,
           localGatewayAbsent?: true,
         ): Promise<CapabilityEnvelope> => {
           const files = opts.file as string[] | undefined;
@@ -491,6 +495,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
               idempotencyKey: randomIdempotencyKey(),
             },
             Boolean(provider || gatewayModel),
+            Boolean(remoteModelOverride && !remoteModelOverride.provider),
           );
           if (response.status && response.status !== "ok" && response.status !== "completed") {
             throw new Error(
@@ -511,7 +516,9 @@ export function registerModelCapabilityCommands(capability: Command): void {
             transport: "gateway" as const,
             provider: agentMeta?.provider,
             model: agentMeta?.model,
-            requestedAuthProfileIdHash: pinnedProfile ? redactIdentifier(pinnedProfile) : undefined,
+            requestedAuthProfileIdHash:
+              (pinnedProfile ? redactIdentifier(pinnedProfile) : undefined) ??
+              agentMeta?.requestedAuthProfileIdHash,
             authProfileIdHash: agentMeta?.authProfileIdHash,
             usage:
               agentMeta?.usage?.costStatus !== undefined || hasObservedModelUsage(agentMeta?.usage)
@@ -534,13 +541,17 @@ export function registerModelCapabilityCommands(capability: Command): void {
         };
         if (transport === "gateway") {
           const { callGateway } = await import("../../gateway/call.js");
-          return await run((params, modelOverride) =>
+          return await run((params, modelOverride, bareRemoteAlias) =>
             callGateway({
               ...cliGatewayTraceOptions(),
               method: "agent",
               params,
               expectFinal: true,
-              caps: [MODEL_RUN_OUTPUT, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
+              caps: [
+                MODEL_RUN_OUTPUT,
+                GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+                ...(bareRemoteAlias ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] : []),
+              ],
               signal,
               timeoutMs: 120_000,
               clientName: modelOverride

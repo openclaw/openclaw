@@ -2,8 +2,10 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { NormalizedUsage, UsageLike } from "../../agents/usage.js";
 import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -372,16 +374,56 @@ it.each([
       mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
       await runModel("--gateway", "--agent", "Work", ...(model ? ["--model", model] : []));
       expect(mocks.callGateway).toHaveBeenCalledTimes(1);
-      const sentParams = mocks.callGateway.mock.calls[0]?.[0]?.params;
+      const callOptions = mocks.callGateway.mock.calls[0]?.[0];
+      const sentParams = callOptions?.params;
       expect(sentParams).toMatchObject({
         agentId: "work",
         sessionKey: expect.stringMatching(/^agent:work:/),
         ...(expectedModel ? { model: expectedModel } : {}),
       });
       expect(sentParams?.provider).toBe(expectedProvider);
+      expect(callOptions?.caps).toEqual([
+        "model-run-output",
+        "session-scoped-events",
+        ...(expectedProvider === undefined && expectedModel !== undefined
+          ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY]
+          : []),
+      ]);
       expect(mocks.acquire).not.toHaveBeenCalled();
     }),
 );
+
+it("preserves the Gateway-resolved requested account hash for bare remote aliases", async () =>
+  withOpenClawTestState({}, async (state) => {
+    await state.writeConfig({
+      agents: { entries: { main: {} } },
+      gateway: { mode: "remote", remote: { url: "ws://127.0.0.1:18996" } },
+    });
+    const requestedHash = redactIdentifier("vllm:primary");
+    const answeringHash = redactIdentifier("vllm:backup");
+    mocks.callGateway.mockResolvedValue({
+      result: {
+        payloads: [{ text: "ok" }],
+        meta: {
+          agentMeta: {
+            provider: "vllm",
+            model: "demo",
+            requestedAuthProfileIdHash: requestedHash,
+            authProfileIdHash: answeringHash,
+          },
+        },
+      },
+    });
+    await runModel("--gateway", "--agent", "work", "--model", "quick");
+    expect(mocks.runtime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: true,
+        requestedAuthProfileIdHash: requestedHash,
+        authProfileIdHash: answeringHash,
+      }),
+      2,
+    );
+  }));
 
 it("still rejects unknown agents on an implicit local Gateway", async () =>
   withOpenClawTestState({ env: { OPENCLAW_GATEWAY_URL: undefined } }, async (state) => {

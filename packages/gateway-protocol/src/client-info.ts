@@ -94,6 +94,7 @@ export const GATEWAY_CLIENT_CAPS = {
   LONG_OPERATION_RECEIPTS,
   MODEL_CATALOG_REFRESH_WAIT: "model-catalog-refresh-wait",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
+  MODEL_RUN_BARE_ALIAS_ONLY: "model-run-bare-alias-only",
   MODEL_SELECTION_POLICY: "model-selection-policy",
   MODEL_WAIT_STATUS: "model-wait-status",
   NO_QUESTION_INPUT: "no-question-input",

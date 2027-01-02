@@ -638,6 +638,33 @@ describe("command selection with configured model facts", () => {
     );
   });
 
+  it("reports the requested auth profile pin for explicit model overrides", async () => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/*"] };
+    fixture.inventory.mockReturnValue(customCatalog("child"));
+    const pinned = await fixture.select({
+      opts: {
+        message: "Run",
+        allowModelOverride: true,
+        modelRun: true,
+        provider: "custom",
+        model: "child@custom:primary",
+      },
+    });
+    expect(pinned.requestedAuthProfileId).toBe("custom:primary");
+
+    const unpinned = await fixture.select({
+      opts: {
+        message: "Run",
+        allowModelOverride: true,
+        modelRun: true,
+        provider: "custom",
+        model: "child",
+      },
+    });
+    expect(unpinned.requestedAuthProfileId).toBeUndefined();
+  });
+
   it("applies both operator and agent policy to a permitted alias", async () => {
     const fixture = createRestrictedFixture();
     const opts = {

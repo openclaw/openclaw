@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
 import { MODEL_RUN_OUTPUT } from "../events.js";
@@ -153,7 +154,7 @@ describe("one-shot Gateway inference", () => {
     }
   });
 
-  it("expands configured bare aliases on the Gateway for one-shot model runs and passes through non-alias bare models", async () => {
+  it("expands configured bare aliases on the Gateway while rejecting unconfigured bare names only for bare-alias-only callers", async () => {
     const cfg = {
       agents: {
         defaults: {
@@ -177,13 +178,22 @@ describe("one-shot Gateway inference", () => {
         scopes: ["operator.admin"],
       },
     };
+    const bareAliasOnlyAdminClient = {
+      ...adminClient,
+      connect: {
+        ...adminClient.connect,
+        caps: [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY],
+      },
+    };
 
-    for (const [rawModel, expectedProvider, expectedModel] of [
-      ["quick", "vllm", "demo@home"],
-      ["quick@work", "vllm", "demo@work"],
-      ["demo", undefined, "demo"],
+    for (const [label, client, rawModel, expectedProvider, expectedModel] of [
+      ["rpc-alias", adminClient, "quick", "vllm", "demo@home"],
+      ["rpc-alias-profile", adminClient, "quick@work", "vllm", "demo@work"],
+      ["rpc-bare-literal", adminClient, "demo", undefined, "demo"],
+      ["cli-alias", bareAliasOnlyAdminClient, "quick", "vllm", "demo@home"],
+      ["cli-alias-profile", bareAliasOnlyAdminClient, "quick@work", "vllm", "demo@work"],
     ] as const) {
-      const sessionId = `model-run-${rawModel}`;
+      const sessionId = `model-run-${label}`;
       const sessionKey = `agent:work:explicit:${sessionId}`;
       mocks.loadSessionEntry.mockReturnValueOnce({
         cfg,
@@ -204,9 +214,9 @@ describe("one-shot Gateway inference", () => {
           model: rawModel,
           modelRun: true,
           promptMode: "none",
-          idempotencyKey: `alias-${rawModel}`,
+          idempotencyKey: `alias-${label}`,
         },
-        { reqId: `alias-${rawModel}`, client: adminClient, context },
+        { reqId: `alias-${label}`, client, context },
       );
       expectRecordFields(await waitForAgentCommandCall(), {
         provider: expectedProvider,
@@ -214,6 +224,32 @@ describe("one-shot Gateway inference", () => {
         modelRun: true,
       });
       mocks.agentCommand.mockClear();
+    }
+
+    for (const rawModel of ["demo", "demo@home"] as const) {
+      const sessionId = `model-run-reject-${rawModel}`;
+      const sessionKey = `agent:work:explicit:${sessionId}`;
+      const respond = await invokeAgent(
+        {
+          message: "hi",
+          agentId: "work",
+          sessionId,
+          sessionKey,
+          model: rawModel,
+          modelRun: true,
+          promptMode: "none",
+          idempotencyKey: `reject-${rawModel}`,
+        },
+        { reqId: `reject-${rawModel}`, client: bareAliasOnlyAdminClient, context },
+      );
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          message: "Model overrides must use the form <provider/model>.",
+        }),
+      );
+      expect(mocks.agentCommand).not.toHaveBeenCalled();
     }
   });
 });

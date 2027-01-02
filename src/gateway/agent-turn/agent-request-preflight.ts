@@ -1,6 +1,10 @@
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_MODES } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_MODES,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
 import { listAgentIds, tryResolveLegacyCompatibilityAgentId } from "../../agents/agent-scope.js";
@@ -342,7 +346,15 @@ export async function prepareAgentRequestPreflight(params: {
   ) {
     const raw = modelOverride.trim();
     const { model, profile } = splitTrailingAuthProfile(raw);
-    if (model && !model.includes("/")) {
+    const requireConfiguredBareAlias = hasGatewayClientCap(
+      params.client?.connect?.caps,
+      GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY,
+    );
+    if (!model) {
+      if (requireConfiguredBareAlias) {
+        return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
+      }
+    } else if (!model.includes("/")) {
       const defaultProvider =
         resolveDefaultModelForAgent({
           cfg,
@@ -360,6 +372,8 @@ export async function prepareAgentRequestPreflight(params: {
         modelOverride = profile
           ? `${splitTrailingAuthProfile(resolved.ref.model).model}@${profile}`
           : resolved.ref.model;
+      } else if (requireConfiguredBareAlias) {
+        return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
       }
     }
   }

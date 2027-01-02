@@ -737,6 +737,9 @@ export async function resolveEmbeddedModelSelection(params: {
     defaultProvider,
     defaultModel,
     configuredDefaultAuthProfileId,
+    ...(explicitModelSelection?.profile
+      ? { requestedAuthProfileId: explicitModelSelection.profile }
+      : {}),
     providerForAuthProfileValidation,
     hasExplicitRunOverride,
     storedProviderOverride,

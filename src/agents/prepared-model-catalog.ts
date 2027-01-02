@@ -714,31 +714,39 @@ export async function readPreparedModelCatalog(
   return (await loadPreparedModelCatalogSnapshot(params)).entries;
 }
 
+function readPublishedOwnerModelCatalog(owner: PreparedModelRuntimeSnapshot): ModelCatalogSnapshot {
+  try {
+    return (
+      owner.readFullModelCatalog?.() ??
+      readCapturedPreparedModelRuntimeCatalog(owner) ??
+      readAdmittedPublishedModelCatalog(owner) ??
+      owner.modelCatalog
+    );
+  } catch (error) {
+    if (error instanceof PreparedModelRuntimePublicationSupersededError) {
+      return (
+        readCapturedPreparedModelRuntimeCatalog(owner) ??
+        readAdmittedPublishedModelCatalog(owner) ??
+        owner.modelCatalog
+      );
+    }
+    throw error;
+  }
+}
+
 export function getAdmittedOrPublishedModelCatalogEntries(
   params: GetPublishedPreparedModelCatalogOwnerParams = {},
 ): ModelCatalogEntry[] {
-  const entries: ModelCatalogEntry[] = [];
-  const snapshots = new Set<ModelCatalogSnapshot>();
-  const addSnapshot = (snapshot: ModelCatalogSnapshot | undefined) => {
-    if (!snapshot || snapshots.has(snapshot) || !snapshot.entries.length) {
-      return;
-    }
-    snapshots.add(snapshot);
-    entries.push(...snapshot.entries);
-  };
   const admitted = resolveAdmittedModelCatalogOwner(params);
   if (admitted) {
-    addSnapshot(readCapturedPreparedModelRuntimeCatalog(admitted.owner));
-    addSnapshot(readAdmittedPublishedModelCatalog(admitted.owner));
-    addSnapshot(admitted.owner.readFullModelCatalog?.());
-    addSnapshot(admitted.owner.modelCatalog);
+    const snapshot =
+      readCapturedPreparedModelRuntimeCatalog(admitted.owner) ??
+      readAdmittedPublishedModelCatalog(admitted.owner) ??
+      admitted.owner.modelCatalog;
+    return [...snapshot.entries];
   }
   const owner = getPublishedPreparedModelCatalogOwnerSnapshot(params);
-  if (owner) {
-    addSnapshot(owner.readFullModelCatalog?.());
-    addSnapshot(owner.modelCatalog);
-  }
-  return entries;
+  return owner ? [...readPublishedOwnerModelCatalog(owner).entries] : [];
 }
 
 export async function loadPublishedPreparedModelCatalog(
