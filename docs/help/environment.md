@@ -9,6 +9,19 @@ title: "Environment variables"
 
 OpenClaw reads environment variables from several sources. A source never overrides a value that is already set. The one exception is a systemd service installed by OpenClaw: the global `.env` can update values that OpenClaw itself put there.
 
+During systemd startup, the Gateway preserves managed variables from trusted
+dotenv files and those referenced by configuration or auth profiles. These
+include `EnvironmentFile=` values referenced through `${VAR}` or `$VAR` in
+`$include` files and shared or per-agent API key and token SecretRefs.
+
+After configuration and state selection, the Gateway removes other managed
+values. PostgreSQL cleanup waits for activation and database admission.
+Incomplete preparation or isolated stores defer cleanup. Read-only inspection
+preserves inherited values and warns to run `openclaw doctor --fix` for
+unreadable profiles. Admission, reader-close, or snapshot cleanup failures
+can stop startup. Dev reset skips inspection. Service files and update
+records stay unchanged.
+
 ## Precedence (highest to lowest)
 
 1. **Process environment**, from the shell or service that started the Gateway.

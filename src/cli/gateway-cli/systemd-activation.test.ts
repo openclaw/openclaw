@@ -59,7 +59,7 @@ const contention = () =>
     { kind: "deferred", reason: "coordinator-contention" },
     { cause: new GatewayStateOwnerContentionError("/synthetic/openclaw.sqlite") },
   );
-const owner = (run = vi.fn(async (_callback?: () => Promise<unknown>) => undefined)) => ({
+const owner = (run = vi.fn(async (operation: () => Promise<boolean>) => operation())) => ({
   run,
   release: vi.fn(async () => {}),
 });
@@ -73,6 +73,7 @@ describe("prepareSystemdGatewayActivation", () => {
     vi.stubEnv("OPENCLAW_SERVICE_KIND", "gateway");
     mocks.begin.mockReset();
     mocks.preflight.mockReset();
+    mocks.fullRepair.mockReset().mockResolvedValue({ changes: [], warnings: [] });
     mocks.preflight.mockResolvedValue({
       indeterminate: [],
       pendingMigrations: [{ path: "/synthetic/agent.sqlite" }],
@@ -92,14 +93,8 @@ describe("prepareSystemdGatewayActivation", () => {
       paths: ["/synthetic/gamma/openclaw-agent.sqlite"],
       reason: "gamma inspection timed out",
     });
-    const acquired = owner(
-      vi.fn(async (callback?: () => Promise<unknown>) => {
-        await callback?.();
-        return undefined;
-      }),
-    );
+    const acquired = owner();
     mocks.begin.mockResolvedValue(acquired);
-    mocks.fullRepair.mockResolvedValue({ changes: [], warnings: [] });
     const healthy = { agentId: "main", path: "/synthetic/main/openclaw-agent.sqlite" };
     mocks.preflight.mockResolvedValue({
       indeterminate: [],
@@ -108,7 +103,7 @@ describe("prepareSystemdGatewayActivation", () => {
       agentDatabaseMigrationDiscovery: { discovery: { schemaTargets: [healthy] } },
     });
 
-    await activate();
+    await expect(activate()).resolves.toBe(false);
     expect(acquired.run).toHaveBeenCalledOnce();
     expect(mocks.migrate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -145,18 +140,17 @@ describe("prepareSystemdGatewayActivation", () => {
     );
     mocks.preflight.mockRejectedValue(newer);
 
-    await expect(activate()).resolves.toBeUndefined();
+    await expect(activate()).resolves.toBe(false);
     expect(mocks.begin).not.toHaveBeenCalled();
 
     // Maintenance for older stores still refuses a newer store under custody.
     mocks.preflight
       .mockResolvedValueOnce({ indeterminate: [], pendingMigrations: [{ path: "/synthetic/a" }] })
       .mockRejectedValueOnce(newer);
-    mocks.begin.mockResolvedValue({
-      run: async (operation: () => Promise<void>) => await operation(),
-      release: vi.fn(async () => {}),
-    });
+    const acquired = owner();
+    mocks.begin.mockResolvedValue(acquired);
     const failure = await activate().catch((error: unknown) => error);
+    expect(acquired.release).toHaveBeenCalledOnce();
     expect(findStartupMaintenanceRequiredError(failure)?.message).toContain("uses schema 49");
     expect(resolveGatewayStartupFailureExitCode(failure)).toBe(78);
   });
@@ -165,7 +159,7 @@ describe("prepareSystemdGatewayActivation", () => {
     const acquired = owner();
     mocks.begin.mockRejectedValueOnce(contention()).mockResolvedValueOnce(acquired);
 
-    await activate();
+    await expect(activate()).resolves.toBe(true);
 
     expect(mocks.begin).toHaveBeenCalledTimes(2);
     expect(mocks.begin).toHaveBeenCalledWith(expect.objectContaining({ waitForMaintenance: true }));
@@ -219,6 +213,20 @@ describe("prepareSystemdGatewayActivation", () => {
     expect(failure).toMatchObject({ code: "SQLITE_BUSY" });
     expect(release).toHaveBeenCalledOnce();
     expect(resolveGatewayStartupFailureExitCode(failure)).toBe(1);
+  });
+
+  it("withholds store readiness when maintenance reported an unsettled result", async () => {
+    mocks.fullRepair.mockResolvedValue({
+      changes: [],
+      warnings: ["Synthetic repair warning"],
+      failure: new Error("Synthetic schema repair deferred"),
+    });
+    const acquired = owner();
+    mocks.begin.mockResolvedValue(acquired);
+
+    await expect(activate()).resolves.toBe(false);
+    expect(acquired.release).toHaveBeenCalledOnce();
+    expect(runtime.error).toHaveBeenCalledWith("Synthetic repair warning");
   });
 
   it.each([
