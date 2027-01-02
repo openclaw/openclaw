@@ -973,7 +973,7 @@ struct ChatProTab: View {
                 for await frame in subscription.events {
                     guard self.foundSideChats?.id == id else { return }
                     if var lookup = self.foundSideChats, lookup.apply(frame) {
-                        self.foundSideChats = lookup.chats.isEmpty ? nil : lookup
+                        self.foundSideChats = lookup
                     }
                 }
             }
