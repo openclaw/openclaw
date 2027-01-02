@@ -79,7 +79,7 @@ describe("Skill Workshop mutation admission", () => {
       await vi.waitFor(() => expect(owner.state?.status).toBe("off"));
       await owner.enable();
       expect(enable).toHaveBeenCalledTimes(2);
-      expect(owner.state).toMatchObject({ status: "off", enabling: true, error: null });
+      expect(owner.state).toEqual({ status: "off", enabling: true });
     } finally {
       owner.dispose();
     }

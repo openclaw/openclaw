@@ -1,10 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveGeneratedImageDownloadMaxBytes,
   resolveGeneratedMediaMaxBytes,
 } from "../plugin-sdk/media-generation-runtime.js";
-import { resolveOutboundMediaMaxBytes } from "./configured-max-bytes.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { parseConcreteConfigPath } from "../shared/dot-path.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import {
+  formatChannelMediaLimitExceeded,
+  resolveChannelMediaLimit,
+  resolveOutboundMediaMaxBytes,
+  resolveStagedInputMaxBytes,
+} from "./configured-max-bytes.js";
 
 const MB = 1024 * 1024;
 
@@ -84,5 +98,134 @@ describe("resolveGeneratedImageDownloadMaxBytes", () => {
 
   it("never drops below a larger configured media cap", () => {
     expect(resolveGeneratedImageDownloadMaxBytes(configWithMediaMaxMb(128))).toBe(128 * MB);
+  });
+});
+
+describe("resolveChannelMediaLimit", () => {
+  afterEach(() => {
+    clearRuntimeConfigSnapshot();
+    resetPluginRuntimeStateForTest();
+  });
+
+  function registerChannel(mediaMaxMb?: { inbound?: number }) {
+    const plugin = createChannelTestPluginBase({
+      id: "roomchat",
+      capabilities: { chatTypes: ["direct"], ...(mediaMaxMb ? { mediaMaxMb } : {}) },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]));
+  }
+
+  it.each([
+    {
+      name: "account",
+      cfg: {
+        agents: { defaults: { mediaMaxMb: 4 } },
+        channels: { roomchat: { mediaMaxMb: 3, accounts: { Work: { mediaMaxMb: 2 } } } },
+      },
+      expected: {
+        maxBytes: 2 * MB,
+        source: "account",
+        configKey: "channels.roomchat.accounts.Work.mediaMaxMb",
+      },
+    },
+    {
+      name: "channel",
+      cfg: { agents: { defaults: { mediaMaxMb: 4 } }, channels: { roomchat: { mediaMaxMb: 3 } } },
+      expected: { maxBytes: 3 * MB, source: "channel", configKey: "channels.roomchat.mediaMaxMb" },
+    },
+    {
+      name: "agent default",
+      cfg: { agents: { defaults: { mediaMaxMb: 4 } } },
+      expected: { maxBytes: 4 * MB, source: "agent", configKey: "agents.defaults.mediaMaxMb" },
+    },
+    {
+      name: "platform",
+      cfg: {},
+      expected: {
+        maxBytes: 1024 * MB,
+        source: "platform",
+        configKey: "channels.roomchat.mediaMaxMb",
+      },
+    },
+  ])("uses the $name limit first in precedence", ({ cfg, expected }) => {
+    registerChannel({ inbound: 1024 });
+    expect(
+      resolveChannelMediaLimit({
+        cfg: cfg as OpenClawConfig,
+        channel: "roomchat",
+        accountId: "work",
+      }),
+    ).toMatchObject(expected);
+  });
+
+  it("names a dotted account key as one path segment the config CLI can set", () => {
+    registerChannel({ inbound: 1024 });
+    const limit = resolveChannelMediaLimit({
+      cfg: {
+        channels: { roomchat: { accounts: { "work.eu": { mediaMaxMb: 2 } } } },
+      } as OpenClawConfig,
+      channel: "roomchat",
+      accountId: "work-eu",
+    });
+    expect(limit).toMatchObject({ maxBytes: 2 * MB, source: "account" });
+    expect(limit.configKey).toBe('channels.roomchat.accounts["work.eu"].mediaMaxMb');
+    expect(parseConcreteConfigPath(limit.configKey)).toEqual([
+      "channels",
+      "roomchat",
+      "accounts",
+      "work.eu",
+      "mediaMaxMb",
+    ]);
+  });
+
+  it("falls back to the core default when the channel declares no platform limit", () => {
+    registerChannel();
+    expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" })).toEqual({
+      maxBytes: 5 * MB,
+      source: "default",
+      configKey: "channels.roomchat.mediaMaxMb",
+      channel: "roomchat",
+    });
+  });
+
+  it("reads a limit changed in the runtime config after the caller captured its config", () => {
+    registerChannel({ inbound: 1024 });
+    setRuntimeConfigSnapshot({ channels: { roomchat: { mediaMaxMb: 20 } } } as OpenClawConfig);
+    const turnConfig = expectDefined(getRuntimeConfigSnapshot({ capture: true }), "turn config");
+    setRuntimeConfigSnapshot({ channels: { roomchat: { mediaMaxMb: 250 } } } as OpenClawConfig);
+
+    expect(resolveChannelMediaLimit({ cfg: turnConfig, channel: "roomchat" }).maxBytes).toBe(
+      250 * MB,
+    );
+  });
+
+  it("stages with a limit raised in the runtime config after the turn captured its config", () => {
+    setRuntimeConfigSnapshot({ channels: { roomchat: { mediaMaxMb: 20 } } } as OpenClawConfig);
+    const turnConfig = expectDefined(getRuntimeConfigSnapshot({ capture: true }), "turn config");
+    setRuntimeConfigSnapshot({ channels: { roomchat: { mediaMaxMb: 250 } } } as OpenClawConfig);
+
+    expect(resolveStagedInputMaxBytes(turnConfig, "roomchat")).toBe(250 * MB);
+  });
+
+  it.each([
+    {
+      cfg: { agents: { defaults: { mediaMaxMb: 2.5 } } },
+      text: "larger than the 2.50MB limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb",
+    },
+    {
+      cfg: { agents: { defaults: { mediaMaxMb: 0.01 } } },
+      text: "larger than the 10.24KB (10485 bytes) limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb",
+    },
+    {
+      cfg: {},
+      text: "larger than the 1024MB file limit of roomchat; send a smaller file or share it another way",
+    },
+  ])("tells the sender what to do and names the setting that applied: $text", ({ cfg, text }) => {
+    registerChannel({ inbound: 1024 });
+    expect(
+      formatChannelMediaLimitExceeded(
+        resolveChannelMediaLimit({ cfg: cfg as OpenClawConfig, channel: "roomchat" }),
+      ),
+    ).toBe(text);
   });
 });

@@ -172,12 +172,12 @@ Run [verify](references/verify.md) first. Then check:
   filler ("like", "you know") may differ. Fix a failing quote by restoring the
   spoken words or choosing a cleaner span; never keep a paraphrase in a quote.
 - **Sequence:** compare narrated order (before/during/after, places, people) with
-  timestamps, independently of heading order. Use
-  `knowledge_chronicle_day` (meeting date and timezone) and `knowledge_timeline`
-  for related entities. An inversion or impossible place/time is a contradiction;
+  timestamps, independently of heading order. Call `knowledge_timeline` with
+  `mode: "day"`, the meeting's `date` and `timezone`; query the timeline by
+  `entity` for related pages. An inversion or impossible place/time is a contradiction;
   never invent transit. Fix and recheck, or record an explicit user waiver as
   WAIVED, not resolved. A waiver covers sequence only. A participant missing from
-  the day's chronicle usually means the meeting's `source_event` claim lacks
+  the day's timeline usually means the meeting's `source_event` claim lacks
   them in `entities` (an attendance edge alone does not date anyone):
   investigate, don't block. Genuinely ambiguous order is flagged in the report, not blocked.
 

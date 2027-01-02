@@ -7,10 +7,9 @@ import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function makeAttempt(
-  preflightRecovery?: EmbeddedRunAttemptResult["preflightRecovery"],
   overrides: Partial<EmbeddedRunAttemptResult> = {},
 ): EmbeddedRunAttemptResult {
-  return makeEmbeddedRunnerAttempt({ sessionIdUsed: "session-1", preflightRecovery, ...overrides });
+  return makeEmbeddedRunnerAttempt({ sessionIdUsed: "session-1", ...overrides });
 }
 
 export function makePromptState(waitForPersistence = async () => {}) {
@@ -54,7 +53,6 @@ export function makeNormalizationInput(
     bootstrapPromptWarningSignaturesSeen: [],
     usageAccumulator: createUsageAccumulator(),
     lastRunPromptUsage: undefined,
-    idleTimeoutBreakerState: { consecutiveIdleTimeoutsBeforeOutput: 0 },
     contextRecoveryState: createEmbeddedRunContextRecoveryState(),
     replayState: createEmbeddedRunReplayState(),
     lastRetryFailoverReason: null,

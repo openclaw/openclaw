@@ -35,7 +35,6 @@ export type { SessionAdmissionDatabaseClaim } from "./session-admission-claim.ty
 
 type SessionAdmissionEntryIdentity = SessionAdmissionTransition["current"];
 
-/** Admission retains the exact owner that supplied its row across asynchronous policy work. */
 export async function loadSessionEntryForAdmission(
   input: SessionAccessScope,
   preparation: {
@@ -54,7 +53,6 @@ export async function loadSessionEntryForAdmission(
     authorize: assertCurrent,
   });
   if (captured) {
-    // Admission selects a namespace, but does not create a session entry.
     const owner = captured.owner ?? memorySessionActorOwners.get(captured);
     const sessionKey = resolveSqliteSessionKey(input.sessionKey, captured.agentId);
     const env = cloneEnvWithPlatformSemantics(input.env ?? process.env);
@@ -136,10 +134,10 @@ export async function loadSessionEntryForAdmission(
       async (target, owner) => {
         const options = { ...target.database, env };
         const observed = await readDatabasePathIdentity(options.path);
+        const sessionKey = resolveSqliteSessionKey(scope.sessionKey, target.logicalAgentId);
         return await runOpenClawAgentWorkerWrite(
-          options,
+          { ...options, admissionScope: { chatKeys: [sessionKey] } },
           async () => {
-            // Discovery retains the file while queued; an earlier cancelled open may retire its executor.
             const execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {
               ...toAgentExecutionConstraints(observed),
               requestedPath: target.sourcePath,
@@ -165,7 +163,6 @@ export async function loadSessionEntryForAdmission(
               await owner.refreshBeforeDispatch(() => execution.assertCurrent());
               assertSourceCurrent();
               await execution.prepare(source, preparation.signal);
-              const sessionKey = resolveSqliteSessionKey(scope.sessionKey, target.logicalAgentId);
               assertSourceCurrent();
               const nativeOwner = execution.captureGenerationClaim();
               const request = { sessionKeys: [sessionKey] };
@@ -196,8 +193,9 @@ export async function loadSessionEntryForAdmission(
               const createClaim = (
                 borrowed: OpenClawAgentDatabaseExecution,
                 admittedEntry: SessionAdmissionEntryIdentity | undefined,
+                predecessor = nativeOwner,
               ): ActorSessionAdmissionClaim => {
-                const generation = borrowed.captureGenerationClaim();
+                const generation = borrowed.captureGenerationClaim(predecessor);
                 const identity = borrowed.fileIdentity;
                 if (!identity) {
                   throw new Error("Session admission requires its captured physical identity");
@@ -286,10 +284,14 @@ export async function loadSessionEntryForAdmission(
                     try {
                       generation.assertCurrent();
                       assertOwnerCurrent();
-                      return createClaim(successor, {
-                        sessionId: current.sessionId,
-                        lifecycleRevision: current.lifecycleRevision,
-                      });
+                      return createClaim(
+                        successor,
+                        {
+                          sessionId: current.sessionId,
+                          lifecycleRevision: current.lifecycleRevision,
+                        },
+                        generation,
+                      );
                     } catch (error) {
                       await successor.release();
                       throw error;

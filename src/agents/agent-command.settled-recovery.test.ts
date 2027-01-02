@@ -156,8 +156,6 @@ it.each(["recovered", "preparation-failure", "later-failure"] as const)(
   },
 );
 
-// A multi-day limit on one model, and on every fallback: the agent route's session
-// notice must keep the provider's reset, as chat.send does.
 it.each(["single model", "all fallbacks"] as const)(
   "publishes the provider reset as the failure notice when %s are rate-limited",
   async (shape) => {
@@ -168,11 +166,9 @@ it.each(["single model", "all fallbacks"] as const)(
     state.runAgentAttemptMock.mockImplementation(runAgentAttempt);
     assert.isDefined(state.cfg?.agents?.defaults);
     state.cfg.agents.defaults.model = { primary: "openai/gpt-5.5" };
-    // Not the host's zone: the notice must use the configured user time zone.
     state.cfg.agents.defaults.userTimezone = "Pacific/Honolulu";
     const runId = `rate-limit-${shape.replace(" ", "-")}`;
     const resetAt = Date.now() + 6 * 24 * 60 * 60 * 1000 - 60_000;
-    // Later turns get this local refusal from the shared gate (src/llm/provider-rate-limit.ts).
     const limited = new FailoverError(
       `429 Shared model rate limit. Retry-After: ${(resetAt - Date.now()) / 1000} seconds exceeds maxRetryDelayMs=60000.`,
       {
@@ -254,7 +250,7 @@ it.each(["single model", "all fallbacks"] as const)(
       );
     expect(terminals).toHaveLength(1);
     expect(terminals[0].data.errorNotice).toMatch(
-      /^⚠️ openai\/gpt-5\.5 is rate-limited\. The provider says to retry in 6 days \([^)]*HST\)/,
+      /^⚠️ OpenAI \(gpt-5\.5\) is rate-limited\. The provider says to retry in 6 days \([^)]*HST\)/,
     );
   },
 );

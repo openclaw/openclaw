@@ -182,8 +182,8 @@ docker_build_run_logged() {
         fi
       done < <(pgrep -P "$process_id" 2>/dev/null || true)
     fi
-    # A successful group signal does not prove this exact PID was in that group;
-    # send both so timeout/build wrappers cannot exit while their command stays alive.
+
+
     kill -s "$signal" -- "-$process_id" 2>/dev/null || true
     kill -s "$signal" "$process_id" 2>/dev/null || true
   }
@@ -210,7 +210,7 @@ docker_build_run_logged() {
   docker_build_run_command "$timeout_value" "$@" >"$log_file" 2>&1 &
   build_pid="$!"
   while kill -0 "$build_pid" 2>/dev/null; do
-    # Poll promptly so short builds do not pay a one-second wrapper tax.
+
     /bin/sleep 0.1 &
     heartbeat_sleep_pid="$!"
     wait "$heartbeat_sleep_pid" 2>/dev/null || true

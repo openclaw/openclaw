@@ -34,7 +34,6 @@ import {
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 function projectEntry(entry: SessionEntry, projection?: SessionEntryProjection): SessionEntry {
-  // Strip large optional snapshots before the owner detaches a list result.
   return attachSessionEntrySnapshots({ ...entry }, {}, projection);
 }
 
@@ -149,6 +148,10 @@ export function executeSessionActorMemoryEntryCommand(
     }
     return installed;
   };
+  const installMaintenanceArchive = (key: string, entry: SessionEntry) => {
+    install(key, entry);
+    context.archivedWorktree ||= Boolean(entry.worktree);
+  };
   const maintain = (
     maintenance: SessionActorMemoryMaintenance | undefined,
     activeSessionKey?: string,
@@ -173,7 +176,7 @@ export function executeSessionActorMemoryEntryCommand(
         readAgeCandidates: () => store,
         readCapCandidates: () => ({ store, maxEntries: maintenance.config.maxEntries }),
         onArchived: ({ key, entry: archived }) => {
-          install(key, archived);
+          installMaintenanceArchive(key, archived);
         },
         onRemoved: ({ key }) => context.remove(key),
       });
@@ -432,11 +435,10 @@ export function executeSessionActorMemoryEntryCommand(
       }
       for (const archive of command.input.archives ?? []) {
         if (isDeepStrictEqual(context.get(archive.sessionKey)?.hot.entry, archive.expected)) {
-          install(archive.sessionKey, archive.entry);
+          installMaintenanceArchive(archive.sessionKey, archive.entry);
           archivedSessionKeys.push(archive.sessionKey);
         }
       }
-      // Archives and sibling entries can still own the ID after the removals.
       const afterCount = countEntries(removedMcp);
       return {
         removedSessionKeys,

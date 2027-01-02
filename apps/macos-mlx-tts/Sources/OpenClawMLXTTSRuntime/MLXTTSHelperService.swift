@@ -1,5 +1,5 @@
 import Foundation
-@preconcurrency import MLX
+import MLX
 import MLXAudioCore
 import MLXAudioTTS
 import OpenClawMLXTTSProtocol
@@ -262,7 +262,7 @@ private final class UncheckedSpeechModel: MLXTTSSpeechModel, @unchecked Sendable
         }
     }
 
-    private func loadReferenceAudio(path: String?) throws -> MLXArray? {
+    private func loadReferenceAudio(path: String?) throws -> MaterializedArray? {
         guard let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
             return nil
         }

@@ -133,7 +133,6 @@ describe("chat send command authority", () => {
     "replays stored sessions written before this change (catalog=$clientCapabilities)",
     ({ clientCapabilities }: { clientCapabilities?: string[] }) => {
       const sessionKey = "agent:main:dashboard:stored-before-upgrade";
-      // Row JSON as earlier releases persisted it; the stored shape is unchanged.
       const entry_json = JSON.stringify({ sessionId: "stored", updatedAt: 1, clientCapabilities });
       const existing = parseCanonicalSqliteSessionEntry({ entry_json })!;
       expect(existing.clientCapabilities).toEqual(clientCapabilities);
@@ -142,7 +141,6 @@ describe("chat send command authority", () => {
       );
       const entry = { ...existing, ...deriveSessionMetaPatch({ ctx, sessionKey, existing }) };
       expect(entry.clientCapabilities).toEqual(clientCapabilities);
-      // Listing reads the recorded catalog; without one it falls back to the turn's capabilities.
       expect(
         resolveSessionToolListingClientCaps({
           sessionKey,

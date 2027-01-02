@@ -6,6 +6,8 @@ import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { UsageCreatorFilter, UsageCreators } from "./view-creators.tsx";
 import { mountView, texts } from "./view-render.test-support.ts";
 
+const allModels = { models: [], modelScope: null, onModelChange: vi.fn() };
+
 function human(id: string, label: string, profile = false): SessionUsageCreator {
   const identity = profile ? { type: "profile" as const, id } : undefined;
   return { key: `profile:opaque-${id}`, actor: { type: "human", id, label, identity } };
@@ -22,10 +24,10 @@ function group(creator: SessionUsageCreator, totalTokens = 0, totalCost = 0, ses
 }
 
 function mountCreators(creator: SessionUsageCreator, onSelect = (_key: string | null) => {}) {
-  // The table only appears with a second identity; this one sorts after the creator under test.
   const companion = group({ key: "unattributed:companion" });
   return mountView(() =>
     UsageCreators({
+      ...allModels,
       groups: [group(creator), companion],
       selectedKey: null,
       mode: "cost",
@@ -36,6 +38,7 @@ function mountCreators(creator: SessionUsageCreator, onSelect = (_key: string | 
 
 function mountLiveCreators(groups: ReturnType<typeof group>[]) {
   const [props, update] = createSignal<Parameters<typeof UsageCreators>[0]>({
+    ...allModels,
     groups,
     mode: "tokens",
     selectedKey: null,
@@ -52,7 +55,7 @@ const rankedCreators = () =>
 it("hides a single unselected identity, which only repeats the header totals", () => {
   for (const groups of [[], [group(human("solo", "Solo"))], [group({ key: "unattributed:old" })]]) {
     const { container } = mountView(() =>
-      UsageCreators({ groups, selectedKey: null, mode: "cost", onSelect: vi.fn() }),
+      UsageCreators({ ...allModels, groups, selectedKey: null, mode: "cost", onSelect: vi.fn() }),
     );
     expect(container.querySelector(".usage-creators")).toBeNull();
   }
@@ -179,6 +182,7 @@ it("keeps creator choices and opaque identities through row, picker, and search 
       onSelect,
     }),
     UsageCreators({
+      ...allModels,
       groups: [group(alex, 1200, 2.5, 3)],
       selectedKey: alex.key,
       mode: "tokens",
@@ -285,6 +289,17 @@ it.each([
       identity: { type: "legacy", actorType: "human", source: null, id },
     },
   });
-  // Raw sender ids read as people and places, never as opaque keys.
   expect(container.querySelector(".usage-creator-name")?.textContent).toContain(label);
+});
+
+it("distinguishes unpriced, partly priced and known-free creator costs", () => {
+  const unpriced = group(human("unpriced", "Unpriced"), 100);
+  unpriced.totals.missingCostEntries = 1;
+  const partial = group(human("partial", "Partial"), 75, 0.111);
+  partial.totals.missingCostEntries = 1;
+  const { container } = mountLiveCreators([unpriced, partial, group(human("free", "Free"), 50)]);
+  const rows = container.querySelectorAll("tbody tr");
+  expect(texts(rows[0]!, "td")).toEqual(["100", "Unpriced", "2"]);
+  expect(texts(rows[1]!, "td")).toEqual(["75", "$0.11 (Partial results)", "2"]);
+  expect(texts(rows[2]!, "td")).toEqual(["50", "$0.00", "2"]);
 });

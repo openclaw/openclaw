@@ -1,4 +1,3 @@
-// Resolve and validate plugin install requests without opening mutable runtime state.
 import fs from "node:fs";
 import { resolveUserFilesystemPath } from "../infra/home-dir.js";
 import { resolvePluginInstallRequestContext } from "../plugins/install-config.js";
@@ -27,7 +26,6 @@ export type RunPluginInstallCommandParams = {
   };
   invalidateRuntimeCache?: boolean;
   runtime?: RuntimeEnv;
-  /** Synchronous authority guard at the final plugin/config mutation. */
   beforePersistentApply?: () => void;
   applyRuntime?: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
 };
@@ -71,7 +69,6 @@ function resolveSourceOptionError(
   return null;
 }
 
-/** Complete source and option validation before acquiring the persistent lifecycle lease. */
 export async function resolvePluginInstallPreflight(params: RunPluginInstallCommandParams) {
   if (!params.raw.trim()) {
     return { ok: false as const, error: "Plugin install source must not be empty." };
@@ -80,7 +77,6 @@ export async function resolvePluginInstallPreflight(params: RunPluginInstallComm
     return { ok: false as const, error: "--marketplace requires a non-empty source." };
   }
 
-  // Linked paths confirm provenance with --force without changing their copy/update mode.
   const installMode: "install" | "update" =
     params.opts.force && !params.opts.link ? "update" : "install";
   let raw = params.raw;
@@ -92,7 +88,6 @@ export async function resolvePluginInstallPreflight(params: RunPluginInstallComm
   let sourcePlan: ResolvedPluginInstallSourcePlan | null = bundled;
 
   if (!sourcePlan && marketplace === undefined) {
-    // A registered marketplace owns plugin@marketplace before npm/git source classification.
     const shorthand = await tracePluginLifecyclePhaseAsync(
       "marketplace shortcut resolution",
       () => resolveMarketplaceInstallShortcut(raw),
@@ -122,9 +117,7 @@ export async function resolvePluginInstallPreflight(params: RunPluginInstallComm
     let localMarketplace: string | undefined;
     try {
       localMarketplace = resolveUserFilesystemPath(marketplace);
-    } catch {
-      // A source the filesystem cannot traverse is a marketplace name or URL.
-    }
+    } catch {}
     if (localMarketplace && fs.existsSync(localMarketplace)) {
       marketplace = localMarketplace;
     }

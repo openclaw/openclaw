@@ -1,6 +1,3 @@
-// Server chat agent-event tests protect event fanout, visibility,
-// session lifecycle persistence, and subscriber registry behavior.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { Value } from "typebox/value";
@@ -37,6 +34,7 @@ import {
   releaseAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { subscribePluginSessionsChanged } from "../plugins/services.test-support.js";
+import { internalTurnRunProjection } from "../sessions/input-provenance.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
 
 const persistGatewaySessionLifecycleEventMock = vi.fn();
@@ -71,6 +69,10 @@ vi.mock("./session-utils-store-worker.js", () => ({
 
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { makeClient, registerNodeSession } from "./node-registry.test-helpers.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
@@ -168,7 +170,6 @@ describe("agent event handler", () => {
     });
     await h.emitMany("run-widgets", [
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("alpha") }],
-      // Claude CLI reports the raw MCP content-block array.
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("beta").content }],
       ["tool", { phase: "result", name: "show_widget", result: widgetResult("alpha") }],
       ["assistant", { text: "" }],
@@ -581,7 +582,6 @@ describe("agent event handler", () => {
       await emitStep(0);
       now += 1;
       await emitStep(1);
-      // Advance wall time without servicing timers, as when ingress occupies the event loop.
       now += 100;
       await emitStep(2);
       for (const run of runs) {
@@ -596,7 +596,6 @@ describe("agent event handler", () => {
         );
       }
 
-      // A fresh post-idle batch must also wait for a wake, even with no previous tail queued.
       now += 200;
       await emitStep(3);
       now += 100;
@@ -967,6 +966,283 @@ describe("agent event handler", () => {
     h.nowSpy?.mockRestore();
   });
 
+  it("advances a pending flush for a burst without speeding up sparse text or losing the tail", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("burst");
+    const runId = "run-burst";
+    const chunk = "x".repeat(96);
+    const text = `start${chunk}${chunk}`;
+    await h.emit(runId, "assistant", { text: "start", delta: "start" });
+    await h.emit(runId, "assistant", { text: `start${chunk}`, delta: chunk }, { seq: 2 });
+    vi.advanceTimersByTime(12);
+    await h.emit(runId, "assistant", { text, delta: chunk }, { seq: 3 });
+    vi.advanceTimersByTime(27);
+    expect(h.deltas()).toEqual(["start"]);
+    expect(h.agent()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(h.deltas()).toEqual(["start", chunk + chunk]);
+    expect(h.deltas().join("")).toBe(text);
+    expect(h.agent()).toHaveLength(2);
+    await h.emit(runId, "assistant", { text: `${text}!`, delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(74);
+    expect(h.deltas()).toHaveLength(2);
+    expect(h.agent()).toHaveLength(2);
+    await h.end(runId, 5);
+    vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(["start", chunk + chunk, "!"]);
+    expect(h.deltas()).toEqual(["start", chunk + chunk, "!"]);
+    expect(h.deltas().join("")).toBe(`${text}!`);
+    expect(h.chat().at(-1)?.[1]).toMatchObject({
+      state: "final",
+      message: { content: [{ text: `${text}!` }] },
+    });
+  });
+
+  it.each([
+    ["assistant", "thinking", 1, 105],
+    ["assistant", "thinking", 192, 105],
+    ["thinking", "assistant", 192, 75],
+  ] as const)(
+    "preserves a mixed %s then %s batch with %i assistant chars",
+    async (first, second, size, due) => {
+      vi.useFakeTimers();
+      const h = createHarness();
+      h.registerNamed("mixed");
+      const runId = "run-mixed";
+      await h.emit(runId, "thinking", { text: "T", delta: "T" });
+      vi.advanceTimersByTime(30);
+      await h.emit(runId, "assistant", { text: "A", delta: "A" }, { seq: 2 });
+      for (const [index, stream] of [first, second].entries()) {
+        vi.advanceTimersByTime(10);
+        const delta = stream === "assistant" ? "x".repeat(size) : "y";
+        await h.emit(
+          runId,
+          stream,
+          { text: (stream === "assistant" ? "A" : "T") + delta, delta },
+          { seq: index + 3 },
+        );
+      }
+      vi.advanceTimersByTime(due - 51);
+      expect(h.agent()).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(h.agent().map(([, event]) => event.seq)).toEqual([1, 2, 3, 4]);
+      await h.end(runId, 5);
+    },
+  );
+
+  it("keeps later assistant items at the steady cadence", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("later");
+    const runId = "run-later";
+    const first = "a".repeat(300);
+    await h.emit(runId, "assistant", { itemId: "a", text: first, delta: first });
+    await h.emit(runId, "assistant", { itemId: "b", text: "start", delta: "start" }, { seq: 2 });
+    vi.advanceTimersByTime(75);
+    const delta = "x".repeat(192);
+    await h.emit(runId, "assistant", { itemId: "b", text: "start" + delta, delta }, { seq: 3 });
+    vi.advanceTimersByTime(74);
+    expect(h.agent()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(h.agent()).toHaveLength(3);
+    await h.end(runId, 4);
+  });
+
+  it("batches both appends to a later item after a short opening on both streams", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("short-first");
+    const runId = "run-short-first";
+    const first = "a".repeat(20);
+    await h.emit(runId, "assistant", { itemId: "a", text: first, delta: first });
+    await h.emit(runId, "assistant", { itemId: "b", text: "start", delta: "start" }, { seq: 2 });
+    vi.advanceTimersByTime(75);
+    const delta = "x".repeat(192);
+    const text = "start" + delta;
+    await h.emit(runId, "assistant", { itemId: "b", text, delta }, { seq: 3 });
+    vi.advanceTimersByTime(55);
+    await h.emit(runId, "assistant", { itemId: "b", text: text + "!", delta: "!" }, { seq: 4 });
+    expect(h.agent()).toHaveLength(2);
+    expect(h.deltas()).toHaveLength(2);
+    vi.advanceTimersByTime(20);
+    expect(h.agent()).toHaveLength(3);
+    expect(h.deltas()).toHaveLength(3);
+    expect(h.deltas().at(-1)).toBe(delta + "!");
+    expect(h.agent().at(-1)?.[1].data.delta).toBe(delta + "!");
+    await h.end(runId, 5);
+  });
+
+  it("keeps a later replacement item on the ordinary chat deadline", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("replacement");
+    const runId = "run-replacement";
+    const delta = "x".repeat(192);
+    const text = "Next" + delta;
+    await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+    await h.emit(
+      runId,
+      "assistant",
+      { itemId: "b", text: "Next", replace: true, replaceable: true },
+      { seq: 2 },
+    );
+    expect(h.chat()).toHaveLength(2);
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "b", text, delta }, { seq: 3 });
+    vi.advanceTimersByTime(50);
+    await h.emit(runId, "assistant", { itemId: "b", text: text + "!", delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(14);
+    expect(h.chat()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(h.chat()).toHaveLength(3);
+    expect(h.deltas().at(-1)).toBe(delta + "!");
+    await h.end(runId, 5);
+  });
+
+  it("restores the ordinary chat deadline if a second item joins an accelerated batch", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("joined");
+    const runId = "run-joined";
+    const delta = "x".repeat(192);
+    await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "a", text: "start" + delta, delta }, { seq: 2 });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "b", text: "Next", delta: "Next" }, { seq: 3 });
+    vi.advanceTimersByTime(40);
+    await h.emit(runId, "assistant", { itemId: "b", text: "Next!", delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(14);
+    expect(h.deltas()).toEqual(["start"]);
+    vi.advanceTimersByTime(1);
+    expect(h.deltas()).toEqual(["start", delta + "\n\nNext!"]);
+    await h.end(runId, 5);
+    vi.advanceTimersByTime(75);
+    expect(h.deltas()).toHaveLength(2);
+  });
+
+  it("ends opening eligibility when an assistant item starts a new occurrence", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("occurrence");
+    const runId = "run-occurrence";
+    const delta = "x".repeat(192);
+    const text = "start" + delta;
+    const item = { itemId: "same", occurrenceId: "second" };
+    await h.emit(runId, "assistant", {
+      ...item,
+      occurrenceId: "first",
+      text: "start",
+      delta: "start",
+    });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { ...item, text, delta }, { seq: 2 });
+    vi.advanceTimersByTime(50);
+    await h.emit(runId, "assistant", { ...item, text: text + "!", delta: "!" }, { seq: 3 });
+    vi.advanceTimersByTime(14);
+    expect(h.agent()).toHaveLength(1);
+    expect(h.deltas()).toEqual(["start"]);
+    vi.advanceTimersByTime(1);
+    expect(h.agent()).toHaveLength(2);
+    expect(h.deltas()).toEqual(["start", delta + "!"]);
+    await h.end(runId, 4);
+    vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(["start", delta + "!"]);
+    expect(h.deltas()).toEqual(["start", delta + "!"]);
+  });
+
+  it.each([
+    ["sparse tail", false, "!", 115],
+    ["replacement", true, "y".repeat(192), 125],
+    ["paused dense stream", false, "y".repeat(192), 150],
+  ] as const)(
+    "paces a %s after an early send through settlement",
+    async (_, replace, tail, due) => {
+      vi.useFakeTimers();
+      const h = createHarness();
+      h.registerNamed("post-burst");
+      const runId = "run-post-burst";
+      const burst = "x".repeat(192);
+      const initial = "start" + burst;
+      await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+      await h.emit(runId, "assistant", { itemId: "a", text: initial, delta: burst }, { seq: 2 });
+      vi.advanceTimersByTime(40);
+      expect(h.deltas()).toEqual(["start", burst]);
+      expect(h.agent()).toHaveLength(2);
+      vi.advanceTimersByTime(10);
+      if (replace) {
+        await h.emit(
+          runId,
+          "assistant",
+          { itemId: "b", text: "Next", replace: true, replaceable: true },
+          { seq: 3 },
+        );
+      }
+      vi.advanceTimersByTime(10);
+      const before = h.deltas();
+      const count = replace ? 3 : 2;
+      expect(h.chat()).toHaveLength(count);
+      expect(h.agent()).toHaveLength(count);
+      await h.emit(
+        runId,
+        "assistant",
+        { itemId: replace ? "b" : "a", text: (replace ? "Next" : initial) + tail, delta: tail },
+        { seq: count + 1 },
+      );
+      vi.advanceTimersByTime(due - 61);
+      expect(h.chat()).toHaveLength(count);
+      expect(h.agent()).toHaveLength(count);
+      vi.advanceTimersByTime(1);
+      expect(h.deltas()).toEqual([...before, tail]);
+      expect(h.agent().at(-1)?.[1].data.delta).toBe(tail);
+      await h.end(runId, count + 2);
+      vi.advanceTimersByTime(100);
+      expect(h.deltas()).toEqual([...before, tail]);
+      expect(h.agent().filter(([, payload]) => payload.stream === "assistant")).toHaveLength(
+        count + 1,
+      );
+    },
+  );
+
+  it("keeps the normal frame budget after an opening burst", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("frame-budget");
+    const runId = "run-frame-budget";
+    let text = "start";
+    await h.emit(runId, "assistant", { text, delta: text });
+    const delta = "y".repeat(300);
+    for (let seq = 2; seq <= 5; seq++) {
+      text += delta;
+      await h.emit(runId, "assistant", { text, delta }, { seq });
+      vi.advanceTimersByTime(40);
+    }
+    const frames = ["start", delta, delta.repeat(3)];
+    expect(h.deltas()).toEqual(frames);
+    expect(h.agent()).toHaveLength(3);
+    await h.end(runId, 6);
+    vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(frames);
+    expect(h.deltas()).toEqual(frames);
+    expect(h.deltas().join("")).toBe(text);
+  });
+
   it("cancels trailing deltas when gateway chat state is cleared", async () => {
     vi.useFakeTimers();
     let now = 14_000;
@@ -1018,6 +1294,60 @@ describe("agent event handler", () => {
     h.nowSpy?.mockRestore();
   });
 
+  it("keeps chat frames identical for native appends, item switches, and corrections", async () => {
+    const rows = [
+      { itemId: "one", text: "Start\n", delta: "Start\n" },
+      { itemId: "one", text: "Start\nMore", delta: "More", base: "Start\n" },
+      { itemId: "two", text: "\nSecond \uD83D", delta: "\nSecond \uD83D" },
+      { itemId: "two", text: "\nSecond 🚀", delta: "\uDE80", base: "\nSecond \uD83D" },
+      {
+        itemId: "two",
+        text: "\nSecond 🚀\nMEDIA:./plot.png\n",
+        delta: "\nMEDIA:./plot.png\n",
+        base: "\nSecond 🚀",
+        managedMediaUrls: ["./plot.png"],
+      },
+      { itemId: "one", text: "Start\nMore again", delta: " again", base: "Start\nMore" },
+      { itemId: "draft", text: "Draft.", replace: true, replaceable: true },
+      { itemId: "draft", text: "Draft. More", delta: " More", base: "Draft." },
+      { itemId: "draft", text: "Final.", replace: true },
+    ];
+    async function replay(useAppendBase: boolean) {
+      resetAgentEventsForTest({ preserveListeners: true });
+      const runId = "run-native-append-parity";
+      const h = createHarness({ now: 20_000 });
+      h.register(runId, "session-native-append-parity", runId);
+      const unsubscribe = subscribeAgentEvents(h.handler);
+      try {
+        for (const [index, { base, ...data }] of rows.entries()) {
+          h.nowSpy?.mockReturnValue(20_000 + index * 100);
+          emitRuntimeAgentEvent({
+            runId,
+            stream: "assistant",
+            data,
+            assistantAppendBase: useAppendBase ? base : undefined,
+          });
+          h.chatRunState.flushPendingText(runId);
+        }
+        emitRuntimeAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
+        await unsubscribe.drain();
+        expect(h.chat().at(-1)?.[1]).toMatchObject({
+          state: "final",
+          message: { content: [{ text: "Final." }] },
+        });
+        expect(h.deltas()).toContain("More");
+        expect(JSON.stringify(h.agent())).not.toContain("assistantAppendBase");
+        return JSON.stringify(h.chat());
+      } finally {
+        await unsubscribe();
+        await h.handler.dispose();
+        h.chatRunState.clear();
+        h.nowSpy?.mockRestore();
+      }
+    }
+    expect(await replay(true)).toBe(await replay(false));
+  });
+
   it("flushes buffered chat delta before tool start events", async () => {
     let now = 12_000;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -1034,7 +1364,6 @@ describe("agent event handler", () => {
 
     await h.emit("run-tool-flush", "assistant", { text: "Before tool" });
 
-    // Keep the second update inside the live-text pacing window.
     now = 12_050;
     await h.emit("run-tool-flush", "assistant", { text: "Before tool expanded" }, { seq: 2 });
 
@@ -1158,11 +1487,11 @@ describe("agent event handler", () => {
       { ts: 1_234 },
     );
     expect(
-      h.broadcastToConnIds.mock.calls.map(([event, payload, recipients]) => [
+      h.broadcastToConnIds.mock.calls.map(([event, payload, recipients, options]) => [
         event,
         payload.runId,
         payload.agentId,
-        recipients,
+        new Set([...recipients].filter((id) => !options?.excludeConnIds?.has(id))),
       ]),
     ).toEqual([
       ["agent", "client-tool", "work", new Set(["conn-overlap", "conn-run-only"])],
@@ -1176,7 +1505,6 @@ describe("agent event handler", () => {
       stream: "tool",
       data: { phase: "start", args: { command: "echo hi" } },
     });
-    // Roster publications own metadata; live tool mirrors carry only tool activity.
     expect(mirror).not.toHaveProperty("session");
     expect(mirror).not.toHaveProperty("label");
     expect(mirror).not.toHaveProperty("lastAssistantMessage");
@@ -1231,7 +1559,6 @@ describe("agent event handler", () => {
               : result.details,
         });
       }
-      // Internal consumers and transcript publication retain the original envelope.
       expect(result.details.result).toBe(rawResult);
       expect(result.details.tool.id).toBe("mcp_report");
     },
@@ -1442,6 +1769,71 @@ describe("agent event handler", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a failure terminal behind transcript publication after persistence settles (owned=%s)",
+    async (owned) => {
+      const runId = "run-held-transcript-failure";
+      const sessionKey = "session-held-transcript-failure";
+      const lifecycleGeneration = getAgentEventLifecycleGeneration();
+      const claimId = owned ? claimOwnedRun(runId, { sessionKey, lifecycleGeneration }) : undefined;
+      const persistence = createDeferred();
+      const publication = createDeferred<boolean>();
+      persistGatewaySessionLifecycleEventMock.mockReturnValueOnce(persistence.promise);
+      const h = createHarness({ resolveSessionKeyForRun: () => sessionKey });
+      h.clearAgentRunContext.mockImplementation(clearRegisteredAgentRunContext);
+      h.register(runId, sessionKey, runId, { chatSend: true, senderConnId: "sender" });
+      h.handler.retireTranscript(
+        {
+          sessionKey,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Saved partial reply" }],
+            __openclaw: { runId, idempotencyKey: "saved-partial" },
+            idempotencyKey: "saved-partial",
+          },
+        },
+        publication.promise,
+      );
+      const event = {
+        runId,
+        sessionKey,
+        lifecycleGeneration,
+        ...(claimId ? { contextClaimId: claimId } : {}),
+        seq: 1,
+        ts: Date.now(),
+        stream: "lifecycle" as const,
+        data: { phase: "error", error: "Synthetic settled failure", executionSettled: true },
+      };
+      try {
+        await h.handler(event);
+        persistence.resolve();
+        await waitForFast(() => expect(h.clearAgentRunContext).toHaveBeenCalled());
+        expect(h.chat()).toEqual([]);
+        expect(h.targetedChat()).toEqual([]);
+        expect(h.targetedAgent()).toHaveLength(owned ? 0 : 1);
+        if (!owned) {
+          expect(h.targetedAgent()[0]?.[1]).toMatchObject({
+            stream: "notice",
+            data: { phase: "chat_error", message: "Synthetic settled failure" },
+          });
+        }
+        publication.resolve(true);
+        await h.handler.dispose();
+        await waitForFast(() => expect(h.chat()).toHaveLength(1));
+        expect(h.chat()[0]?.[1]).toMatchObject({ runId, state: "error" });
+        expect(h.chat()[0]?.[2]).not.toHaveProperty("excludeConnIds");
+        expect(h.targetedChat()).toEqual([]);
+      } finally {
+        persistence.resolve();
+        publication.resolve(true);
+        await h.handler.dispose();
+        if (claimId) {
+          releaseAgentRunContext(runId, claimId);
+        }
+      }
+    },
+  );
+
   it("broadcasts a terminal fallback snapshot when persistence fails", async () => {
     vi.mocked(loadGatewaySessionRow).mockReturnValue({
       key: "session-failed-write",
@@ -1574,6 +1966,17 @@ describe("agent event handler", () => {
         toolErrorSummary: "browser failed\nsecret output",
       },
       expected: { state: "aborted" },
+      absent: "errorMessage",
+    },
+    {
+      name: "stalled agent",
+      sessionKey: "session-stalled-agent",
+      data: {
+        aborted: true,
+        stopReason: "aborted",
+        error: "the agent made no progress, so OpenClaw stopped it",
+      },
+      expected: { state: "aborted", stopReason: "aborted" },
       absent: "errorMessage",
     },
     {
@@ -1791,9 +2194,14 @@ describe("agent event handler", () => {
     expect(h.agentRunSeq.has("run-terminal-late-lifecycle")).toBe(false);
   });
 
-  it.each(["command", "reply"] as const)(
-    "projects subscribed provider errors through %s ownership",
-    async (owner) => {
+  it.each(
+    (["command", "reply"] as const).flatMap((owner) =>
+      [true, false].map((direct) => ({ owner, direct })),
+    ),
+  )(
+    "projects subscribed provider errors through $owner ownership with direct=$direct",
+    async ({ owner, direct }) => {
+      setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct } } });
       const runId = "run-provider-error";
       const h = createHarness();
       const chatTerminals = () =>
@@ -1872,7 +2280,7 @@ describe("agent event handler", () => {
           providerRuntimeFailureKind: "timeout",
           providerErrorType: "server_error",
           httpStatus: 502,
-          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
+          ...(direct ? { providerErrorMessagePreview: "Upstream unavailable x-api-key: ***" } : {}),
         });
         const callbackTerminal = onAgentEvent.mock.calls.find(
           ([event]) => event.stream === "lifecycle" && event.data.error,
@@ -1881,14 +2289,16 @@ describe("agent event handler", () => {
           provider: "openai",
           model: "gpt-5.6-luna",
           httpStatus: 502,
-          providerErrorMessagePreview: wire.errorDetail.providerErrorMessagePreview,
+          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
         });
-        expect(runtimeTerminal.data.errorObservation).toEqual(
-          callbackTerminal.data.errorObservation,
-        );
+        expect(runtimeTerminal.data.errorObservation).toEqual(wire.errorDetail);
+        if (!direct) {
+          expect(JSON.stringify([wire, runtimeTerminal])).not.toContain("Upstream unavailable");
+        }
         expect(serialized).not.toContain("synthetic-provider-credential");
         expect(JSON.stringify(callbackTerminal.data.errorObservation)).not.toContain("rawError");
       } finally {
+        clearRuntimeConfigSnapshot();
         subscription.unsubscribe();
         await unlisten();
         await h.handler.dispose();
@@ -1934,6 +2344,66 @@ describe("agent event handler", () => {
     } finally {
       await h.handler.dispose();
     }
+  });
+
+  it.each([
+    { stopReason: "aborted", delegated: false },
+    { stopReason: "timeout", delegated: true },
+  ])(
+    "keeps one chat terminal owner for an unlinked $stopReason event",
+    async ({ stopReason, delegated }) => {
+      const runId = "unlinked-terminal";
+      const sessionKey = "agent:main:unlinked-terminal";
+      const delegateChatError = vi.fn(() => true);
+      const h = createHarness({ delegateChatError, resolveSessionKeyForRun: () => sessionKey });
+      onTestFinished(() => h.handler.dispose());
+      registerAgentRunContext(runId, { sessionKey });
+      await h.emit(runId, "lifecycle", {
+        phase: "error",
+        aborted: true,
+        stopReason,
+        executionSettled: true,
+      });
+      expect(h.chat().map(([, payload]) => payload.state)).toEqual(delegated ? [] : ["aborted"]);
+      expect(delegateChatError).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    },
+  );
+
+  it("publishes the settled rewrite without the original error preview", async () => {
+    const runId = "plugin-rewrite";
+    const sessionKey = "agent:main:rewrite";
+    const notice = createDeferred<string>();
+    const h = createHarness({
+      lifecycleErrorRetryGraceMs: 0,
+      delegateChatError: () => notice.promise,
+    });
+    onTestFinished(() => h.handler.dispose());
+    h.register(runId, sessionKey, runId);
+    await h.emit(runId, "lifecycle", {
+      phase: "error",
+      error: "Fixture private error",
+      errorObservation: {
+        provider: "openai",
+        failoverReason: "server_error",
+        providerErrorMessagePreview: "Fixture private error",
+      },
+    });
+    const errors = () => h.chat().filter(([, payload]) => payload.state === "error");
+    expect(errors()).toHaveLength(0);
+    const title = "Please try this request again later.";
+    notice.resolve(title);
+    await expect.poll(errors).toEqual([
+      expect.arrayContaining([
+        "chat",
+        expect.objectContaining({
+          runId,
+          state: "error",
+          errorMessage: title,
+          errorDetail: { provider: "openai", failoverReason: "server_error" },
+        }),
+      ]),
+    ]);
+    expect(JSON.stringify(errors())).not.toContain("Fixture private error");
   });
 
   it.each([false, true])(
@@ -2027,6 +2497,7 @@ describe("agent event handler", () => {
     const pairing = createDeferred();
     let delayed = false;
     const runtime = createGatewayNodeSessionRuntime({
+      captureNodeSessionRead: () => () => true,
       broadcast: vi.fn(),
       resolveCurrentPairingState: async () => {
         if (delayed) {
@@ -2220,7 +2691,7 @@ describe("agent event handler", () => {
             sessionKey: "agent:work:shared",
           }),
           new Set(["conn-session"]),
-          { dropIfSlow: true, sessionEventSubscriptionKeys: ["agent:work:shared"] },
+          { dropIfSlow: false, sessionEventSubscriptionKeys: ["agent:work:shared"] },
         );
       });
     },
@@ -2361,7 +2832,6 @@ describe("agent event handler", () => {
         expect(call[2]).toEqual(new Set(["conn-selected"]));
       }
       const completedCalls = h.broadcastToConnIds.mock.calls.length;
-      // Terminal plugin hooks clear their safety deadline after their promises settle.
       await vi.advanceTimersByTimeAsync(1_000);
       expect(h.broadcastToConnIds).toHaveBeenCalledTimes(completedCalls);
       expect(vi.getTimerCount()).toBe(0);
@@ -2443,6 +2913,38 @@ describe("agent event handler", () => {
       }
     },
   );
+
+  it("shows only the permission notice from an internal plugin turn in chat", async () => {
+    const h = createHarness();
+    const sessionKey = "agent:main:shipping";
+    const runId = "plugin-check";
+    registerAgentRunContext(runId, {
+      sessionKey,
+      ...internalTurnRunProjection({
+        kind: "internal_system",
+        sourceTool: "plugin",
+        internalPluginId: "fixture",
+      }),
+    });
+    h.sessionMessageSubscribers.subscribe("conn-selected", sessionKey);
+    const permissionMissing = {
+      nodeId: "paired-node",
+      command: "screen.capture",
+      capabilities: ["screenRecording"],
+      state: "denied",
+    };
+    await h.emitMany(runId, [
+      ["notice", { phase: "warning", message: "Background check" }],
+      ["notice", { phase: "warning", kind: "permission_missing", permissionMissing }],
+      ["assistant", { text: "Checked." }],
+    ]);
+    await h.handler.dispose();
+    expect(h.agent().map(([, event]) => event)).toMatchObject([
+      { sessionKey, stream: "notice", data: { permissionMissing } },
+    ]);
+    expect(h.chat()).toHaveLength(0);
+    expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+  });
 
   it("does not project maintenance child events onto its selected parent session", async () => {
     const runId = "run-maintenance-child";
@@ -2767,6 +3269,35 @@ describe("agent event handler", () => {
       observe(fallback);
       expect(changes()).toHaveLength(2);
       expect(changes()[1]).toMatchObject({ session: { activeModel: "fallback" } });
+    });
+
+    it("retries an unchanged incognito model when the first snapshot had no row", () => {
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      const sessionKey = "agent:main:dashboard:incognito-model";
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(0);
+      observe(PRIMARY_MODEL, sessionKey);
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(1);
+      expect(changes()[0]).toMatchObject({ session: { key: sessionKey, activeModel: "primary" } });
+    });
+
+    it("withholds a rowless model change for an alias of a private session", () => {
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        session: { mainKey: "dashboard:incognito-model" },
+      });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(0);
+      expect(logErrorMock).not.toHaveBeenCalled();
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(1);
     });
 
     it("retries an unchanged model snapshot after publication fails", async () => {

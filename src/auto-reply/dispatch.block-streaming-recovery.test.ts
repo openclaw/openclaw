@@ -1,16 +1,14 @@
 import { createServer } from "node:http";
-import { expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { expect, it, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { setSessionMcpRuntimeScheduler } from "../agents/agent-bundle-mcp-manager-api.js";
 import { getSessionMcpRuntimeTestManager } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { model as createModelFixture } from "../agents/model-catalog-fixtures.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -28,6 +26,8 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { dispatchInboundMessageWithBufferedDispatcher } from "./dispatch.js";
 
 const finalText = "```ts\n" + "const answer = 42;\n".repeat(20) + "```";
+const testTimeoutMs = 60_000;
+const blockReplyTimeoutMs = testTimeoutMs + 1;
 const finalMediaUrl = "https://example.test/final.png";
 const mediaCaption = "Here is the generated image.";
 const fallbackText = "The backup produced a second answer.";
@@ -103,7 +103,9 @@ it.for([
   "deferred-rejection",
   "mixed",
   "concurrent",
+  "timeout-first",
   "timeout-media",
+  "late-media",
   "ambiguous-media",
   "recovery-owned-media",
   "all-ambiguous-media",
@@ -114,9 +116,10 @@ it.for([
   "fallback-direct-rejected",
 ] as const)(
   "dispatchInboundMessageWithBufferedDispatcher settles %s streamed blocks before final suppression",
-  { timeout: 60000 },
+  { timeout: testTimeoutMs },
   async (scenario, { signal }) => {
-    const timesOut = scenario === "timeout-media";
+    const firstTimeout = scenario === "timeout-first";
+    const timesOut = firstTimeout || scenario === "timeout-media" || scenario === "late-media";
     const fallback = scenario.startsWith("fallback-");
     const fallbackDirect = scenario.startsWith("fallback-direct-");
     const fallbackRejected = fallback && scenario.endsWith("-rejected");
@@ -129,7 +132,7 @@ it.for([
     const streaming = !directMedia && !fallbackDirect;
     const responseText = directMedia
       ? mediaCaption
-      : scenario === "timeout-media" || uncertainMedia
+      : (timesOut && !firstTimeout) || uncertainMedia
         ? `${finalText}\nMEDIA:${finalMediaUrl}`
         : finalText;
     const state = await createOpenClawTestState({
@@ -274,7 +277,6 @@ it.for([
         },
         tools: {
           profile: "minimal",
-          // This provider scripts a direct media call to exercise delivery settlement.
           ...(directMedia ? { toolSearch: false, alsoAllow: ["fixture_media"] } : {}),
         },
       } satisfies OpenClawConfig;
@@ -282,7 +284,7 @@ it.for([
       setRuntimeConfigSnapshot(cfg);
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(cfg));
       let blocks = 0;
-      const blockStarted = createDeferred();
+      const blockStarted = createTestCheckpoint();
       const releaseBlock = createDeferred();
       const noSend = new PlatformMessageNotDispatchedError("channel rejected the continuation", {
         cause: new Error("transport unavailable before send"),
@@ -301,15 +303,11 @@ it.for([
         },
         cfg,
       };
+      using timers = timesOut ? vi.spyOn(globalThis, "setTimeout") : undefined;
       const dispatch = dispatchInboundMessageWithBufferedDispatcher({
         ...dispatchParams,
         replyOptions: {
-          blockReplyTimeoutMs: timesOut ? 50 : undefined,
-          onAgentRunTerminalOutcome: () => {
-            if (timesOut) {
-              releaseBlock.resolve();
-            }
-          },
+          blockReplyTimeoutMs: timesOut ? blockReplyTimeoutMs : undefined,
         },
         dispatcherOptions: {
           propagateRetryableNoSendFailure: true,
@@ -346,9 +344,28 @@ it.for([
                 blockStarted.resolve();
                 await releaseBlock.promise;
               }
-              if (uncertainMedia ? payload.mediaUrls?.includes(finalMediaUrl) : blocks === 2) {
+              if (
+                uncertainMedia
+                  ? payload.mediaUrls?.includes(finalMediaUrl)
+                  : blocks === (firstTimeout ? 1 : 2)
+              ) {
                 if (timesOut) {
-                  await releaseBlock.promise;
+                  const latestDeadline = () =>
+                    timers?.mock.calls.findLast(([, ms]) => ms === blockReplyTimeoutMs);
+                  const deadline = latestDeadline();
+                  if (!deadline) {
+                    throw new Error("Block delivery deadline was not armed");
+                  }
+                  deadline[0]();
+                  await setImmediate();
+                  if (scenario !== "late-media") {
+                    const receiptDeadline = latestDeadline();
+                    if (!receiptDeadline || receiptDeadline === deadline) {
+                      throw new Error("Late receipt deadline was not armed");
+                    }
+                    receiptDeadline[0]();
+                    await setImmediate();
+                  }
                   delivered.push(call);
                   return { visibleReplySent: true };
                 }
@@ -381,10 +398,7 @@ it.for([
           | ReturnType<typeof dispatchInboundMessageWithBufferedDispatcher>
           | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(blockStarted.promise, dispatch, "first transport start"),
-            signal,
-          );
+          await blockStarted.waitBefore(dispatch, "first transport start", signal);
           otherDispatch = dispatchInboundMessageWithBufferedDispatcher({
             ...dispatchParams,
             ctx: {
@@ -439,6 +453,12 @@ it.for([
       const receipt = result.settledReceipt;
       const finalAttempts = attempted.filter((call) => call.kind === "final");
       const deliveredMedia = delivered.filter((call) => call.mediaUrls?.length);
+      if (firstTimeout) {
+        expect(blocks).toBe(1);
+        expect(finalAttempts).toEqual([{ kind: "final", text: expect.stringContaining("resend") }]);
+        expect(receipt?.counts.final.delivered).toBe(1);
+        return;
+      }
       expect(blocks).toBeGreaterThanOrEqual(directMedia ? 1 : 2);
       if (directMedia) {
         expect(toolRequestBodies[0]).toContain('"fixture_media"');
@@ -460,11 +480,18 @@ it.for([
         } else {
           expect(receipt?.counts.block.failedAfterSend).toBe(allAmbiguous ? blocks : 1);
         }
+      } else if (scenario === "late-media") {
+        expect(deliveredMedia).toEqual([expect.objectContaining({ mediaUrls: [finalMediaUrl] })]);
+        expect(blocks).toBeGreaterThan(2);
+        expect(receipt?.counts.block.delivered).toBe(blocks);
       } else if (scenario === "timeout-media") {
         expect(blocks).toBe(2);
-        expect(finalAttempts).toEqual([mediaFinal]);
+        expect(finalAttempts).toEqual([
+          mediaFinal,
+          { kind: "final", text: expect.stringContaining("resend") },
+        ]);
         expect(deliveredMedia).toEqual([mediaFinal]);
-        expect(receipt?.counts.final.delivered).toBe(1);
+        expect(receipt?.counts.final.delivered).toBe(2);
         expect(receipt?.counts.block.delivered).toBe(2);
       } else if (
         scenario === "rejected" ||

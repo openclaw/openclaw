@@ -32,6 +32,7 @@ const WorktreeRunEndCleanupSchema = Type.Union([
       ],
     }),
     at: Type.Integer({ minimum: 0 }),
+    reason: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
   }),
   closedObject({
     outcome: Type.Literal("failed"),
@@ -101,6 +102,11 @@ export const WorktreesRemoveParamsSchema = closedObject({
   force: Type.Optional(Type.Boolean()),
   retryPreserved: Type.Optional(Type.Boolean()),
   ifLossless: Type.Optional(Type.Boolean()),
+  ownerCleanup: Type.Optional(
+    closedObject({
+      terminalBefore: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    }),
+  ),
   exactState: Type.Optional(WorktreeExactStateSchema),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
@@ -108,7 +114,6 @@ export const WorktreesRemoveResultSchema = closedObject({
   removed: Type.Boolean(),
   preserved: Type.Optional(WorktreeCleanupSchema),
   snapshotRef: Type.Optional(NonEmptyString),
-  /** Why the pre-removal snapshot failed; removal may have stopped or continued without one. */
   snapshotError: Type.Optional(NonEmptyString),
   recoveryPath: Type.Optional(NonEmptyString),
   recoveryRetainedUntil: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -116,8 +121,6 @@ export const WorktreesRemoveResultSchema = closedObject({
 });
 
 const WORKTREE_REPOSITORY_STATUSES = ["git", "not_git", "unavailable"] as const;
-// Keep a flat string enum for native enum generation; the schema test pins
-// TypeBox Value.Check rejection of unknown members on our supported version.
 export const WorktreeRepositoryStatusSchema = Type.String({
   enum: [...WORKTREE_REPOSITORY_STATUSES],
 });
@@ -141,6 +144,7 @@ export const WorktreesBranchesResultSchema = closedObject({
 
 export const WorktreesRestoreParamsSchema = closedObject({
   id: NonEmptyString,
+  sessionKey: Type.Optional(NonEmptyString),
   recoverExactState: Type.Optional(WorktreeExactStateSchema),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
@@ -149,6 +153,16 @@ export const WorktreesGcParamsSchema = closedObject({
   jobId: Type.Optional(NonEmptyString),
   retryDeferred: Type.Optional(Type.Boolean()),
 });
+const FailureCount = Type.Optional(Type.Integer({ minimum: 1 }));
+const WorktreeGcFailureCounts = {
+  idle: FailureCount,
+  templates: FailureCount,
+  limits: FailureCount,
+  size: FailureCount,
+  orphans: FailureCount,
+  snapshots: FailureCount,
+  "git-maintenance": FailureCount,
+};
 export const WorktreesGcResultSchema = closedObject({
   jobId: Type.Optional(NonEmptyString),
   state: Type.Optional(Type.String({ enum: ["queued", "running", "completed", "failed"] })),
@@ -183,14 +197,20 @@ export const WorktreesGcResultSchema = closedObject({
   packsRemoved: Type.Optional(Type.Integer({ minimum: 0 })),
   orphansRetired: Type.Optional(Type.Integer({ minimum: 0 })),
   retiredCheckoutPaths: Type.Optional(Type.Array(NonEmptyString)),
+  retiredCheckoutBacklog: Type.Optional(
+    closedObject({
+      directories: Type.Integer({ minimum: 0 }),
+      directoriesComplete: Type.Boolean(),
+      bytes: Type.Integer({ minimum: 0 }),
+      bytesComplete: Type.Boolean(),
+    }),
+  ),
   outcome: Type.Optional(Type.String({ enum: ["completed", "deferred", "partial"] })),
   issues: Type.Optional(
     Type.Array(
       closedObject({
         id: Type.Optional(NonEmptyString),
-        stage: Type.String({
-          enum: ["idle", "templates", "limits", "size", "orphans", "snapshots", "git-maintenance"],
-        }),
+        stage: Type.String({ enum: Object.keys(WorktreeGcFailureCounts) }),
         outcome: Type.String({ enum: ["failed", "deferred", "retired"] }),
         reason: Type.String(),
       }),
@@ -200,10 +220,24 @@ export const WorktreesGcResultSchema = closedObject({
   eligibleCount: Type.Optional(Type.Integer({ minimum: 0 })),
   deferredCount: Type.Optional(Type.Integer({ minimum: 0 })),
   failedCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  failuresByStage: Type.Optional(closedObject(WorktreeGcFailureCounts)),
   protectedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   protectionReasons: Type.Optional(Type.Record(Type.String(), Type.Integer({ minimum: 0 }))),
   limitsSatisfied: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
   evictions: Type.Optional(Type.Record(Type.String(), Type.Integer({ minimum: 0 }))),
+  idleSkips: Type.Optional(
+    closedObject({
+      notIdle: Type.Integer({ minimum: 0 }),
+      ownerKind: Type.Integer({ minimum: 0 }),
+    }),
+  ),
+  removalPressure: Type.Optional(
+    closedObject({
+      waits: Type.Integer({ minimum: 0 }),
+      waitedMs: Type.Integer({ minimum: 0 }),
+      waitingSince: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+    }),
+  ),
 });
 
 export const WorktreesRecoverFileParamsSchema = closedObject({
@@ -236,8 +270,6 @@ export const WorktreesRetireSnapshotResultSchema = closedObject({
   id: NonEmptyString,
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type WorktreeRecord = Static<typeof WorktreeRecordSchema>;
 export type WorktreesListParams = Static<typeof WorktreesListParamsSchema>;
 export type WorktreesListResult = Static<typeof WorktreesListResultSchema>;

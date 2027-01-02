@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
@@ -50,7 +50,7 @@ export const stateSchemaHealthCheck: HealthCheck = {
     if (!state) {
       return [];
     }
-    const command = formatCliCommand("openclaw doctor --fix", ctx.env);
+    const command = formatRecoveryCommand("openclaw doctor --fix", ctx.env);
     const unavailable = state.journal.status === "unavailable" ? state.journal : undefined;
     const recovery: Omit<HealthFinding, "message"> = {
       checkId: "core/doctor/agent-deletion-journal",
@@ -86,7 +86,6 @@ export const stateSchemaHealthCheck: HealthCheck = {
   },
 };
 
-// Non-mutating health-check runner used by `openclaw doctor --lint`.
 export interface DoctorLintRunOptions {
   readonly checks?: readonly HealthCheck[];
   readonly skipIds?: ReadonlySet<string> | readonly string[];
@@ -100,7 +99,6 @@ interface DoctorLintRunResult {
   readonly checksSkipped: number;
 }
 
-/** Runs selected health checks in lint mode and returns sorted findings. */
 export async function runDoctorLintChecks(
   ctx: HealthCheckContext,
   opts: DoctorLintRunOptions = {},
@@ -169,7 +167,6 @@ export async function runDoctorLintChecks(
   };
 }
 
-/** Internal update gate selection; public Doctor lint remains selector-driven. */
 export function selectUpdateReadinessChecks(
   checks: readonly HealthCheck[],
   phase: "post-plugin",
@@ -177,7 +174,6 @@ export function selectUpdateReadinessChecks(
   return checks.filter((check) => "updateReadiness" in check && check.updateReadiness === phase);
 }
 
-// Stable ordering keeps CLI output and tests deterministic across registry order changes.
 function compareFindings(a: HealthFinding, b: HealthFinding): number {
   const sevDelta =
     HEALTH_FINDING_SEVERITY_RANK[b.severity] - HEALTH_FINDING_SEVERITY_RANK[a.severity];
@@ -191,7 +187,6 @@ function compareFindings(a: HealthFinding, b: HealthFinding): number {
   return (a.path ?? "").localeCompare(b.path ?? "");
 }
 
-/** Converts findings to a process exit code using the requested minimum severity. */
 export function exitCodeFromFindings(
   findings: readonly HealthFinding[],
   severityMin: HealthFindingSeverity = "warning",

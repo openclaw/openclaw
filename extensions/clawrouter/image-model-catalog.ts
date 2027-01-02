@@ -143,13 +143,6 @@ export function qualifiedGoogleImageOffers(offers: ClawRouterCapabilityOffer[]) 
     .toSorted((a, b) => Number(a.routeKind === "manifest") - Number(b.routeKind === "manifest"));
 }
 
-// Qualified by ClawRouter's JSON Images API contract; not a list of key grants.
-const SUPPORTED_IMAGE_MODELS = new Set([
-  "openai/gpt-image-2.5-flare",
-  "openai/gpt-image-2.5-flare-2026-09-08",
-  "openai/gpt-image-2.5-sunburst",
-  "openai/gpt-image-2.5-sunburst-2026-09-08",
-]);
 export const CLAWROUTER_IMAGE_CAPABILITIES: ImageGenerationProvider["capabilities"] = {
   generate: {
     maxCount: 10,
@@ -160,8 +153,7 @@ export const CLAWROUTER_IMAGE_CAPABILITIES: ImageGenerationProvider["capabilitie
   edit: {
     enabled: true,
     maxCount: 10,
-    maxInputImages: 0,
-    maxInputImagesByModel: Object.fromEntries([...SUPPORTED_IMAGE_MODELS].map((id) => [id, 16])),
+    maxInputImages: 16,
     supportsSize: true,
     supportsAspectRatio: false,
     supportsResolution: false,
@@ -258,10 +250,6 @@ export function assertClawRouterImageLimits(
   }
 }
 
-export function isSupportedClawRouterImageModel(model: string): boolean {
-  return SUPPORTED_IMAGE_MODELS.has(model);
-}
-
 export function resolveClawRouterImageHttpContext(
   req: Pick<ImageGenerationRequest, "cfg">,
   apiKey: string,
@@ -271,7 +259,6 @@ export function resolveClawRouterImageHttpContext(
 
 export function assertClawRouterImageResponseOk(response: Response, operation: string): void {
   if (!response.ok) {
-    // Do not echo arbitrary service error bodies (which can contain credentials/content).
     throw new Error(
       operation +
         " failed (HTTP " +
@@ -337,7 +324,6 @@ export async function fetchClawRouterImageModels(params: {
       offer.responseFormat !== "openai.images_generations" ||
       !offer.methods.includes("POST") ||
       !id ||
-      !isSupportedClawRouterImageModel(id) ||
       !Array.isArray(model?.capabilities) ||
       !model.capabilities.includes(mode === "edit" ? "image.edit" : "image.generation")
     ) {
@@ -387,7 +373,6 @@ export async function listClawRouterImageModelCatalog(
   if (!auth.apiKey) {
     return [];
   }
-  // No static/failure fallback and no retained authorization cache.
   return fetchClawRouterImageModels({
     context: resolveClawRouterImageHttpContext({ cfg: ctx.config }, auth.apiKey),
     timeoutMs: () => ctx.timeoutMs ?? 10_000,

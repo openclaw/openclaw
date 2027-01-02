@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { Type } from "typebox";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
@@ -29,11 +30,13 @@ async function connectRequesterOAuthServer(params: {
   }
   const result = await params
     .authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href)
-    .catch(() => {
-      // A stopped or steered turn keeps its own message. Other authorization errors can
-      // carry server text; connect results stay OpenClaw-authored.
+    .catch(async (error: unknown) => {
       params.assertCurrent?.();
-      throw new Error("MCP sign-in could not be started. Try connecting again.");
+      const { createMcpOAuthSignInError } = await import("./mcp-oauth-sign-in-failure.js");
+      throw await createMcpOAuthSignInError(
+        error,
+        "MCP sign-in could not be started. Ask the Gateway administrator to check the MCP server settings.",
+      );
     });
   if (result.status === "authorized") {
     return {
@@ -54,7 +57,6 @@ async function connectRequesterOAuthServer(params: {
   };
 }
 
-/** The sign-in address reaches the human only as a button; model text never carries it. */
 function connectButtonText(serverName: string): string {
   return (
     `The user now sees a sign-in button for ${serverName} with your reply. ` +
@@ -89,7 +91,7 @@ export function buildRequesterConnectCatalog(
       toolName: "connect",
       description:
         identity === "operator"
-          ? `Connect your ${serverName} account or complete sign-in with a pasted callback URL.`
+          ? `Connect the Gateway's shared ${serverName} account or complete sign-in with a pasted callback URL.`
           : `Connect your ${serverName} account.`,
       fallbackDescription: `Connect your ${serverName} account.`,
       inputSchema:
@@ -126,14 +128,14 @@ export function listOAuthServers(
     });
 }
 
-/** Shared sign-in returns a link, never credentials or an authorization claim. */
 export function formatOperatorMcpOAuthLinkResult(
   result: McpOAuthLinkStart,
 ): AgentToolResult<unknown> {
   const text =
     result.status === "authorized"
       ? `MCP server "${result.serverName}" is connected. Send any message and I'll use ${result.serverName}.`
-      : connectButtonText(result.serverName) +
+      : "Tell the user that anyone allowed to use this Gateway connection can use the account they connect. " +
+        connectButtonText(result.serverName) +
         (result.usesPublicOrigin
           ? ""
           : "\nIf the page doesn't load because they're on another device, they can paste the address from their browser here.");
@@ -153,10 +155,6 @@ export function formatOperatorMcpOAuthLinkResult(
   };
 }
 
-/**
- * The sign-in surface a requester sees before connecting, built from config
- * alone. Turns without a verified requester list it so their catalog matches.
- */
 export function buildConfiguredRequesterConnectCatalog(params: {
   serverNames: Iterable<string>;
   mcpServers: Record<string, BundleMcpServerConfig>;
@@ -171,7 +169,6 @@ export function buildConfiguredRequesterConnectCatalog(params: {
     : undefined;
 }
 
-/** Builds the per-message requester sign-in surface without opening MCP transports. */
 export async function createRequesterMcpConnect(params: {
   serverNames: ReadonlySet<string>;
   mcpServers: Record<string, BundleMcpServerConfig>;
@@ -236,6 +233,9 @@ export async function createRequesterMcpConnect(params: {
   return {
     catalog: buildRequesterConnectCatalog(servers.keys(), params.safeServerNamesByServer),
     authorizedServerNames,
+    requesterListingKey: sha256Hex(
+      JSON.stringify([identities.map(({ storeKey }) => storeKey), authorizedServerNames]),
+    ),
     configFingerprint,
     createExecute: (serverName, options) => {
       const execute = servers.get(serverName);
@@ -244,7 +244,6 @@ export async function createRequesterMcpConnect(params: {
   };
 }
 
-/** Adds transient connect entries only for servers absent from the live catalog. */
 export function mergeMcpConnectCatalog(
   liveCatalog: McpToolCatalog,
   requesterConnect?: RequesterMcpConnect,

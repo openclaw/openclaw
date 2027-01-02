@@ -6,7 +6,6 @@ function copyExecutable(source: string, target: string): void {
   fs.chmodSync(target, 0o700);
 }
 
-/** Builds a user-owned Node layout whose executable and relative libnode path are both trusted. */
 export function createTrustedNodeFixture(directory: string): string {
   const runtimeRoot = path.join(directory, "node-runtime");
   const binDir = path.join(runtimeRoot, "bin");

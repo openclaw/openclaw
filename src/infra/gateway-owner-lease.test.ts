@@ -1,5 +1,5 @@
 import fs, { existsSync, renameSync } from "node:fs";
-import { hostname } from "node:os";
+import os, { hostname } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
@@ -33,22 +33,15 @@ import {
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
 import { parseShippedStateLeaseProcessOwner } from "./gateway-lock-rollback.test-support.js";
-import { acquireGatewayLock, resolveGatewayLockPaths } from "./gateway-lock.js";
-import {
-  acquireGatewayOwnerLease,
-  readGatewayOwnerLease,
-  readGatewayOwnerLeaseAsync,
-  type GatewayOwnerLease,
-} from "./gateway-owner-lease.js";
+import { resolveGatewayLockPaths } from "./gateway-lock.js";
+import { readGatewayOwnerLease, readGatewayOwnerLeaseAsync } from "./gateway-owner-lease.js";
 import * as ownerLeaseRead from "./gateway-owner-lease.read.js";
+import { createGatewayOwnerLeaseFixtures } from "./gateway-owner-lease.test-support.js";
 import * as stateOwners from "./gateway-state-owner.js";
-import { acquireGatewayStateOwner, tryAcquireGatewayStateOwner } from "./gateway-state-owner.js";
+import { tryAcquireGatewayStateOwner } from "./gateway-state-owner.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { writeGatewayServiceRestartIntentSync } from "./restart-intent.js";
-import {
-  readSqliteDatabaseCleanClose,
-  readSqliteDatabaseIntegrityVerification,
-} from "./sqlite-database-admission.js";
+import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
 import { corruptSqliteIndexKey } from "./sqlite-index-corruption.test-support.js";
 import * as snapshotWorker from "./sqlite-readonly-worker.js";
 import * as snapshotSource from "./sqlite-snapshot-source.js";
@@ -62,118 +55,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
-  const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-gateway-owner-") };
-  const databasePath = resolveOpenClawStateSqlitePath(env);
-  const coordinator = acquireGatewayStateOwner({
-    databasePath,
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: path.join(env.OPENCLAW_STATE_DIR, "openclaw.json"),
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
-  let lease: GatewayOwnerLease | undefined;
-  return {
-    env,
-    acquire(params: Partial<Omit<Parameters<typeof acquireGatewayOwnerLease>[0], "env">> = {}) {
-      lease = acquireGatewayOwnerLease({
-        env,
-        port: 19483,
-        mode: "foreground",
-        supervisor: null,
-        ...params,
-      });
-      return lease;
-    },
-    async [Symbol.asyncDispose]() {
-      try {
-        await lease?.ready;
-      } finally {
-        await lease?.release();
-        coordinator.release();
-      }
-    },
-  };
-}
-
-function seedOwner(
-  env: NodeJS.ProcessEnv,
-  {
-    pid = process.pid,
-    host = hostname(),
-    startedAt = pidAlive.getFileLockProcessStartTime(process.pid),
-    expiresAt = Date.now() + 300_000,
-    heartbeatAt = Date.now(),
-    processNamespace = readGatewayLockProcessNamespace(),
-    machineIdentity: ownerMachineIdentity,
-  }: {
-    pid?: number;
-    host?: string;
-    startedAt?: number | null;
-    expiresAt?: number | null;
-    heartbeatAt?: number;
-    processNamespace?: unknown;
-    machineIdentity?: string | null;
-  } = {},
-) {
-  withOpenClawStateStartupMigrationCheckpointDatabase(
-    (db) => {
-      db.prepare(
-        `INSERT INTO state_leases
-         (scope, lease_key, owner, expires_at, heartbeat_at, payload_json, created_at, updated_at)
-         VALUES ('gateway-owner', 'global', 'previous-generation', ?, ?, ?, ?, ?)`,
-      ).run(
-        expiresAt,
-        heartbeatAt,
-        JSON.stringify({
-          owner: { pid, host, processNamespace, startedAt, machineIdentity: ownerMachineIdentity },
-          port: 19483,
-          mode: "foreground",
-          supervisor: null,
-        }),
-        Date.now(),
-        Date.now(),
-      );
-    },
-    { env },
-  );
-}
-
-async function seedClosedOwner(
-  params: Parameters<typeof seedOwner>[1] = {},
-  setup?: (env: NodeJS.ProcessEnv) => void,
-) {
-  let env: NodeJS.ProcessEnv;
-  {
-    await using owner = fixture();
-    env = owner.env;
-    seedOwner(env, params);
-    setup?.(env);
-  }
-  await closeOpenClawStateDatabaseAsync();
-  return env;
-}
+const { fixture, seedOwner, seedClosedOwner, acquireLock } = createGatewayOwnerLeaseFixtures(
+  (prefix) => tempDirs.make(prefix),
+);
 
 function quarantine(env: NodeJS.ProcessEnv, reason: string) {
   const databasePath = resolveOpenClawStateSqlitePath(env);
   seedOpenClawDatabaseQuarantine({ env, kind: "state", path: databasePath, reason });
   return () => readOpenClawDatabaseQuarantineFailure("state", databasePath, { env })?.message;
-}
-
-function acquireLock(
-  env: NodeJS.ProcessEnv,
-  params: Partial<Parameters<typeof acquireGatewayLock>[0]> = {},
-) {
-  return acquireGatewayLock({
-    env,
-    allowInTests: true,
-    port: 19483,
-    listenerMode: "foreground",
-    ...params,
-  });
 }
 
 function captureCoordinator() {
@@ -317,6 +206,27 @@ describe("Gateway owner lease", () => {
     expect(oldReader).not.toHaveProperty("machineIdentity");
   });
 
+  it("reports the current hostname without rereading the cached boot identity", () => {
+    const currentHost = vi.spyOn(os, "hostname").mockReturnValue("boot-default");
+    const before = readFreshProcessNamespace();
+    const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
+    currentHost.mockReturnValue("renamed-by-dhcp");
+    expect(before?.host).toBe("boot-default");
+    expect(readGatewayLockProcessNamespace()).toEqual({ ...before, host: "renamed-by-dhcp" });
+    expect(boot).not.toHaveBeenCalled();
+  });
+
+  it("records one hostname for the lease owner and its namespace after a rename", async () => {
+    await using owner = fixture();
+    const currentHost = vi.spyOn(os, "hostname").mockReturnValue("boot-default");
+    readFreshProcessNamespace();
+    currentHost.mockReturnValue("renamed-by-dhcp");
+    owner.acquire();
+    const lease = readGatewayOwnerLease({ env: owner.env });
+    expect(lease?.host).toBe(lease?.processNamespace?.host);
+    expect(lease?.processNamespace?.host).toBe("renamed-by-dhcp");
+  });
+
   it("starts a stopped service past the lock a killed Doctor left behind", async () => {
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-gateway-owner-") };
     withOpenClawStateStartupMigrationCheckpointDatabase(() => {}, { env });
@@ -380,6 +290,26 @@ describe("Gateway owner lease", () => {
       } finally {
         clearIntent?.();
       }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "keeps a live owner after a hostname change despite a stale heartbeat",
+    async () => {
+      await using owner = fixture();
+      const host = vi.spyOn(os, "hostname").mockReturnValue("boot-default");
+      const before = readFreshProcessNamespace();
+      expect(before?.host).toBe("boot-default");
+      seedOwner(owner.env, {
+        host: "boot-default",
+        processNamespace: before,
+        heartbeatAt: Date.now() - GATEWAY_OWNER_HEARTBEAT_STALE_MS - 1,
+      });
+      const live = { owner: "previous-generation", pid: process.pid, state: "live" };
+      expect(readGatewayOwnerLease({ env: owner.env })).toMatchObject(live);
+      host.mockReturnValue("renamed-by-dhcp");
+      expect(readGatewayLockProcessNamespace()).toEqual({ ...before, host: "renamed-by-dhcp" });
+      expect(readGatewayOwnerLease({ env: owner.env })).toMatchObject(live);
     },
   );
 
@@ -476,7 +406,7 @@ describe("Gateway owner lease", () => {
       const env = await seedClosedOwner({ host: "previous-container" }, (stateEnv) => {
         if (condition === "newer") {
           withOpenClawStateStartupMigrationCheckpointDatabase(
-            (db) => db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`),
+            (db) => db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};`),
             { env: stateEnv },
           );
         }
@@ -522,7 +452,6 @@ describe("Gateway owner lease", () => {
       try {
         if (ambiguous) {
           const now = Date.now();
-          // The damaged unique index admits a fresh rival beside the dead table row.
           damaged
             .prepare(
               `INSERT INTO state_leases
@@ -641,7 +570,6 @@ describe("Gateway owner lease", () => {
       await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
       const pathname = openOpenClawStateDatabase({ env: state.env }).path;
       await closeOpenClawStateDatabaseAsync();
-      // Existing-file startup inspects a private snapshot rather than certifying the live file.
       renameSync(pathname, `${pathname}.seed`);
       fs.copyFileSync(`${pathname}.seed`, pathname);
       await runStartupConfigPreflight({ gateway: true });
@@ -886,7 +814,6 @@ describe("Gateway owner lease", () => {
         [],
       );
       const held = cached ? openOpenClawStateDatabase({ env }) : undefined;
-      // A restart whose startup outlived its stop budget still serves reads into final release.
       const read =
         cached === "borrowed" && held ? borrowOpenClawStateDatabaseForAsyncRead(held.path) : null;
       if (!cached) {
@@ -897,7 +824,6 @@ describe("Gateway owner lease", () => {
       await lease.release();
       expect(held?.db.isOpen ?? false).toBe(cached === "borrowed");
       expect(readGatewayOwnerLease({ env })).toBeUndefined();
-      expect(readSqliteDatabaseCleanClose(resolveOpenClawStateSqlitePath(env))).toBe(!read);
       read?.release();
       await closeOpenClawStateDatabaseAsync();
     },

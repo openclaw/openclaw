@@ -14,6 +14,7 @@ import {
   GatewayDrainingError,
   tryBeginGatewayIndependentRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { CommandLane } from "../../process/lanes.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   captureSessionTarget,
@@ -70,7 +71,6 @@ export async function prepareTalkClientControlAuthority(params: {
   if (params.source === "reply" && !params.authority.replyCaller) {
     throw new Error("Talk chat caller authority is unavailable");
   }
-  // The control callback reads current policy immediately before the execution effect.
   const sessionEntry = await params.agentRuntime.session.getSessionEntryAsync({
     agentId: params.sessionTarget.agentId,
     sessionKey: params.sessionTarget.canonicalKey,
@@ -91,7 +91,6 @@ export async function prepareTalkClientControlAuthority(params: {
       senderIsOwner: params.authority.senderIsOwner,
       toolsAllow: params.authority.toolsAllow,
     });
-  // Direct attempts do not implement reply tracing; permission/reviewer facts are shared.
   return params.source === "reply" ? overlay : { ...overlay, traceAuthorized: false };
 }
 
@@ -180,17 +179,11 @@ export function createTalkClientAgentConsultRunner(params: {
       physicalSource?.assertCurrent();
       assertRunRegistrationCurrent?.();
     };
-    // Relays own admission before their lazy record registration. Browser callbacks
-    // must validate the durable call before accepting a new run.
     if (!params.registerRun) {
       await assertClientVoiceSessionOpen({ agentId, sessionKey, voiceSessionId }, physicalSource);
       signal?.throwIfAborted();
     }
-    // Readiness and the call read can outlive their physical browser owner. Recheck
-    // after those suspensions and keep this path synchronous until backend admission.
     assertConsultCurrent();
-    // Provider callbacks can inherit another ambient Gateway. Keep the source
-    // under the captured owner, and release this binding when the consultation ends.
     let preparedSessionEntry: SessionEntry | undefined;
     let currentSessionId: string | undefined;
     let registeredSource: RpcSourceRef | undefined;
@@ -253,8 +246,6 @@ export function createTalkClientAgentConsultRunner(params: {
         : {}),
     });
     const talkConfig = config.talk;
-    // A voice turn outlives offer setup and must drain under its own root,
-    // while new turns still respect suspension and restart admission.
     const admission = tryBeginGatewayIndependentRootWorkAdmission("talk-agent-consult", {
       detachedWork: true,
     });
@@ -271,7 +262,7 @@ export function createTalkClientAgentConsultRunner(params: {
           sessionKey: canonicalKey,
           storePath,
           messageProvider: "webchat",
-          lane: "talk",
+          lane: CommandLane.Talk,
           runIdPrefix: params.runIdPrefix ?? "talk-realtime-consult",
           args: parsedArgs,
           transcript: params.initialItems,
@@ -293,8 +284,6 @@ export function createTalkClientAgentConsultRunner(params: {
             if (!toolContext) {
               return {};
             }
-            // Source authority belongs to prepared admission, not loose runtime
-            // params. Direct attempts also do not implement reply tracing.
             const {
               sessionKey: _sessionKey,
               operatorAuthority: _operatorAuthority,
@@ -408,7 +397,6 @@ export function createTalkClientAgentConsultRunner(params: {
                   target,
                 );
                 if (owner.requesterFinal) {
-                  const requesterFinal = owner.requesterFinal;
                   const finalRegistration = registerRequesterFinalAttachment({
                     requesterAgentId: agentId,
                     requesterSessionKey: canonicalKey,
@@ -416,7 +404,7 @@ export function createTalkClientAgentConsultRunner(params: {
                     requesterTurnRunId: runId,
                     lifecycleGeneration: owner.lifecycleGeneration,
                     timeoutMs,
-                    append: (text) => requesterFinal.append(text),
+                    append: owner.requesterFinal.append,
                   });
                   owner.requesterFinalRegistration = finalRegistration;
                   requesterFinalRegistration = finalRegistration;
@@ -438,7 +426,6 @@ export function createTalkClientAgentConsultRunner(params: {
                   (registeredRun?.isCurrent(phase) ?? true);
               }
               return {
-                // Owned failures keep their registration until the existing failure claim settles.
                 cleanupBeforeRun: owner ? undefined : releaseVoice || undefined,
                 ...(registration
                   ? {
@@ -549,8 +536,6 @@ export function createTalkClientAgentConsultRunner(params: {
     if (!operation || !identity || !ownerSignal || !isOwnerCurrent(owner, identity.sessionId)) {
       throw new Error("The active Talk consult is no longer current");
     }
-    // Embedded retries may share a turn and run ID, but not a command admission.
-    // CLI backends retain source/operation ownership, not an embedded claim.
     const isBackendCurrent = () =>
       isOwnerCurrent(owner, identity.sessionId) &&
       (getAttachedBackend(operation)?.kind !== "embedded" ||
@@ -560,6 +545,7 @@ export function createTalkClientAgentConsultRunner(params: {
     }
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
+      fromChatWindow: true,
       runTarget: {
         runId: identity.runId,
         signal: ownerSignal,
@@ -582,8 +568,6 @@ export function createTalkClientAgentConsultRunner(params: {
           agentRuntime: getAgentRuntime(),
         });
       },
-      // The controller owns fresh caller projection (including collaborative input)
-      // and the source-bound authority fence at the backend write.
       text: prompt,
       createUserTurnTranscriptRecorder:
         owner.source === "native-delegation"
@@ -669,8 +653,6 @@ export function createTalkClientAgentConsultRunner(params: {
     },
     {
       ...lifecycleMethods,
-      // The released provider callback is reusable. Providers must explicitly
-      // adopt delayed completion claims before the host retains an owner past settlement.
       adoptCompletionClaims: () => {
         completionClaimsAdopted = true;
       },

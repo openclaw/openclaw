@@ -36,7 +36,6 @@ beforeEach(() => {
   state.client = { request } as unknown as SkillsState["client"];
   state.runtimeConfig = {
     runExternalMutation: async (task, options) => {
-      // As executeConfigExternalMutation: canDispatch is checked right before the task runs.
       if (options?.canDispatch?.() === false) {
         return { ok: false, reason: "unavailable", error: options.dispatchError ?? "refused" };
       }
@@ -361,7 +360,7 @@ describe("skill mutations", () => {
     expect(request).not.toHaveBeenCalled();
     agents.resolve();
     await refresh;
-    expect(request).toHaveBeenCalledWith("skills.status", { agentId: "main" });
+    expect(request).toHaveBeenCalledWith("skills.status", { agentId: "main", refresh: true });
     expect(state.skillOperation).toBeNull();
   });
 
@@ -375,6 +374,7 @@ describe("skill mutations", () => {
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
     queue.resolveNext(statusReport("/tmp/beta"));
     await refresh;
+    expect(request).toHaveBeenCalledWith("skills.status", { agentId: "beta", refresh: true });
     expect(state.skillsReport?.workspaceDir).toBe("/tmp/beta");
     expect(state.skillOperation).toBeNull();
   });

@@ -78,7 +78,6 @@ export async function callGoogleMeetRuntime<Result>(
   return delegated.ok ? (delegated.payload as Result) : local(await context.ensureRuntime());
 }
 
-/** Interrupted reads resolve undefined so Ctrl+C or SIGTERM exits without printing. */
 export async function readGoogleMeetRuntime<Result>(
   ...args: Parameters<typeof callGoogleMeetRuntime<Result>>
 ): Promise<Result | undefined> {

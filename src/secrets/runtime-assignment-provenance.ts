@@ -1,4 +1,3 @@
-/** Internal provenance for assignments collected outside openclaw.json. */
 import type { SecretAssignment } from "./runtime-shared.js";
 
 type SecretAssignmentSource = "auth-store" | "config";

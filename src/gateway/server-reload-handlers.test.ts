@@ -3,12 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  nextEventLoopTurn,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
@@ -16,6 +11,7 @@ import { prepareRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles
 import { addSession, markBackgrounded, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   encodePluginModelCatalogRelativePath,
   loadPersistedPluginModelCatalogsReadOnly,
@@ -27,6 +23,7 @@ import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { applyConfigEnvVars, prepareConfigRuntimeEnv } from "../config/config-env-vars.js";
 import type { ConfigWriteNotification } from "../config/config.js";
 import { applyModelDefaults } from "../config/defaults.js";
+import { createPluginInstallRecordMap } from "../config/plugin-install-record-map.js";
 import {
   createConfigResolutionFacts,
   setConfigResolutionFacts,
@@ -52,6 +49,7 @@ import {
   setGatewayRestartPolicy,
   setPreRestartDeferralCheck,
 } from "../infra/restart.js";
+import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -95,7 +93,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
-import { isRecord } from "../utils.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
   buildGatewayReloadPlan,
@@ -116,6 +114,11 @@ import { installWatcherMock } from "./config-reload.watcher.test-support.js";
 import { applyHookMappings, commitHookTransformMappingReload } from "./hooks-mapping.js";
 import { createChannelManager } from "./server-channels.js";
 import { createLazyGatewayCronState } from "./server-cron-lazy.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
+  createManagedChannelFixtureAccountConfig,
+  registerManagedChannelRemovalTests,
+} from "./server-reload-channel-removal.test-support.js";
 import {
   GatewayConfigReloadSupersededError,
   type GatewayPluginReloadResult,
@@ -173,6 +176,7 @@ import {
   expectTerminalOpen,
   makeFakePty,
 } from "./terminal/session-manager.test-helpers.js";
+import { configReloadFailureLine } from "./test-helpers.assertions.js";
 
 type ReloadHandlerParams = Parameters<typeof createGatewayReloadHandlersImpl>[0];
 type ManagedReloaderParams = Parameters<typeof startManagedGatewayConfigReloaderImpl>[0];
@@ -522,8 +526,6 @@ async function withReloadChannelManager(
               }
             },
             stopAccount: async (context) => {
-              // Retire injected stop faults during fixture cleanup; the manager still aborts
-              // and joins every real monitor before the registry is restored by afterEach.
               if (!closing) {
                 await plugin.gateway?.stopAccount?.(context);
               }
@@ -634,6 +636,7 @@ async function createManagedRestartSequenceHarness(
   options: {
     invalidateGenerationOnReconcile?: boolean;
     scheduler?: ManagedReloaderTestParams["scheduler"];
+    resolveSharedGatewaySessionGenerationForConfig?: (config: OpenClawConfig) => string | undefined;
   } = {},
 ) {
   const watcher = installWatcherMock();
@@ -700,7 +703,7 @@ async function createManagedRestartSequenceHarness(
     return makePreparedSecretsSnapshot(config);
   });
   const sharedGatewaySessionGenerationState = new SharedGatewaySessionGenerationState({
-    current: undefined,
+    current: options.resolveSharedGatewaySessionGenerationForConfig?.(initialConfig),
     required: null,
   });
   let generationInvalidated = false;
@@ -731,6 +734,12 @@ async function createManagedRestartSequenceHarness(
     commitRuntimePolicy: terminalPolicy.commitConfig,
     acceptTerminalConfig,
     sharedGatewaySessionGenerationState,
+    ...(options.resolveSharedGatewaySessionGenerationForConfig
+      ? {
+          resolveSharedGatewaySessionGenerationForConfig:
+            options.resolveSharedGatewaySessionGenerationForConfig,
+        }
+      : {}),
     requestRecoveryRestart,
   });
   await reloader.ready;
@@ -739,6 +748,7 @@ async function createManagedRestartSequenceHarness(
     hash: string,
     revision: number,
     runtimeConfig: OpenClawConfig = config,
+    afterWrite?: ConfigWriteNotification["afterWrite"],
   ) => {
     const listener = writeListenerRef.current;
     assert(listener, "Expected config write listener to be registered");
@@ -747,8 +757,14 @@ async function createManagedRestartSequenceHarness(
     listener(
       createConfigWriteNotification(config, hash, revision, `runtime-${hash}`, `source-${hash}`, {
         runtimeConfig,
+        ...(afterWrite ? { afterWrite } : {}),
       }),
     );
+  };
+  const editConfigFile = (config: OpenClawConfig, hash: string) => {
+    snapshotConfig = config;
+    snapshotHash = hash;
+    watcher.emit("change", "/tmp/openclaw.json");
   };
 
   return {
@@ -756,6 +772,7 @@ async function createManagedRestartSequenceHarness(
     activateRuntimeSecrets,
     assertRestartReady: hoisted.assertOpenClawDatabasesReady,
     deferredConfig,
+    editConfigFile,
     initialConfig,
     invalidConfig,
     invalidHotConfig,
@@ -791,10 +808,6 @@ async function withGatewayRestartSignal(
   }
 }
 
-// Other gateway test helpers (test-helpers.mocks.ts, test-helpers.server.ts)
-// set OPENCLAW_SKIP_CHANNELS / OPENCLAW_SKIP_PROVIDERS at module load. When a
-// shared vitest worker imports those helpers before this file runs, the leaked
-// env routes reloads into the skip branch and channel restarts never fire.
 const testGatewayRestartListener = () => {};
 let pluginRegistrySnapshot: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
@@ -804,8 +817,6 @@ beforeEach((context) => {
   pluginRegistrySnapshot = captureActivePluginRegistrySnapshot();
   stageActivePluginRegistry(createTestRegistry([]), null, "default");
   process.on("SIGUSR2", testGatewayRestartListener);
-  // Reset before handlers capture their lifecycle; resetting a live handler
-  // deliberately revokes its authority to restart cron or channels.
   restartTesting.resetRestartSignalState();
   resetProcessRegistryForTests();
   delete process.env.OPENCLAW_SKIP_CHANNELS;
@@ -989,7 +1000,7 @@ async function runManagedOwnershipScenario(params: {
 
 async function withManagedChannelSecretFixture(
   options: {
-    shape?: "named" | "default" | "shared";
+    shape?: "named" | "default" | "shared" | "authored";
     accountScopedRestart?: boolean;
   },
   run: (fixture: {
@@ -1000,6 +1011,7 @@ async function withManagedChannelSecretFixture(
     missingPath: string;
     starts: Array<{ accountId: string; token: unknown }>;
     stops: string[];
+    channelReloadDeferred: Promise<void>;
     manager: ReturnType<typeof createChannelManager>;
     write: (config: OpenClawConfig) => Promise<RuntimeConfigWriteApplicationStatus>;
     reloadPlugin: () => Promise<void>;
@@ -1031,15 +1043,13 @@ async function withManagedChannelSecretFixture(
           ? { botToken: ref, accounts: { root: {}, ada: {}, other: { botToken: "independent" } } }
           : shape === "default"
             ? { accounts: { default: { botToken: ref }, ada: { botToken: "independent" } } }
-            : { accounts: { root: { botToken: "independent" }, ada: { botToken: ref } } },
+            : {
+                accounts: {
+                  [shape === "authored" ? "Root" : "root"]: { botToken: "independent" },
+                  [shape === "authored" ? "Ada" : "ada"]: { botToken: ref },
+                },
+              },
     },
-  };
-  const readChannel = (config: OpenClawConfig) => {
-    const channel = config.channels?.mattermost;
-    if (!isRecord(channel) || !isRecord(channel.accounts)) {
-      throw new Error("Expected channel-account fixture");
-    }
-    return { channel, accounts: channel.accounts };
   };
   const starts: Array<{ accountId: string; token: unknown }> = [];
   const stops: string[] = [];
@@ -1052,19 +1062,7 @@ async function withManagedChannelSecretFixture(
       accountScopedRestart: options.accountScopedRestart ?? true,
     },
     config: {
-      listAccountIds: (config) => Object.keys(readChannel(config).accounts),
-      resolveAccount: (config, requestedAccountId) => {
-        const accountId = requestedAccountId ?? "default";
-        const { channel, accounts } = readChannel(config);
-        // Teardown can still address a just-removed lifetime.
-        const value = accounts[accountId];
-        const account = isRecord(value) ? value : {};
-        return {
-          accountId,
-          botToken: account.botToken ?? channel.botToken,
-          enabled: channel.enabled !== false && account.enabled !== false,
-        };
-      },
+      ...createManagedChannelFixtureAccountConfig(),
       isConfigured: (account) => {
         if (rejectStart && account.accountId === "ada") {
           throw new Error("replacement start failed");
@@ -1141,14 +1139,21 @@ async function withManagedChannelSecretFixture(
   });
   const writeListenerRef = createConfigWriteListenerRef();
   const commitRuntimePolicy = vi.fn();
+  const channelReloadDeferred = createDeferred();
+  const logReload = createInfoWarnErrorLogger();
+  logReload.warn.mockImplementation((message: string) => {
+    if (message.includes("deferring until")) {
+      channelReloadDeferred.resolve();
+    }
+  });
   const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
   let currentSource = initialSource;
   let revision = 0;
-  // Explicit writes own these snapshots; native startup must not invent a competing revision.
   const watcher = installWatcherMock();
   const reloader = startManagedGatewayConfigReloader({
     initialConfig: initialSnapshot.config,
     initialCompareConfig: initialSource,
+    logReload,
     readSnapshot: vi.fn(async () =>
       createValidConfigSnapshot(currentSource, `hash-${revision}`),
     ) as never,
@@ -1184,6 +1189,7 @@ async function withManagedChannelSecretFixture(
       missingPath,
       starts,
       stops,
+      channelReloadDeferred: channelReloadDeferred.promise,
       manager,
       reloadPlugin: async () => {
         currentSource = { ...initialSource, plugins: { entries: { notes: { enabled: true } } } };
@@ -1337,24 +1343,9 @@ describe("managed channel credential publication", () => {
     },
   );
 
-  it("prunes a removed account when its surviving sibling becomes cold", async () => {
-    await withManagedChannelSecretFixture({}, async (fixture) => {
-      const next = fixture.nextSource(fixture.missingPath);
-      const channel = next.channels?.mattermost;
-      if (!isRecord(channel) || !isRecord(channel.accounts)) {
-        throw new Error("Expected account fixture");
-      }
-      delete channel.accounts.root;
-      expect(await fixture.write(next)).toBe("applied");
-      expect(fixture.stops.toSorted()).toEqual(["ada", "root"]);
-      expect(fixture.starts).toEqual([]);
-      expect(fixture.manager.getRuntimeSnapshot().channelAccounts.mattermost).not.toHaveProperty(
-        "root",
-      );
-      expect(fixture.manager.resolveRuntimeAccountId("mattermost", "root")).toBeUndefined();
-      expect(fixture.requestRecoveryRestart).not.toHaveBeenCalled();
-    });
-  });
+  registerManagedChannelRemovalTests((run, authoredKeys) =>
+    withManagedChannelSecretFixture({ shape: authoredKeys ? "authored" : "named" }, run),
+  );
 
   it.each([
     { cold: true, manualStop: false },
@@ -1415,7 +1406,6 @@ describe("managed channel credential publication", () => {
         expect(await fixture.write(fixture.nextSource(providerPath))).toBe(
           "applied-restart-required",
         );
-        // Restart emission follows asynchronous secret preflight, after the write receipt.
         await fixture.restartEmitted;
         expectCalls(1, fixture.requestRecoveryRestart, fixture.commitRuntimePolicy);
       });
@@ -1476,6 +1466,7 @@ describe("managed reload transaction ownership", () => {
     expect(options).toEqual({
       catalogMode: "static",
       joinSupersedingPublication: true,
+      retryRetiredPluginGeneration: true,
       allowGatewaySubagentBinding: true,
       pluginMetadataSnapshot,
     });
@@ -1496,6 +1487,7 @@ describe("gateway hot reload model state", () => {
       allowGatewaySubagentBinding: true,
       catalogMode: "static",
       joinSupersedingPublication: true,
+      retryRetiredPluginGeneration: true,
       ...(agentIds ? { agentIds } : {}),
     });
   }
@@ -1608,7 +1600,6 @@ describe("gateway hot reload model state", () => {
         const logReload = makeReloadLogger();
         const { applyHotReload, setState } = createReloadHandlersForTest({ logReload });
         let catalogsAtRefresh: PersistedPluginModelCatalog[][] = [];
-        // A static cache refresh must already see the removal even when discovery is unavailable.
         hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async (config) => {
           expect(config).toBe(nextConfig);
           expect(setState).toHaveBeenCalledOnce();
@@ -1636,11 +1627,10 @@ describe("gateway hot reload model state", () => {
 
   it("keeps a supervised on-exit child alive exactly once across lazy cron reload", ({ signal }) =>
     fixtureLifetime.run(async () => {
-      const fixtureDir = autoCleanupTempDirs.make("openclaw-cron-exit-reload-");
+      const fixtureDir = fixtureLifetime.createTempDir("openclaw-cron-exit-reload-");
       const { markerPath, releasePath, command, childStarted, spawning, spawn } =
         await createSupervisedExitWatcherFixture(fixtureDir);
       const config = {
-        // This fixture runs cron without a heartbeat wake handler.
         agents: { defaults: { heartbeat: { every: "0m" } } },
         session: { mainKey: "main", store: path.join(fixtureDir, "sessions.json") },
         cron: { enabled: true, store: path.join(fixtureDir, "jobs.json") },
@@ -1687,17 +1677,16 @@ describe("gateway hot reload model state", () => {
         await initialCronState.reconcileExitWatchers();
         expect(spawn).toHaveBeenCalledOnce();
         const watchedRun = await withinTest(spawning, signal);
-        await withinTest(
-          awaitGateBeforeSettlement(
-            childStarted,
-            watchedRun.wait(),
-            "expected the supervised cron exit watcher to start",
-          ),
+        await waitForGate(
+          childStarted,
+          watchedRun.wait(),
+          "expected the supervised cron exit watcher to start",
           signal,
         );
         expect(await readFile(markerPath, "utf8")).toBe("run\n");
 
-        const resolveGatewayContext = vi.fn(() => undefined);
+        const gatewayContext = createContext([], () => config);
+        const resolveGatewayContext = vi.fn(() => gatewayContext);
         const handlers = createGatewayReloadHandlers({
           scheduler,
           resolveGatewayContext,
@@ -1738,10 +1727,14 @@ describe("gateway hot reload model state", () => {
         await fixtureLifetime.verifyCleanup(async () => {
           hoisted.buildGatewayCronService.mockImplementation(previousCronFactory);
           await writeFile(releasePath, "release").catch(() => {});
-          await state?.cronState.cron.stopAndDrain?.();
-          await scheduler.stop();
-          spawn.mockRestore();
-          vi.unstubAllEnvs();
+          try {
+            await state?.cronState.cron.stopAndDrain?.();
+            await scheduler.stop();
+            await cleanupSessionStateForTest({ stateDir: fixtureDir });
+          } finally {
+            spawn.mockRestore();
+            vi.unstubAllEnvs();
+          }
         });
       }
     }));
@@ -1754,12 +1747,8 @@ describe("gateway hot reload model state", () => {
     "preserves cron ownership across $losesOwner during $phase",
     async ({ phase, losesOwner }) => {
       const restartCron = phase !== "publication";
-      const started = createDeferred();
-      const release = createDeferred();
-      const hold = async () => {
-        started.resolve();
-        await release.promise;
-      };
+      const startedGate = createEnteredGate();
+      const hold = startedGate.wait;
       const oldCron = {
         start: vi.fn(async () => {}),
         stop: vi.fn(),
@@ -1803,20 +1792,20 @@ describe("gateway hot reload model state", () => {
             sourceConfig: {},
           },
         );
-        await started.promise;
+        await startedGate.entered;
         if (losesOwner === "shutdown") {
           handlers.stopRestartRetries();
         } else {
           current = false;
         }
-        release.resolve();
+        startedGate.release();
         await reload;
         expect(replacement.cron.start).toHaveBeenCalledTimes(
           restartCron && losesOwner === "candidate" ? 1 : 0,
         );
         expect(oldCron.stopAndDrain).toHaveBeenCalledTimes(restartCron ? 1 : 0);
       } finally {
-        release.resolve();
+        startedGate.release();
         handlers.stopRestartRetries();
       }
     },
@@ -1857,9 +1846,9 @@ describe("gateway hot reload model state", () => {
         applyHotReload: handlers.applyHotReload,
         hasPendingModelRuntimeReload: handlers.hasPendingModelRuntimeReload,
       });
-      // This unit scenario injects a stable config owner; lease custody has separate integration proof.
       const ownership: Parameters<typeof managed.onHotReload>[2] = {
         isCurrent: () => true,
+        hasNewerSourceObservation: () => false,
         checkpoint: async () => {},
         withRestartPreparation: async (run) => await run(ownership),
         markRuntimeCommitted: vi.fn(),
@@ -2433,7 +2422,7 @@ describe("gateway channel hot reload handlers", () => {
   }
 
   async function withDiscordAccountResolver(
-    listAccountIds: () => string[],
+    listAccountIds: (cfg: OpenClawConfig) => string[],
     run: () => Promise<void>,
     resolveAccount: (cfg: OpenClawConfig, accountId?: string | null) => unknown = () => ({}),
   ) {
@@ -2445,6 +2434,7 @@ describe("gateway channel hot reload handlers", () => {
             id: "discord",
             config: { listAccountIds, resolveAccount },
           }),
+          reload: { configPrefixes: ["channels.discord"], accountScopedRestart: true },
         },
         source: "test",
       },
@@ -2457,15 +2447,82 @@ describe("gateway channel hot reload handlers", () => {
     }
   }
 
-  async function withDiscordAccounts(accountIds: string[], run: () => Promise<void>) {
-    await withDiscordAccountResolver(() => accountIds, run);
+  function discordAccounts(...keys: string[]): OpenClawConfig {
+    return {
+      channels: { discord: { accounts: Object.fromEntries(keys.map((key) => [key, {}])) } },
+    };
   }
+
+  it.each([
+    ["implicit default", ["work"], [], "work", true],
+    ["normalized collision", ["Root", "root"], ["root"], "root", true],
+    ["filtered edit", ["work", "ada"], ["work", "ada"], "work", true],
+    ["isolated removal", ["work", "ada"], ["ada"], "work", false],
+  ] satisfies [string, string[], string[], string, boolean][])(
+    "drains and applies the loaded plugin's path-only target: %s",
+    async (label, before, after, id, whole) => {
+      const next = discordAccounts(...after);
+      if (label === "filtered edit") {
+        const account = next.channels?.discord?.accounts?.[id];
+        assert(account);
+        account.enabled = false;
+      }
+      setRuntimeConfigSnapshot(discordAccounts(...before));
+      const events: string[] = [];
+      const deferred = createDeferred();
+      const logReload = makeReloadLogger();
+      logReload.warn.mockImplementation((message: string) => {
+        if (message.includes("deferring until")) {
+          deferred.resolve();
+        }
+      });
+      const { applyHotReload } = createReloadHandlersForTest({
+        channels: createRecordedChannelHandlers(events),
+        logReload,
+      });
+      await withChannelReloadsEnabled(() =>
+        withDiscordAccountResolver(
+          (cfg) => {
+            const ids = Object.entries(cfg.channels?.discord?.accounts ?? {})
+              .filter(([, account]) => account.enabled !== false)
+              .map(([key]) => key.toLowerCase());
+            return ids.length ? [...new Set(ids)] : ["default"];
+          },
+          async () => {
+            const plan = buildGatewayReloadPlan([`channels.discord.accounts.${id}`]);
+            expect(plan.restartChannelAccounts?.get("discord")).toEqual(new Set([id]));
+            const unrelated = tryBeginGatewayRootWorkAdmission();
+            assert(unrelated);
+            const reload = applyHotReload(plan, next);
+            try {
+              expect(await Promise.race([deferred.promise.then(() => "drain"), reload])).toBe(
+                whole ? "drain" : "applied",
+              );
+              if (whole) {
+                expect(events).toEqual([]);
+              }
+            } finally {
+              unrelated.release();
+              await reload;
+            }
+            expect(events).toEqual(
+              whole
+                ? ["stop:discord:undefined", "start:discord:undefined"]
+                : [`stop:discord:${id}`],
+            );
+          },
+        ),
+      );
+    },
+  );
 
   it("restarts only the changed account", async () => {
     const events: string[] = [];
     const startRootCounts: number[] = [];
     const accountStopSettled = createDeferred();
     let holdStop = false;
+    const config = discordAccounts("default", "alpha", "beta");
+    setRuntimeConfigSnapshot(config);
     await withReloadChannelManager(
       [
         {
@@ -2473,6 +2530,7 @@ describe("gateway channel hot reload handlers", () => {
             id: "discord",
             config: { listAccountIds: () => ["default", "alpha", "beta"] },
           }),
+          reload: { configPrefixes: ["channels.discord"], accountScopedRestart: true },
           gateway: {
             stopAccount: async ({ accountId }) => {
               events.push(`stop:discord:${accountId}`);
@@ -2501,7 +2559,7 @@ describe("gateway channel hot reload handlers", () => {
         try {
           await root?.run(async () => {
             await withChannelReloadsEnabled(async () => {
-              reload = applyHotReload(createAccountReloadPlan(["alpha"]), {});
+              reload = applyHotReload(createAccountReloadPlan(["alpha"]), config);
               await waitForFast(() => expect(events).toEqual(["stop:discord:alpha"]));
               expect(channels.start).not.toHaveBeenCalled();
               accountStopSettled.resolve();
@@ -2527,12 +2585,14 @@ describe("gateway channel hot reload handlers", () => {
     );
   });
 
-  it.each(["unlisted", "unresolvable"] as const)(
+  it.each(["unlisted", "unresolvable", "already whole-channel"] as const)(
     "restarts the whole channel once when account targets are %s",
     async (reason) => {
       const events: string[] = [];
       const channels = createRecordedChannelHandlers(events);
       const { applyHotReload, logChannels } = createReloadHandlersForTest({ channels });
+      const config = discordAccounts("default", "alpha", "beta");
+      setRuntimeConfigSnapshot(config);
       await withChannelReloadsEnabled(async () => {
         await withDiscordAccountResolver(
           () => ["default", "alpha", "beta"],
@@ -2540,8 +2600,9 @@ describe("gateway channel hot reload handlers", () => {
             await applyHotReload(
               createAccountReloadPlan(
                 reason === "unlisted" ? ["removed-account"] : ["alpha", "beta"],
+                reason === "already whole-channel" ? { restartChannels: new Set(["discord"]) } : {},
               ),
-              {},
+              config,
             );
           },
           (_cfg, accountId) => {
@@ -2584,25 +2645,35 @@ describe("gateway channel hot reload handlers", () => {
     expect(requestRecoveryRestart).toHaveBeenCalledOnce();
   });
 
-  it("stops account targets without restarting them while autostart is suppressed", async () => {
-    const events: string[] = [];
-    const channels = createRecordedChannelHandlers(events);
-    const { applyHotReload } = createReloadHandlersForTest({
-      channels,
-      getChannelAutostartSuppression: () => ({
-        reason: "crash-loop-breaker",
-        message: "safe mode",
-      }),
-    });
-
-    await withChannelReloadsEnabled(async () => {
-      await withDiscordAccounts(["default", "alpha"], async () => {
-        await applyHotReload(createAccountReloadPlan(["alpha"]), {});
+  it.each(["alpha", "removed"])(
+    "stops account %s while autostart is suppressed",
+    async (accountId) => {
+      const events: string[] = [];
+      const channels = createRecordedChannelHandlers(events);
+      const { applyHotReload } = createReloadHandlersForTest({
+        channels,
+        getChannelAutostartSuppression: () => ({
+          reason: "crash-loop-breaker",
+          message: "safe mode",
+        }),
       });
-    });
 
-    expect(events).toEqual(["stop:discord:alpha"]);
-  });
+      const nextConfig = discordAccounts("alpha");
+      const previousConfig =
+        accountId === "removed" ? discordAccounts("alpha", "removed") : nextConfig;
+      setRuntimeConfigSnapshot(previousConfig);
+      await withChannelReloadsEnabled(async () => {
+        await withDiscordAccountResolver(
+          (config) => ["default", ...Object.keys(config.channels?.discord?.accounts ?? {})],
+          async () => {
+            await applyHotReload(createAccountReloadPlan([accountId]), nextConfig);
+          },
+        );
+      });
+
+      expect(events).toEqual([`stop:discord:${accountId}`]);
+    },
+  );
 
   it.each([
     { name: "stop", expectedEvents: ["stop:telegram", "stop:discord", "start:discord"] },
@@ -2895,7 +2966,6 @@ describe("gateway Gmail hot reload handlers", () => {
           { runtimeConfig },
         ),
       );
-      // Flush the write without advancing the database's recurring WAL maintenance.
       await unrelatedWrite;
 
       expect(activateRuntimeSecrets.prepareSnapshot).not.toHaveBeenCalled();
@@ -3222,8 +3292,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(policy.resolve()).toMatchObject({ ok: false, block: { kind } });
         expect(livePty.killed).toBe(false);
         expect(manager.size).toBe(1);
-        // This spawn was admitted before the candidate; failed publication must
-        // not abort it through irreversible session cleanup.
         releaseSpawn.resolve();
         expectTerminalOpen(await pending);
         expect(pendingPty.killed).toBe(false);
@@ -3256,7 +3324,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(policy.isEnabled()).toBe(false);
         expect(stopAndDrain).toHaveBeenCalledTimes(cronCleanupFails ? 1 : 0);
         if (cronCleanupFails) {
-          // Drive the idle poll without tying fake-clock progress to real polling ticks.
           await vi.advanceTimersByTimeAsync(500);
           await restartEmitted;
         }
@@ -3298,7 +3365,7 @@ describe("gateway Gmail hot reload handlers", () => {
       info: vi.fn(),
       warn: vi.fn(),
       error: vi.fn((message: string) => {
-        if (message === expectedReloadError) {
+        if (message.split("\n", 1)[0] === expectedReloadError) {
           recordReloadFailure?.();
         }
       }),
@@ -3341,7 +3408,7 @@ describe("gateway Gmail hot reload handlers", () => {
       await reloadFailed;
 
       expect(terminalPolicy.isEnabled()).toBe(false);
-      expect(logReload.error).toHaveBeenCalledWith(expectedReloadError);
+      expect(logReload.error).toHaveBeenCalledWith(configReloadFailureLine(expectedReloadError));
       expect(requestRecoveryRestart).not.toHaveBeenCalled();
 
       registeredWriteListener(configWrite(initialConfig, "accepted-revert", 2));
@@ -3363,8 +3430,10 @@ describe("gateway Gmail hot reload handlers", () => {
       const reloadError = harness.nextReloadError();
       harness.writeConfig(harness.deferredConfig, "stale-generation-restart", 1);
 
-      await expect(reloadError).resolves.toBe(
-        "config reload failed: GatewayHotReloadStaleSecretsError: runtime secrets changed while config hot reload was deferred",
+      await expect(reloadError).resolves.toEqual(
+        configReloadFailureLine(
+          "config reload failed: GatewayHotReloadStaleSecretsError: runtime secrets changed while config hot reload was deferred",
+        ),
       );
       expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
       expect({
@@ -3416,8 +3485,10 @@ describe("gateway Gmail hot reload handlers", () => {
         const reloadError = harness.nextReloadError();
         harness.writeConfig(invalidConfig, "invalid-b", 2);
         await clock.wake();
-        await expect(reloadError).resolves.toBe(
-          `config reload failed: Error: required SecretRef ${missingToken} is unavailable`,
+        await expect(reloadError).resolves.toEqual(
+          configReloadFailureLine(
+            `config reload failed: Error: required SecretRef ${missingToken} is unavailable`,
+          ),
         );
 
         expect(harness.activateRuntimeSecrets.prepareSnapshot.mock.calls[0]?.[0].config).toEqual(
@@ -3579,7 +3650,9 @@ describe("gateway Gmail hot reload handlers", () => {
         expectCalls(0, harness.requestRecoveryRestart, harness.promoteSnapshot);
         if (outcome === "AbortError") {
           expect(harness.logReload.error).toHaveBeenCalledWith(
-            "config reload failed: AbortError: admitted secret read aborted",
+            configReloadFailureLine(
+              "config reload failed: AbortError: admitted secret read aborted",
+            ),
           );
         }
       } finally {
@@ -3612,8 +3685,10 @@ describe("gateway Gmail hot reload handlers", () => {
       );
       await vi.advanceTimersByTimeAsync(0);
 
-      await expect(reloadError).resolves.toBe(
-        "config reload failed: Error: required SecretRef RESTART_A_TOKEN is unavailable",
+      await expect(reloadError).resolves.toEqual(
+        configReloadFailureLine(
+          "config reload failed: Error: required SecretRef RESTART_A_TOKEN is unavailable",
+        ),
       );
       expect(harness.activateRuntimeSecrets.prepareSnapshot).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -3637,7 +3712,6 @@ describe("gateway Gmail hot reload handlers", () => {
       if (readiness === "during acceptance") {
         harness.acceptTerminalConfig.mockImplementationOnce((acceptance) => {
           harness.terminalPolicy.acceptConfig(acceptance);
-          // The accepted restart target exists, but its config audit write has not settled.
           harness.watcher.emit("ready");
         });
       }
@@ -3669,7 +3743,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
         hoisted.activeAgentRunCount.value = 1;
         promotionGate.resolve();
-        // Restart preparation reacquires the outer plugin lease after reload root admission ends.
         await leaseClock.waitForFirstLease();
         expect(harness.assertRestartReady).not.toHaveBeenCalled();
         hoisted.activeAgentRunCount.value = 0;
@@ -3741,8 +3814,6 @@ describe("gateway Gmail hot reload handlers", () => {
       harness.writeConfig(harness.invalidConfig, "invalid-b", 2);
       expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
 
-      // The write listener supersedes the blocked preflight synchronously. Release it before
-      // draining fake timers so Vitest does not need to nest timer advances around the gate.
       releaseEmissionPreflight();
       await emissionAdvance;
       await leaseClock.waitFor(Promise.resolve(clock.wake()));
@@ -3779,8 +3850,10 @@ describe("gateway Gmail hot reload handlers", () => {
       const revalidationError = harness.nextReloadError();
       harness.writeConfig(harness.deferredConfig, "unavailable-revert-a", 3);
       await clock.wake();
-      await expect(revalidationError).resolves.toBe(
-        "config reload failed: Error: required SecretRef RESTART_A_TOKEN is unavailable",
+      await expect(revalidationError).resolves.toEqual(
+        configReloadFailureLine(
+          "config reload failed: Error: required SecretRef RESTART_A_TOKEN is unavailable",
+        ),
       );
 
       expect(harness.activateRuntimeSecrets.prepareSnapshot.mock.calls[2]?.[0].config).toEqual(
@@ -3829,6 +3902,255 @@ describe("gateway Gmail hot reload handlers", () => {
       hoisted.activeAgentRunCount.value = 0;
       await harness.reloader.stop();
     }
+  });
+
+  describe("deferred restart followed by a revert", () => {
+    const withGateway = (base: OpenClawConfig, gateway: Partial<OpenClawConfig["gateway"]>) =>
+      ({ ...base, gateway: { ...base.gateway, ...gateway } }) as OpenClawConfig;
+
+    async function startHarness(
+      options: Parameters<typeof createManagedRestartSequenceHarness>[0] = {},
+    ) {
+      vi.useFakeTimers();
+      const { clock, scheduler } = createConfigReloadTestClock();
+      const harness = await createManagedRestartSequenceHarness({ ...options, scheduler });
+      return Object.assign(harness, { clock });
+    }
+    type RevertHarness = Awaited<ReturnType<typeof startHarness>>;
+
+    async function deferPortRestart(
+      afterWrite?: ConfigWriteNotification["afterWrite"],
+    ): Promise<RevertHarness> {
+      vi.mocked(loadInstalledPluginIndexInstallRecords).mockImplementation(async () =>
+        createPluginInstallRecordMap(),
+      );
+      const harness = await startHarness();
+      hoisted.activeAgentRunCount.value = 1;
+      const promotion = harness.nextPromotion();
+      const portEdit = withGateway(harness.initialConfig, { port: 18790 });
+      harness.writeConfig(portEdit, "deferred-port", 1, portEdit, afterWrite);
+      await harness.clock.wake();
+      await expect(promotion).resolves.toBe("deferred-port");
+      expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(0);
+      expect(harness.reloader.isConfigReloadSettled()).toBe(false);
+      return harness;
+    }
+
+    async function writeAndPromote(
+      harness: RevertHarness,
+      config: OpenClawConfig,
+      hash: string,
+      revision: number,
+    ) {
+      const promotion = harness.nextPromotion();
+      harness.writeConfig(config, hash, revision);
+      await harness.clock.wake();
+      await expect(promotion).resolves.toBe(hash);
+    }
+
+    async function drainUntilRestart(harness: RevertHarness) {
+      hoisted.activeAgentRunCount.value = 0;
+      await vi.advanceTimersByTimeAsync(500);
+      await waitForFast(() => expect(harness.requestRecoveryRestart).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+
+    async function expectNoRestartAfterDrain(harness: RevertHarness) {
+      await waitForFast(() => expect(harness.reloader.isConfigReloadSettled()).toBe(true));
+      hoisted.activeAgentRunCount.value = 0;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(0);
+      expect(harness.reloader.isConfigReloadSettled()).toBe(true);
+    }
+
+    afterEach(() => {
+      hoisted.activeAgentRunCount.value = 0;
+      vi.mocked(loadInstalledPluginIndexInstallRecords).mockImplementation(async () => ({}));
+    });
+
+    it("keeps a pending port restart when a bind change after a hot edit is reverted", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const hot = {
+          ...withGateway(harness.initialConfig, { port: 18790 }),
+          logging: { level: "debug" as const },
+        };
+        await writeAndPromote(harness, hot, "hot", 2);
+        await writeAndPromote(harness, withGateway(hot, { port: 18790, bind: "lan" }), "bind", 3);
+        await writeAndPromote(harness, hot, "undo-bind", 4);
+        await drainUntilRestart(harness);
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+    it.each(["plugin source changed", "gateway.port"])(
+      "keeps writer restart intent (%s) across an intervening automatic port edit",
+      async (reason) => {
+        const harness = await deferPortRestart({ mode: "restart", reason });
+        try {
+          await writeAndPromote(
+            harness,
+            withGateway(harness.initialConfig, { port: 18791 }),
+            "port-two",
+            2,
+          );
+          await writeAndPromote(harness, harness.initialConfig, "revert", 3);
+          await drainUntilRestart(harness);
+          expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+        } finally {
+          await harness.reloader.stop();
+        }
+      },
+    );
+
+    it("restores the initial restart policy when the exact config is restored", async () => {
+      const harness = await startHarness();
+      try {
+        hoisted.activeAgentRunCount.value = 1;
+        const initial = harness.initialConfig.commands?.restart !== false;
+        setGatewayRestartPolicy({ allowExternal: initial });
+        const change = {
+          ...withGateway(harness.initialConfig, { port: 18790 }),
+          commands: { ...harness.initialConfig.commands, restart: !initial },
+        };
+        await writeAndPromote(harness, change, "port-and-policy", 1);
+        expect(isGatewayRestartExternallyAllowed()).toBe(!initial);
+        await writeAndPromote(harness, harness.initialConfig, "exact-restore", 2);
+        await expectNoRestartAfterDrain(harness);
+        expect(isGatewayRestartExternallyAllowed()).toBe(initial);
+      } finally {
+        await harness.reloader.stop();
+        setGatewayRestartPolicy({ allowExternal: false });
+      }
+    });
+
+    it("does not restart after a config write reverts to the running config", async () => {
+      const harness = await deferPortRestart();
+      try {
+        await writeAndPromote(harness, harness.initialConfig, "revert", 2);
+
+        await expectNoRestartAfterDrain(harness);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("does not restart after a file edit reverts to the running config", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const promotion = harness.nextPromotion();
+        harness.editConfigFile(harness.initialConfig, "edited-revert");
+        await harness.clock.wake();
+        await expect(promotion).resolves.toBe("edited-revert");
+
+        await expectNoRestartAfterDrain(harness);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("restarts after a revert to a config that differs from the running one", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const otherPort = withGateway(harness.initialConfig, { port: 18791 });
+        await writeAndPromote(harness, otherPort, "other-port", 2);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart.mock.calls).toEqual([
+          ["config reload: gateway.port", undefined],
+        ]);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("keeps an explicit writer restart when the config reverts", async () => {
+      const harness = await deferPortRestart({ mode: "restart", reason: "plugin source changed" });
+      try {
+        await writeAndPromote(harness, harness.initialConfig, "revert", 2);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("keeps a second restart-required edit when only the first one reverts", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const portAndBind = withGateway(harness.initialConfig, { port: 18790, bind: "lan" });
+        await writeAndPromote(harness, portAndBind, "port-and-bind", 2);
+        const bindOnly = withGateway(harness.initialConfig, { bind: "lan" });
+        await writeAndPromote(harness, bindOnly, "bind-only", 3);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("restarts when the revert also undoes a hot edit applied during the deferral", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const portAndLogging = {
+          ...withGateway(harness.initialConfig, { port: 18790 }),
+          logging: { level: "debug" },
+        } as OpenClawConfig;
+        await writeAndPromote(harness, portAndLogging, "port-and-logging", 2);
+        await writeAndPromote(harness, harness.initialConfig, "revert", 3);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("restarts and readmits running credentials after an auth mode change reverts", async () => {
+      const harness = await startHarness({
+        resolveSharedGatewaySessionGenerationForConfig: (config) =>
+          config.gateway?.auth?.mode === "password" ? "password-generation" : "token-generation",
+      });
+      try {
+        hoisted.activeAgentRunCount.value = 1;
+        const passwordAuth = withGateway(harness.initialConfig, {
+          auth: { mode: "password", password: "candidate-password" },
+        });
+        await writeAndPromote(harness, passwordAuth, "password-auth", 1);
+        expect(harness.sharedGatewaySessionGenerationState.requiredGeneration).toBe(
+          "password-generation",
+        );
+
+        await writeAndPromote(harness, harness.initialConfig, "revert", 2);
+
+        expect(harness.sharedGatewaySessionGenerationState.requiredGeneration).toBe(
+          "token-generation",
+        );
+        await drainUntilRestart(harness);
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("restarts for a new restart-required edit after a revert retired the old one", async () => {
+      const harness = await deferPortRestart();
+      try {
+        await writeAndPromote(harness, harness.initialConfig, "revert", 2);
+        const bindOnly = withGateway(harness.initialConfig, { bind: "lan" });
+        await writeAndPromote(harness, bindOnly, "bind-only", 3);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart.mock.calls).toEqual([
+          ["config reload: gateway.bind", undefined],
+        ]);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
   });
 
   it("retries managed hot reload when secrets change before publication", async () => {
@@ -4019,6 +4341,58 @@ describe("gateway Gmail hot reload handlers", () => {
 });
 
 describe("gateway plugin hot reload handlers", () => {
+  it("returns bare status when plugin reload supplies no runtime receipt", async () => {
+    const { applyHotReload } = createReloadHandlersForTest({
+      reloadPlugins: async () => makePluginReloadResult({ runtime: undefined }),
+    });
+    await expect(applyHotReload(createPluginReloadPlan(), {})).resolves.toBe("applied");
+  });
+
+  it("rejects the retired model gate when fallback config publication fails", async () => {
+    const { applyHotReload } = createReloadHandlersForTest();
+    const failure = new Error("publication refused");
+    await expect(
+      applyHotReload(
+        createPluginReloadPlan(),
+        {},
+        {
+          ...createHotReloadPublication(),
+          publish: async () => {
+            throw failure;
+          },
+        },
+      ),
+    ).rejects.toBe(failure);
+    const gate = hoisted.markPreparedModelRuntimeSnapshotsStale.mock.results[0]?.value;
+    expect(gate).toBeDefined();
+    expect(hoisted.rejectPendingPreparedModelRuntimeReplacement).toHaveBeenCalledWith(
+      gate,
+      failure,
+    );
+  });
+
+  it.each([false, true])(
+    "omits install re-stamps from plugin replacement paths (explicit: %s)",
+    async (explicit) => {
+      const reloadPlugins = vi.fn<ReloadHandlerParams["reloadPlugins"]>(async (params) => {
+        params
+          .prepareConfigEffects({ pluginIds: new Set(["notes"]), channels: new Set() })
+          .retire();
+        await params.commitRuntime();
+        return makePluginReloadResult();
+      });
+      const { applyHotReload } = createReloadHandlersForTest({ reloadPlugins });
+      const paths = explicit ? [] : ["plugins.entries.notes.enabled"];
+      const plan = buildGatewayReloadPlan([...paths, "plugins.installs.telemetry.installedAt"], {
+        pluginLifecycle: explicit
+          ? { pluginIds: ["notes"], reason: "reload", operationId: "refresh" }
+          : undefined,
+      });
+      await applyHotReload(plan, {});
+      expect(reloadPlugins.mock.calls[0]?.[0].changedPaths).toEqual(paths);
+    },
+  );
+
   it("skips channel work when the candidate env adds a skip flag", async () => {
     const envKey = "OPENCLAW_SKIP_PROVIDERS";
     const previousValue = process.env[envKey];
@@ -4360,7 +4734,6 @@ describe("deferred channel reload lifecycle cancellation", () => {
       ]);
 
       abortPendingChannelReloads();
-      // Status follows the live owner immediately, not the next 500 ms poll.
       expect(getDeferredChannelReloads?.()).toEqual([]);
       await vi.advanceTimersByTimeAsync(500);
       const error = await reloadError;
@@ -4454,6 +4827,75 @@ describe("deferred channel reload lifecycle cancellation", () => {
       }
     },
   );
+
+  it("applies a deferred channel write and its queued retry once unrelated work drains", async () => {
+    const { clock, scheduler } = createConfigReloadTestClock();
+    const initialConfig = whatsappConfig();
+    const nextConfig = { ...initialConfig, channels: whatsappConfig(true).channels };
+    installWhatsAppReloadPlugin();
+    const writer = createDirectConfigWriteFixture(initialConfig);
+    const watcher = installWatcherMock();
+    const deferralStarted = createDeferred();
+    const logReload = createInfoWarnErrorLogger();
+    logReload.warn.mockImplementation((message: string) => {
+      if (message.includes("deferring until")) {
+        deferralStarted.resolve();
+      }
+    });
+    const startChannel = vi.fn(async () => new Map());
+    const reloader = startManagedGatewayConfigReloader({
+      scheduler,
+      initialConfig,
+      readSnapshot: writer.readSnapshot,
+      subscribeToWrites: writer.subscribeToWrites,
+      logReload,
+      startChannel,
+      stopChannel: vi.fn(async () => {}),
+    });
+    await reloader.ready;
+    const blocker = tryBeginGatewayRootWorkAdmission("test:blocker");
+    assert(blocker);
+    const outcomes: Record<string, RuntimeConfigWriteApplicationStatus> = {};
+    const submit = (name: string, revision: number) =>
+      runWithGatewayIndependentRootWorkAdmission(async () => {
+        outcomes[name] = await publishConfigWrite(
+          writer.ref.current!,
+          createConfigWriteNotification(nextConfig, "same-write", revision, "runtime", "source"),
+          createRuntimeConfigWriteApplication(
+            captureGatewayRootWorkAdmissionContinuationScope()?.run,
+          ),
+        );
+      });
+    const reloads: (void | Promise<void>)[] = [];
+    const writes: Promise<void>[] = [];
+    vi.useFakeTimers();
+    try {
+      writes.push(submit("first", 1));
+      reloads.push(clock.wake());
+      await deferralStarted.promise;
+      writes.push(submit("retry", 2));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(outcomes).toEqual({});
+      expect(startChannel).not.toHaveBeenCalled();
+
+      blocker.release();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reloader.getDeferredChannelReloads?.()).toEqual([]);
+      await reloads[0];
+      reloads.push(clock.wake());
+      await vi.advanceTimersByTimeAsync(1000);
+      await reloads[1];
+      expect(outcomes).toEqual({ first: "applied", retry: "applied" });
+      expect(startChannel).toHaveBeenCalledOnce();
+    } finally {
+      blocker.release();
+      const stopping = reloader.stop();
+      await vi.advanceTimersByTimeAsync(500);
+      await stopping;
+      await Promise.all([...reloads, ...writes]);
+      watcher.restore();
+    }
+  });
 
   it("finishes committed runtime work before settling its receipt", async () => {
     const initialConfig = whatsappConfig();
@@ -4556,12 +4998,68 @@ describe("deferred channel reload lifecycle cancellation", () => {
     }
   });
 
-  it("requests recovery when prepared model refresh fails after commit", async () => {
-    const failure = new Error("prepared runtime refresh failed");
-    hoisted.refreshPreparedModelRuntimeSnapshots.mockRejectedValueOnce(failure);
+  it("emits recovery restart when plugin runtime restoration fails", async () => {
+    const { PluginInstance } = await import("../plugins/plugin-instance.js");
+    const instance = new PluginInstance("firecrawl");
+    const failure = new PluginRuntimeApplicationError(
+      "Plugin operation failed during drain: rollback failed",
+      {
+        ...makePluginReloadResult().runtime,
+        phase: "drain",
+        committed: false,
+        runtimeRestorationFailed: true,
+      },
+    );
     const channels = makeChannels();
     const logReload = createInfoWarnErrorLogger();
     const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
+    const handlers = createTestHandlers(createInfoWarnErrorLogger(), channels, {
+      logReload,
+      requestRecoveryRestart,
+      reloadPlugins: async () => {
+        hoisted.activeAgentRunCount.value = 1;
+        throw failure;
+      },
+    });
+
+    try {
+      await instance.run(async () => {
+        await withChannelReloadsEnabled(async () => {
+          await expect(
+            handlers.applyHotReload(
+              createPluginReloadPlan(),
+              {},
+              {
+                ...createHotReloadPublication(),
+                prepareRestartRuntimeConfig: async () => ({}) as OpenClawConfig,
+              },
+            ),
+          ).rejects.toBe(failure);
+        });
+      });
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
+      hoisted.activeAgentRunCount.value = 0;
+      await restartEmitted;
+      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
+      expect(logReload.warn).not.toHaveBeenCalledWith(
+        "gateway restart preparation failed; reapply the config or restart the Gateway manually",
+      );
+    } finally {
+      hoisted.activeAgentRunCount.value = 0;
+      handlers.stopRestartRetries();
+      await instance.dispose();
+    }
+  });
+
+  it("defers recovery until active work drains when prepared model refresh fails after commit", async () => {
+    const failure = new Error("Prepared plugin generation retired before publication");
+    hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async () => {
+      hoisted.activeAgentRunCount.value = 1;
+      throw failure;
+    });
+    const channels = makeChannels();
+    const logReload = createInfoWarnErrorLogger();
+    const { requestRecoveryRestart } = createRecoveryRestartMock();
     const handlers = createTestHandlers(createInfoWarnErrorLogger(), channels, {
       logReload,
       requestRecoveryRestart,
@@ -4581,11 +5079,18 @@ describe("deferred channel reload lifecycle cancellation", () => {
           ),
         ).resolves.toBe("applied-restart-required");
       });
-      await restartEmitted;
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
+      expect(logReload.warn).toHaveBeenCalledWith(
+        expect.stringContaining("deferring until 1 admitted agent run(s) complete"),
+      );
+      hoisted.activeAgentRunCount.value = 0;
+      await vi.waitFor(() => expect(requestRecoveryRestart).toHaveBeenCalledOnce(), {
+        timeout: 5_000,
+      });
       expectCalls(1, requestRecoveryRestart, hoisted.rejectPendingPreparedModelRuntimeReplacement);
       expectCalls(0, channels.stop, channels.start);
       expect(logReload.warn).toHaveBeenCalledWith(
-        "prepared model runtime reload failed after config commit: prepared runtime refresh failed; restarting gateway",
+        "prepared model runtime reload failed after config commit: Prepared plugin generation retired before publication; restarting gateway",
       );
     } finally {
       handlers.stopRestartRetries();

@@ -1,7 +1,9 @@
-// Channel setup prompt tests cover prompt choices and validation.
 import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
-import type { ChannelSetupDmPolicy } from "../channels/plugins/setup-wizard-types.js";
+import type {
+  ChannelSetupDmPolicy,
+  ChannelSetupPlugin,
+} from "../channels/plugins/setup-wizard-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
@@ -47,21 +49,21 @@ describe("maybeConfigureDmPolicies", () => {
   });
 });
 
-const linkMessage =
-  "Also link discord:123456789012345678 to your profile (Ada) so OpenClaw knows this chat account is you?";
-
 it.each([
   ["accepted", true],
   ["declined", false],
 ] as const)(
   "offers a signed-in administrator an explicit operator-account link (%s)",
   async (_name, acceptLink) => {
+    const owner = "account:discord:team-bot:123456789012345678";
+    const confirm = vi
+      .fn<WizardPrompter["confirm"]>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(acceptLink);
     const prompter = createWizardPrompter({
       select: vi.fn(async () => "setup") as WizardPrompter["select"],
       text: vi.fn(async () => "discord:123456789012345678"),
-      confirm: vi.fn(async ({ message }: { message: string }) =>
-        message === linkMessage ? acceptLink : true,
-      ),
+      confirm,
     });
     const onLink = vi.fn();
     const next = await maybeConfigureCommandOwner({
@@ -71,8 +73,11 @@ it.each([
       operatorProfile: { label: "Ada", onLink },
     });
 
-    expect(next.commands?.ownerAllowFrom).toEqual(["discord:123456789012345678"]);
-    expect(prompter.confirm).toHaveBeenCalledWith({ message: linkMessage, initialValue: true });
+    expect(next.commands?.ownerAllowFrom).toEqual([owner]);
+    expect(confirm.mock.calls.map(([{ initialValue }]) => initialValue)).toEqual([false, true]);
+    const linkPrompt = confirm.mock.calls[1]?.[0].message;
+    expect(linkPrompt).toContain(owner);
+    expect(linkPrompt).toContain("Ada");
     expect(onLink.mock.calls).toEqual(
       acceptLink
         ? [[{ channelId: "discord", accountId: "team-bot", senderId: "123456789012345678" }]]
@@ -93,4 +98,31 @@ it("does not offer a link without a signed-in person profile", async () => {
     prompter,
   });
   expect(prompter.confirm).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { name: "fills in the only allowed account", allowFrom: ["42"], expected: "42" },
+  { name: "does not guess between accounts", allowFrom: ["42", "43"], expected: undefined },
+  { name: "does not fill in a wildcard", allowFrom: ["*"], expected: undefined },
+  {
+    name: "does not fill in an access group",
+    allowFrom: ["accessGroup:operators"],
+    expected: undefined,
+  },
+  { name: "does not fill in a prefixed ID", allowFrom: ["tg:42"], expected: undefined },
+])("$name for the operator ID", async ({ allowFrom, expected }) => {
+  const plugin = {
+    config: { resolveAllowFrom: () => allowFrom },
+  } as unknown as ChannelSetupPlugin;
+  const text = vi.fn<WizardPrompter["text"]>(async () => "42");
+  await maybeConfigureCommandOwner({
+    cfg: {},
+    channels: [{ id: "telegram", label: "Telegram", accountId: "default", plugin }],
+    prompter: createWizardPrompter({
+      select: vi.fn(async () => "setup") as WizardPrompter["select"],
+      text,
+      confirm: vi.fn(async () => false),
+    }),
+  });
+  expect(text.mock.calls[0]?.[0].initialValue).toBe(expected);
 });

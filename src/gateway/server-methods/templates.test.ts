@@ -4,6 +4,7 @@ import { ClawHubRequestError } from "../../infra/clawhub-client.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { ClawHubSourceError } from "../../templates/clawhub-source.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { createOperatorWsClient } from "../server/ws-connection/authenticated-request-dispatch.test-support.js";
 import { callAgentHandler } from "./agents-mutate.test-support.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
 import { templatesHandlers } from "./templates.js";
@@ -30,10 +31,12 @@ async function catalogRequest(
   method: string,
   params: Record<string, unknown>,
   getRuntimeConfig: () => unknown = () => enabled,
+  client: ReturnType<typeof createOperatorWsClient> | null = null,
 ) {
   const handler = expectDefined(templatesHandlers[method], method);
   const respond = await callAgentHandler(handler, method, params, {
     context: { getRuntimeConfig } as never,
+    client,
   });
   return respond.mock.calls;
 }
@@ -117,6 +120,14 @@ describe("ClawHub Template catalog Gateway methods", () => {
     },
   );
 
+  it("includes script paths for a capable client without changing the detail request", async () => {
+    const client = createOperatorWsClient();
+    client.connect.caps = ["template-scripts"];
+    readClawHubTemplateDetail.mockResolvedValue(release);
+    await catalogRequest("templates.catalog.detail", release, undefined, client);
+    expect(readClawHubTemplateDetail).toHaveBeenCalledWith({ ...release, includeScripts: true });
+  });
+
   it.each([
     ["templates.catalog.search", listClawHubTemplates, {}, "entries", [entry]],
     ["templates.catalog.detail", readClawHubTemplateDetail, release, "detail", release],
@@ -131,7 +142,9 @@ describe("ClawHub Template catalog Gateway methods", () => {
       });
       sourceMock.mockResolvedValue(result);
       expect((await catalogRequest(method, params))[0]?.[1]).toEqual({ [field]: result });
-      expect(sourceMock).toHaveBeenCalledWith(params);
+      expect(sourceMock).toHaveBeenCalledWith(
+        method === "templates.catalog.detail" ? { ...params, includeScripts: false } : params,
+      );
       const source = createDeferredCore<unknown>();
       sourceMock.mockReturnValue(source.promise);
       let templatesEnabled = true;

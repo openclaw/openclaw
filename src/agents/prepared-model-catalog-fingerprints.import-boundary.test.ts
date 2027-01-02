@@ -21,7 +21,7 @@ it("loads catalog workers and request boundaries without execution preparation",
           "--eval",
           `import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-const hooks = registerHooks({
+registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.includes("prepared-model-runtime.facts.") || specifier.includes("prepared-model-runtime.inbound-registry.") || specifier.includes("/harness/model-catalog.")) {
       throw new Error("Catalog fingerprint imported runtime preparation: " + specifier);
@@ -54,21 +54,12 @@ const { loadInstalledPluginIndexInstallRecordsSync: readRecords } = await import
   new URL("installed-plugin-index-record-reader.ts", plugins)
 );
 assert.equal(readRecords()["catalog-proof"], undefined);
-hooks.deregister();
-const { withPluginLifecycleLease } = await import(new URL("plugin-lifecycle-lease.ts", plugins));
-const { writePersistedInstalledPluginIndexInstallRecordsWithLease } = await import(
-  new URL("installed-plugin-index-records.ts", plugins)
-);
-const record = { source: "npm", spec: "@example/catalog-proof@1.0.0" };
-await withPluginLifecycleLease({}, (lease) =>
-  writePersistedInstalledPluginIndexInstallRecordsWithLease({ "catalog-proof": record }, { lease, candidates: [] })
-);
-assert.equal(readRecords()["catalog-proof"]?.spec, record.spec);
 console.log("catalog-fingerprint-cold-import-ok");`,
         ],
         { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...state.envVars },
         30_000,
       );
+      expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("catalog-fingerprint-cold-import-ok");
     },

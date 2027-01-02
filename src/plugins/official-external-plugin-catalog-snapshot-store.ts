@@ -1,4 +1,3 @@
-/** Persists hosted official plugin catalog snapshots through the shared-state worker. */
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -22,7 +21,6 @@ function resolveDatabaseOptions(options: HostedOfficialExternalPluginCatalogSnap
   };
 }
 
-/** Creates a snapshot store backed by the shared `state/openclaw.sqlite` database. */
 export function createSqliteHostedOfficialExternalPluginCatalogSnapshotStore(
   options: HostedOfficialExternalPluginCatalogSnapshotStoreOptions = {},
 ): HostedOfficialExternalPluginCatalogSnapshotStore {

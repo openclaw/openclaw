@@ -22,6 +22,19 @@ afterEach(() => {
 
 const boundaryQuery = `${"🌱".repeat(255)}春`;
 
+it("shows loading while Meetings first connects to the Gateway", async () => {
+  const { gateway } = createApplicationGateway(
+    createApplicationGatewaySnapshot({ phase: "connecting" }),
+  );
+  const { provider } = createMeetingsPageProvider(gateway);
+  const { renderSolid } = await meetingsRoute.component();
+  const page = mountSolid(
+    () => createComponent(renderSolid, { data: "", loaderPending: false, presented: true }),
+    { wrapper: provider.wrapper },
+  );
+  expect(page.getByRole("status").textContent).toBe("Loading meetings…");
+});
+
 it("restores the entire saved meeting query and keeps broader results out of an invalid draft", async () => {
   const request = vi.fn(async () => ({ sessions: [meetingEntry], nextCursor: null }));
   const { page, routeSearch, unmount } = mount(

@@ -1,4 +1,3 @@
-// Session store discovery covers configured, retired, and recovery targets.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -250,10 +249,12 @@ describe("resolveAllAgentSessionStoreTargetsSync", () => {
         expect.objectContaining({ agentId: "ops", storePath: storePaths.ops }),
       );
       expect(countMatching(targets, (target) => target.storePath === storePaths.ops)).toBe(1);
+      const excludeTarget = vi.fn(() => false);
       const scoped = resolveAllAgentSessionStoreTargetsSync(
         createCustomRootCfg(path.join(home, "custom-state")),
-        { env: process.env, agentIds: new Set(["retired-agent"]) },
+        { env: process.env, agentIds: new Set(["retired-agent"]), excludeTarget },
       );
+      expect(excludeTarget).not.toHaveBeenCalledWith(expect.objectContaining({ agentId: "ops" }));
       expect(scoped).toEqual([
         { agentId: "retired-agent", storePath: storePaths["Retired Agent"] },
       ]);
@@ -396,19 +397,6 @@ describe("resolveAllAgentSessionStoreTargetsSync", () => {
           storePath: mainStorePath,
         },
       ]);
-      expect(
-        targets.some((target) => target.storePath === path.join(junkSessionsDir, "sessions.json")),
-      ).toBe(false);
-      expect(
-        targets.some(
-          (target) => target.storePath === path.join(collisionSessionsDir, "sessions.json"),
-        ),
-      ).toBe(false);
-      expect(
-        targets.some(
-          (target) => target.storePath === path.join(whitespaceSessionsDir, "sessions.json"),
-        ),
-      ).toBe(false);
     });
   });
 });

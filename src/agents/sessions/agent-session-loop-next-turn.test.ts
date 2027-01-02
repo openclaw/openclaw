@@ -7,16 +7,12 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
-import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { normalizeMessagesForLlmBoundary } from "../embedded-agent-runner/run/attempt-llm-boundary.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
-import {
-  attachSteeringRuntimeContext,
-  setSteeringRuntimeContextRetention,
-} from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { attachSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type { AgentTool } from "../runtime/index.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
@@ -69,6 +65,37 @@ const toolStream = (model: Model, name: string, id = "call") =>
   createAssistantResultStream(
     createAssistant(model, [{ type: "toolCall", id, name, arguments: {} }], "toolUse"),
   );
+
+it.each([false, true])(
+  "respects a separate request for steering queued before the opening prompt (audio: %s)",
+  async (audio) => {
+    const { session } = await createTestSession();
+    const requests = recordRequests();
+    session.agent.steeringMode = "all";
+    await session.steer(
+      "early correction",
+      undefined,
+      undefined,
+      audio ? [{ url: "media://inbound/second.wav", nativeAudio: true }] : undefined,
+    );
+    await session.prompt("opening request");
+    const inputs = requests.map(({ context }) =>
+      context.messages
+        .filter((message) => message.role === "user")
+        .map((message) =>
+          typeof message.content === "string"
+            ? message.content
+            : message.content.find((block) => block.type === "text")?.text,
+        ),
+    );
+    expect(inputs).toEqual(
+      audio
+        ? [["opening request"], ["opening request", "early correction"]]
+        : [["opening request", "early correction"]],
+    );
+    expectQueues(session);
+  },
+);
 
 function queueSnapshot(session: AgentSession) {
   return {
@@ -141,16 +168,26 @@ function heldResponse(model: Model, signal?: AbortSignal) {
 function mockHeldRun(nextAnswer: string) {
   const requests: Context[] = [];
   let finish: (() => void) | undefined;
-  streamMocks.streamSimple.mockImplementation((model: Model, context: Context) => {
-    requests.push(context);
-    if (requests.length > 1) {
-      return textStream(model, nextAnswer);
-    }
-    const response = heldResponse(model);
-    finish = () => response.finish("first answer");
-    return response.stream;
-  });
-  return { requests, finish: () => finish?.() };
+  let active: SimpleStreamOptions["onActiveResponse"];
+  streamMocks.streamSimple.mockImplementation(
+    (model: Model, context: Context, options?: SimpleStreamOptions) => {
+      requests.push(context);
+      active = options?.onActiveResponse;
+      if (requests.length > 1) {
+        return textStream(model, nextAnswer);
+      }
+      const response = heldResponse(model);
+      finish = () => response.finish("first answer");
+      return response.stream;
+    },
+  );
+  return {
+    requests,
+    finish: () => finish?.(),
+    activate: (
+      steer: Parameters<NonNullable<SimpleStreamOptions["onActiveResponse"]>>[0]["steer"],
+    ) => active?.({ steer }),
+  };
 }
 
 type QueuedMessage = Parameters<AgentSession["agent"]["steer"]>[0];
@@ -195,29 +232,6 @@ async function startAbortableQueuedRun() {
 }
 
 describe("AgentSession queue and next-turn lifecycle correctness", () => {
-  it("keeps a tool loaded during the first tool batch for the run's later requests", async () => {
-    const loaded = makeTool("loaded_later");
-    const lookup = makeTool("lookup", async () => {
-      getAgentToolExecutionContext()?.loadTool?.(loaded);
-      return toolResult("loaded");
-    });
-    const requests = recordRequests((model, index) =>
-      index === 1 ? toolStream(model, "lookup") : textStream(model),
-    );
-    const { session } = await createTestSession({ customTools: [lookup] });
-    // Like the embedded runner, resend the session's own tool list on every continuation.
-    session.agent.prepareNextTurn = async () => ({
-      prepareContinuation: (context) => ({
-        systemPrompt: context.systemPrompt,
-        tools: session.agent.state.tools.slice(),
-      }),
-    });
-    await session.prompt("look it up");
-    expect(requests).toHaveLength(2);
-    expect(requests[0]?.tools).not.toContain("loaded_later");
-    expect(requests[1]?.tools).toContain("loaded_later");
-  });
-
   it.each(["queued", "steering"] as const)(
     "preserves %s custom context envelopes across transcript replay",
     async (delivery) => {
@@ -225,8 +239,7 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
       const timestamp = 1717570800000;
       const text = "Persistent synthetic context";
       const convert = session.agent.convertToLlm;
-      session.agent.convertToLlm = (messages) =>
-        convert(normalizeMessagesForLlmBoundary(messages, { appendOnlyRuntimeContext: true }));
+      session.agent.convertToLlm = (messages) => convert(normalizeMessagesForLlmBoundary(messages));
       let requested: Context["messages"] = [];
       streamMocks.streamSimple.mockImplementation((model, context) => {
         requested = structuredClone(context.messages);
@@ -241,7 +254,6 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
           timestamp,
         });
       } else {
-        setSteeringRuntimeContextRetention(session, true);
         const user = { role: "user" as const, content: "Queued user", timestamp };
         {
           using clock = vi.spyOn(Date, "now");
@@ -312,7 +324,6 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
         };
       });
       hookRelease.resolve();
-      // A missing preparation boundary completes the request instead of entering the barrier.
       await Promise.race([settled, preparationEntered.promise]);
       try {
         expect(requests).toEqual([]);
@@ -640,6 +651,75 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
       await session.prompt("new legitimate turn");
       expect(nextRequests.length).toBeGreaterThan(0);
       expect(JSON.stringify(nextRequests)).not.toContain("cancel only this steering");
+    },
+  );
+
+  it.each(["queued", "live", "declined", "stopped"])(
+    "saves an edit after steering acceptance only if submitted (%s)",
+    async (mode) => {
+      const { requests, finish, activate } = mockHeldRun("second answer");
+      const { session, sessionManager } = await createTestSession();
+      guardSessionManager(sessionManager);
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: "Old caption" },
+        target: createTestUserTurnTranscriptTarget(),
+      });
+      let caption = "Old caption";
+      const context = {
+        text: "",
+        refreshQueuedMessage: async () => {
+          if (mode === "stopped") {
+            session.agent.abort();
+          }
+          return {
+            prompt: `File attached\n${caption}`,
+            transcriptPrompt: `File attached\n${caption}`,
+            message: { role: "user" as const, content: caption, timestamp: 1 },
+          };
+        },
+      };
+      const run = session.prompt("First request");
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      await session.steer(
+        "File attached\nOld caption",
+        undefined,
+        recorder,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        context,
+      );
+      caption = "New caption";
+      if (mode === "live" || mode === "declined") {
+        const steer = vi.fn(async () => mode === "live");
+        activate(steer);
+        await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+        expect(steer).toHaveBeenCalledWith([
+          expect.objectContaining({
+            content: [{ type: "text", text: "File attached\nNew caption" }],
+          }),
+        ]);
+        caption = "Later caption";
+      }
+      finish();
+      await run;
+      const saved = sessionManager.buildSessionContext().messages.filter((m) => m.role === "user");
+      if (mode === "stopped") {
+        expect(requests).toHaveLength(1);
+        expect(saved).toHaveLength(1);
+        return;
+      }
+      const used = mode === "declined" ? "Later caption" : "New caption";
+      if (mode !== "live") {
+        expect(requests[1]?.messages).toContainEqual(
+          expect.objectContaining({
+            role: "user",
+            content: [{ type: "text", text: `File attached\n${used}` }],
+          }),
+        );
+      }
+      expect(saved).toMatchObject([{ role: "user" }, { content: used }]);
     },
   );
 

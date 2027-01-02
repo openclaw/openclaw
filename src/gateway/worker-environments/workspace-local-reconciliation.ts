@@ -18,14 +18,13 @@ import {
 import type { WorkerWorkspaceGitHistory } from "./workspace-result-inventory.js";
 import { workerWorkspaceResultStaging } from "./workspace-result-staging.js";
 
-/** Accepts authenticated transport snapshots through one local journal and result owner. */
 export async function prepareLocalWorkspaceReconciliation(params: {
   request: WorkerLocalWorkspaceReconcileRequest;
   hashMemo: WorkspaceHashMemo;
 }) {
   const { request, hashMemo } = params;
   const pending = await request.journal.load();
-  if (pending) {
+  if (pending && !pending.appliedManifestRef) {
     await recoverWorkerWorkspaceReconciliation({
       root: request.localPath,
       journal: pending,
@@ -58,7 +57,6 @@ export async function prepareLocalWorkspaceReconciliation(params: {
           assertCurrent: () => request.assertCurrent?.(),
         })
       : undefined;
-    // Both transports authenticate the documents before handing them to this owner.
     const inspected =
       snapshot.currentManifestRef === request.baseManifestRef
         ? await runLocal(() =>
@@ -77,6 +75,13 @@ export async function prepareLocalWorkspaceReconciliation(params: {
         snapshot.gitHistory.headCommit !== snapshot.gitHistory.baseCommit);
     const unchanged =
       !needsHistorySettlement && inspected?.conflictPaths.length === 0 ? inspected : undefined;
+    if (
+      pending?.appliedManifestRef &&
+      (pending.currentManifestRef !== pending.appliedManifestRef ||
+        unchanged?.manifestRef !== pending.appliedManifestRef)
+    ) {
+      throw new Error("Cloud workspace result is already applied and awaits fence acceptance");
+    }
     if (!unchanged) {
       await snapshot.verifyStable();
     }

@@ -1,5 +1,3 @@
-// Gateway miscellaneous tests cover shared utility edges around control UI,
-// proxy state, node command policy, and server helper behavior.
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs/promises";
 import { beforeAll, beforeEach, describe, expect, it, test, vi } from "vitest";
@@ -344,8 +342,6 @@ describe("gateway broadcaster", () => {
 
     broadcastToConnIds("tick", { ts: 1 }, new Set(["c-seq"]));
     broadcast("heartbeat", { ts: 2 });
-    // A slow-consumer drop between targeted sends must consume a sequence
-    // number: the next delivered frame exposes the loss to gap detection.
     socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
     broadcastToConnIds("tick", { ts: 3 }, new Set(["c-seq"]), { dropIfSlow: true });
     expect(socket.close).not.toHaveBeenCalled();
@@ -608,6 +604,27 @@ describe("gateway broadcaster", () => {
     expectSentEvents(adminSocket, writeVisibleEvents);
   });
 
+  it.each([
+    { scope: "operator.admin", optedIn: true, seesId: true },
+    { scope: "operator.admin", optedIn: false, seesId: false },
+    { scope: "operator.read", optedIn: true, seesId: false },
+  ])("projects update restart correlation for $scope (opted in: $optedIn)", (entry) => {
+    const socket = makeRecordingSocket();
+    const client = makeOperatorWsClient("c-update", socket, [entry.scope]);
+    if (entry.optedIn) {
+      client.connect.caps = ["shutdown-update-run-id"];
+    }
+    const { broadcast } = createGatewayBroadcaster({
+      clients: new GatewayClientRegistry([client]),
+    });
+    const notice = { reason: "gateway restarting", restartExpectedMs: 1500 };
+    const updateRunId = "f26dc4be-a0cb-43f9-a051-c33cab975ac4";
+    broadcast("shutdown", { ...notice, updateRunId });
+
+    expectSentEvents(socket, ["shutdown"]);
+    expect(socket.sent[0]?.payload).toEqual(entry.seesId ? { ...notice, updateRunId } : notice);
+  });
+
   it("keeps event seq contiguous per receiving client when scoped events are filtered", () => {
     const pairingSocket = makeRecordingSocket();
     const readSocket = makeRecordingSocket();
@@ -732,7 +749,6 @@ describe("late-arriving invoke results", () => {
       const [ok, rawPayload, error] = respond.mock.lastCall ?? [];
       const payload = rawPayload as { ok?: boolean; ignored?: boolean } | undefined;
 
-      // Late-arriving results return success instead of error to reduce log noise.
       expect(ok).toBe(true);
       expect(error).toBeUndefined();
       expect(payload?.ok).toBe(true);

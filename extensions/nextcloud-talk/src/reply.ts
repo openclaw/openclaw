@@ -20,7 +20,6 @@ type ReplyParams = Pick<
   info: Parameters<ProviderDelivery["deliverWithProviderMessageSending"]>[1];
 };
 
-/** Keep final runtime handoff and all payload planning with the shared owners. */
 export async function deliverNextcloudTalkReply(params: ReplyParams) {
   const { cfg, accountId, agentId, ctxPayload, payload, info, to } = params;
   const final = await deliverInboundReplyWithMessageSendContext({
@@ -62,7 +61,6 @@ export async function deliverNextcloudTalkReply(params: ReplyParams) {
     signal: params.signal,
     onPlatformSendDispatch: info.onPlatformSendDispatch,
     assertDirectAdapterHandoff: info.assertPlatformSendAuthorized,
-    // Nonfinal replies cannot outlive the producing run's send authority.
     skipQueue: true,
     durability: "best_effort",
   });

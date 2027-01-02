@@ -188,7 +188,6 @@ describe("OpenAI provider Codex transport hooks", () => {
     expect(canReplace(business[0]!.credential, personalCredential)).toBe(false);
     expect(canReplace(personalCredential, imported.credential)).toBe(false);
 
-    // A failed refresh retains metadata, not the original access-token claims.
     const fence = "openclaw-oauth-refresh-fence:v1:" + "a".repeat(32) + ":failed:";
     const failed = {
       ...personalCredential,
@@ -268,7 +267,6 @@ describe("OpenAI provider Codex transport hooks", () => {
 
     await expect(runLogin({ runtime })).rejects.toBe(error);
 
-    // Core prints the failure once; the provider neither echoes it nor adds a help note.
     expect(runtime.error).not.toHaveBeenCalled();
     expect(loginOpenAICodexOAuthMock).not.toHaveBeenCalled();
   });
@@ -331,7 +329,6 @@ describe("OpenAI provider Codex transport hooks", () => {
         modelId === "gpt-5.5-pro"
           ? ["gpt-5.4", "gpt-5.4-pro", "gpt-5.3-codex"]
           : ["gpt-5.3-codex", "gpt-5.4"];
-      // Remove each preferred template in turn, ending with no catalog metadata.
       for (let firstAvailable = 0; firstAvailable <= templateIds.length; firstAvailable++) {
         const available = templateIds.slice(firstAvailable);
         const model = resolveModel(modelId, (providerId, id) =>

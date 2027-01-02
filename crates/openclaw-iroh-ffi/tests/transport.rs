@@ -32,17 +32,21 @@ fn loopback(endpoint: &Endpoint) -> Vec<String> {
         })
         .collect()
 }
-async fn pair() -> (
+async fn pair(
+    alpn: &[u8],
+) -> (
     Arc<Endpoint>,
     Arc<Endpoint>,
     Arc<Connection>,
     Arc<Connection>,
 ) {
-    let server = endpoint(1).await;
+    let server = bind(vec![1; 32], None, vec![alpn.to_vec()], true, 1000)
+        .await
+        .unwrap();
     let client = endpoint(2).await;
     let (outgoing, incoming) = bounded(async {
         tokio::join!(
-            client.connect(server.id(), ALPN.to_vec(), None, loopback(&server), None),
+            client.connect(server.id(), alpn.to_vec(), None, loopback(&server), None),
             server.accept()
         )
     })
@@ -63,12 +67,29 @@ async fn streams(client: &Connection, server: &Connection) -> (BiStream, BiStrea
 }
 
 #[tokio::test]
+async fn tunnel_v2_exporter_agrees_only_on_the_same_connection() {
+    async fn binding() -> Vec<u8> {
+        let (server, client, conn, accepted) = pair(b"openclaw/tunnel/2").await;
+        let binding = conn.tls_exporter_binding().unwrap();
+        assert_eq!(binding.len(), 32);
+        assert!(binding == accepted.tls_exporter_binding().unwrap());
+        bounded(client.shutdown()).await;
+        bounded(server.shutdown()).await;
+        binding
+    }
+    assert!(binding().await != binding().await);
+}
+
+#[tokio::test]
 async fn direct_alpn_streams_and_full_range_close_codes() {
-    let (server, client, conn, accepted) = pair().await;
+    let (server, client, conn, accepted) = pair(ALPN).await;
+    assert!(conn.tls_exporter_binding().is_err());
     assert_eq!(conn.remote_id(), server.id());
     assert_eq!(accepted.remote_id(), client.id());
     accepted.set_max_concurrent_bi_streams(64);
+    let received = accepted.received_datagrams();
     let (local, peer) = streams(&conn, &accepted).await;
+    assert!(accepted.received_datagrams() > received);
     // Reject invalid signed codes before any connection or stream state changes.
     for code in [-1, 1_i64 << 62] {
         assert!(matches!(
@@ -108,7 +129,7 @@ async fn direct_alpn_streams_and_full_range_close_codes() {
 
 #[tokio::test]
 async fn stop_reset_and_shutdown_interrupt_blocked_operations() {
-    let (server, client, conn, accepted) = pair().await;
+    let (server, client, conn, accepted) = pair(ALPN).await;
     let (local, peer) = streams(&conn, &accepted).await;
     // Explicitly poll pending I/O once before invoking its interrupt (no timing sleeps).
     let mut read = Box::pin(local.recv.read(64));
@@ -200,7 +221,7 @@ async fn rejects_invalid_bind_inputs_and_read_bounds() {
             .await
             .is_err()
     );
-    let (server, client, conn, accepted) = pair().await;
+    let (server, client, conn, accepted) = pair(ALPN).await;
     let (local, _peer) = streams(&conn, &accepted).await;
     assert!(local.recv.read(0).await.is_err());
     assert!(local.recv.read((1 << 20) + 1).await.is_err());
@@ -263,7 +284,7 @@ async fn cancel_token_aborts_one_dial_and_keeps_the_endpoint_usable() {
 
 #[tokio::test]
 async fn cancel_token_abandons_one_stream_wait_and_keeps_the_connection() {
-    let (server, client, conn, accepted) = pair().await;
+    let (server, client, conn, accepted) = pair(ALPN).await;
     // Nothing is opened toward the client yet, so this accept waits.
     let token = CancelToken::new();
     let mut accept = Box::pin(conn.accept_bi(Some(token.clone())));

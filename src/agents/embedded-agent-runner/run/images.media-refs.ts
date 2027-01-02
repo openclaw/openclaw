@@ -1,9 +1,12 @@
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
+import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
 import {
+  asOrdinaryAudioUpload,
   isImageMediaFact,
   normalizeMediaFacts,
   type MediaFact,
 } from "../../../media/media-facts.js";
+import { formatAudioTranscriptForAgent } from "../../../shared/audio-transcript.js";
 import { resolveUserPath } from "../../../utils.js";
 
 const URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
@@ -13,6 +16,7 @@ export type MediaFileRef = {
   raw: string;
   type: "path" | "media-uri";
   resolved: string;
+  staged?: boolean;
 };
 
 export type MediaImageRef = MediaFileRef & {
@@ -59,7 +63,24 @@ export function resolveMediaFactLocalRef(fact: MediaFact): MediaFileRef | undefi
     raw: identity,
     type: mediaUri ? "media-uri" : "path",
     resolved: resolved.startsWith("~") ? resolveUserPath(resolved) : resolved,
+    ...(fact.staged === true ? { staged: true } : {}),
   };
+}
+
+export function audioUploadText(
+  fact: MediaFact,
+  transcripts?: ReadonlyMap<string, string>,
+): string | undefined {
+  const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
+  if (!ref || ref.type !== "media-uri") {
+    return undefined;
+  }
+  const transcript = transcripts?.get(ref.raw);
+  return transcript
+    ? formatAudioTranscriptForAgent(transcript)
+    : buildInboundMediaNoteProjection({
+        media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
+      }).text;
 }
 
 export function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaImageRef | undefined {
@@ -85,9 +106,6 @@ export function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaIm
   };
 }
 
-// Guards for transports that cannot carry attachments (paired-node CLI): only
-// facts that will actually hydrate an image count; described/remote-only facts
-// whose hydration is suppressed must not block text-only prompts.
 export function hasHydratableMediaImages(media?: readonly MediaFact[]): boolean {
   return normalizeMediaFacts(media)
     .map(mediaFactToImageRef)

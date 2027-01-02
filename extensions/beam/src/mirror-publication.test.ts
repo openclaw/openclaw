@@ -157,7 +157,6 @@ it("reuses only the settled receiver receipt after freshly reading an enrolled s
   expect(cleaner.cleanBeamCandidate).toHaveBeenCalledTimes(2);
   expect(transport.publishBeamMirrorV2).not.toHaveBeenCalled();
 
-  // The durable receipt can change in another writer while this poll's read is outstanding.
   const other = (await open())!;
   vi.mocked(transport.publishBeamMirrorV2)
     .mockRejectedValueOnce(new Error("lost acknowledgement"))
@@ -398,8 +397,6 @@ it.each([33, 101])(
     expect(transport.publishBeamMirrorV2).toHaveBeenCalledOnce();
     expect(pages).toEqual([]);
 
-    // Simulate the released shape of a genuine unacknowledged update. Keep every
-    // byte and precondition from its first attempt; only remove the added locator.
     title = "lost response";
     vi.mocked(transport.publishBeamMirrorV2).mockImplementationOnce(async () => {
       throw new Error("dropped response");

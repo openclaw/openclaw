@@ -24,7 +24,6 @@ export const BLOCKS_FINAL_PRESENTATION = {
   blocks: [{ type: "buttons", buttons: releaseButtons }],
 };
 
-/** Canonicalizes Slack `sec.micro` timestamps to `ts#N` in first-seen order. */
 export function createSlackTsNormalizer(): TraceNormalizer {
   const seen = new Map<string, string>();
   const walk = (value: unknown): unknown => {
@@ -68,6 +67,8 @@ export function collectSlackWireTexts(events: readonly TraceEvent[]): string[] {
 
 export async function assertSlackSteeringTransportTrace(params: {
   stoppedBySlack: boolean;
+  clarificationThreadTs?: string;
+  nextMessageTs: () => string;
   channelId: string;
   inboundTs: string;
   setup: TraceSetup;
@@ -88,6 +89,7 @@ export async function assertSlackSteeringTransportTrace(params: {
       steps: [
         { kind: "reply-start" },
         { kind: "tool-progress", name: "inspect", phase: "start" },
+        { kind: "advance", ms: 2000 },
         { kind: "final", text: "Final below the later human message." },
         { kind: "idle" },
       ],
@@ -111,7 +113,8 @@ export async function assertSlackSteeringTransportTrace(params: {
               channel_type: "channel",
               user: "U_SECOND",
               text: "Later human message",
-              ts: "1767225602.000100",
+              thread_ts: params.clarificationThreadTs,
+              ts: params.nextMessageTs(),
             },
             body: { api_app_id: "A_TRACE" },
           });
@@ -126,7 +129,8 @@ export async function assertSlackSteeringTransportTrace(params: {
   const out = events.filter((event) => event.dir === "out");
   const methods = out.map((event) => event.kind);
   const starts = out.filter((event) => event.kind === "chat.startStream");
-  expect(starts).toHaveLength(params.stoppedBySlack ? 1 : 2);
+  const rotates = !params.stoppedBySlack && params.clarificationThreadTs !== undefined;
+  expect(starts).toHaveLength(rotates ? 2 : 1);
   for (const { data } of starts) {
     expect(data).toMatchObject({ payload: { thread_ts: params.inboundTs } });
   }
@@ -134,18 +138,24 @@ export async function assertSlackSteeringTransportTrace(params: {
   if (params.stoppedBySlack) {
     expect(methods).not.toContain("chat.stopStream");
     expect(collectSlackWireTexts(events).join("\n")).not.toContain("Final below");
+  } else if (!rotates) {
+    expect(methods.filter((method) => method === "chat.stopStream")).toHaveLength(1);
+    expect(collectSlackWireTexts(events).join("\n")).toContain("Final below");
   } else {
     expect(methods.indexOf("chat.stopStream")).toBeGreaterThan(methods.indexOf("chat.startStream"));
     expect(methods.indexOf("chat.stopStream")).toBeLessThan(
       methods.lastIndexOf("chat.startStream"),
     );
-    expect(collectSlackWireTexts(events).join("\n")).toContain("Final below");
+    const replacement = methods.lastIndexOf("chat.startStream");
+    expect(collectSlackWireTexts(out.slice(0, replacement)).join("\n")).not.toContain(
+      "Final below",
+    );
+    expect(collectSlackWireTexts(out.slice(replacement)).join("\n")).toContain("Final below");
   }
   params.assertNoRuntimeError();
 }
 
-/** Records the real SDK's serialized request, replacing only external HTTP. */
-function createSlackHttpRecorder() {
+export function createSlackHttpRecorder() {
   const requests: Array<{ method: string; body: URLSearchParams; ts: string }> = [];
   let nextMessage = 0;
   const client = new WebClient("xoxb-synthetic-progress", {
@@ -167,6 +177,15 @@ function createSlackHttpRecorder() {
         }
         case "users.info":
           return Response.json({ ok: true, user: { team_id: "T0TRACE" } });
+        case "conversations.replies": {
+          const root = requests.find(
+            (r) => r.method === "chat.postMessage" && r.ts === body.get("ts"),
+          );
+          return Response.json({
+            ok: true,
+            messages: root ? [{ ts: root.ts, user: "B1", text: root.body.get("text") }] : [],
+          });
+        }
         case "chat.delete":
         case "reactions.add":
         case "reactions.remove":

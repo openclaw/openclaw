@@ -516,6 +516,7 @@ describe("X account monitor", () => {
       RawBody: "@roboclawbot please help",
       To: "x:501",
     });
+    expect(turn.ctxPayload.ChannelContext).toEqual({ chat: { botUsername: "roboclawbot" } });
     expect(turn.ctxPayload.BodyForAgent).toContain("Original thread");
     expect(turn.ctxPayload.BodyForAgent).toContain("[triggering mention]");
     expect(test.resolveStable).toHaveBeenCalledWith(

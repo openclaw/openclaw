@@ -42,7 +42,7 @@ type DraftPlaceBrowserSnapshot = Readonly<{
 }>;
 
 type DraftProjectSelection =
-  | { kind: "local"; id: string }
+  | { kind: "local"; project: ProjectRecord }
   | { kind: "remote"; project: DraftRemoteProject }
   | null;
 
@@ -62,12 +62,10 @@ export class DraftPlaceBrowser {
   #projectCatalogGateway: ApplicationContext["gateway"] | undefined;
   #lastProjectResult: ProjectCatalog["snapshot"]["result"] = null;
   #projectSelection: DraftProjectSelection = null;
-  #selectedProjectRecord: ProjectRecord | undefined;
   #projectQueryValue = "";
   #environmentQueryValue = "";
   #debouncedProjectQuery = "";
   #browserMode: "browse" | "enter-path" | null = null;
-  // Empty lists the Gateway host; otherwise the paired device whose folders are listed.
   #browserNodeIdValue = "";
   #browserProjectPathValue: string | null = null;
   #browserRegistration: {
@@ -117,7 +115,6 @@ export class DraftPlaceBrowser {
       (listing) => {
         this.#browserProjectPathValue = null;
         if (this.#browserNodeIdValue) {
-          // Gateway folder approval and project registration apply only to Gateway paths.
           return;
         }
         this.callbacks.onApprovedListing(listing);
@@ -135,7 +132,6 @@ export class DraftPlaceBrowser {
           },
         )
           .then((branches) => {
-            // Typing keeps this listing valid; replacement or reset retires its probe.
             if (this.browser.listing === listing && branches.repositoryStatus === "git") {
               this.#browserProjectPathValue = listing.path;
               this.callbacks.changed();
@@ -179,7 +175,6 @@ export class DraftPlaceBrowser {
   #searchProjects(args = this.#projectSearchInput()) {
     this.#projectSearchArgs = args;
     this.#projectSearchRequest.cancel();
-    // A cancelled transport may never settle; retire its presentation immediately.
     this.#finishProjectSearch?.(null);
     this.#finishProjectSearch = undefined;
     this.#projectSearchReadValue = null;
@@ -237,10 +232,9 @@ export class DraftPlaceBrowser {
   }
 
   get projectId(): string {
-    return this.#projectSelection?.kind === "local" ? this.#projectSelection.id : "";
+    return this.#projectSelection?.kind === "local" ? this.#projectSelection.project.id : "";
   }
 
-  /** Remote and pasted repositories open through operator.write projectGitUrl. */
   get canOpenRemoteProjects(): boolean {
     return hasOperatorWriteAccess(this.read().context?.gateway.snapshot.hello?.auth ?? null);
   }
@@ -281,9 +275,6 @@ export class DraftPlaceBrowser {
   }
 
   get browserProjectPath(): string | null {
-    // The register affordance and fence follow the draft's directory, not just loading state.
-    // A shown error (failed navigate or failed registration) leaves the loaded folder valid,
-    // so the action stays available for a retry.
     return this.browser.loading || !this.browser.draftInLoadedDirectory()
       ? null
       : this.#browserProjectPathValue;
@@ -319,13 +310,18 @@ export class DraftPlaceBrowser {
       const result = this.#projectCatalog?.snapshot.result ?? null;
       if (result && result !== this.#lastProjectResult) {
         this.#lastProjectResult = result;
-        if (this.projectId && !result.projects.some((project) => project.id === this.projectId)) {
-          this.callbacks.onProjectMissing();
+        if (this.#projectSelection?.kind === "local") {
+          const id = this.projectId;
+          const project = result.projects.find((row) => row.id === id);
+          if (project) {
+            this.#projectSelection = { kind: "local", project };
+          } else {
+            this.callbacks.onProjectMissing();
+          }
         }
       }
       this.callbacks.changed();
     };
-    // Catalog receipts clear vanished project selections before the next draft read.
     this.#projectCatalogCleanup = this.#projectCatalog?.subscribe(update);
     update();
   }
@@ -335,16 +331,20 @@ export class DraftPlaceBrowser {
     await this.#projectCatalog?.refresh(invalidate);
   }
 
+  get listedProject(): ProjectRecord | undefined {
+    return this.#projectSelection?.kind === "local" && this.projectsReady
+      ? this.#projectSelection.project
+      : undefined;
+  }
+
   selectedProject(): ProjectRecord | undefined {
-    return (
-      this.projects.find((project) => project.id === this.projectId) ??
-      (this.gateway.connected ? undefined : this.#selectedProjectRecord)
-    );
+    return !this.gateway.connected && this.#projectSelection?.kind === "local"
+      ? this.#projectSelection.project
+      : this.listedProject;
   }
 
   selectProject(selection: Exclude<DraftProjectSelection, null>) {
     this.#projectSelection = selection;
-    this.#selectedProjectRecord = this.projects.find((project) => project.id === this.projectId);
   }
 
   recordRemoteProjectId(cloneUrl: string, projectId: string) {
@@ -356,7 +356,6 @@ export class DraftPlaceBrowser {
 
   clearProjectSelection() {
     this.#projectSelection = null;
-    this.#selectedProjectRecord = undefined;
   }
 
   resolveProjectRecents(params: {
@@ -383,8 +382,6 @@ export class DraftPlaceBrowser {
     }
     const folders = new Set<string>();
     for (const row of params.sessions) {
-      // Host sessions persist their task cwd in spawnedCwd; device-folder paths
-      // live on the paired device, not this host, so they stay off folder chips.
       const folder =
         normalizeOptionalString(row.execCwd) ??
         normalizeOptionalString(row.worktree?.repoRoot) ??
@@ -451,7 +448,6 @@ export class DraftPlaceBrowser {
   }
 
   resetProjects(resetSelection = true) {
-    // The shared catalog retires connection/principal results at its owner.
     if (this.#projectCatalog) {
       void this.refreshProjects(true);
     }
@@ -528,7 +524,6 @@ export class DraftPlaceBrowser {
     const isCurrentRegistration = () =>
       this.#browserRegistration === operation && isCurrentBrowser();
     this.browser.error = null;
-    // Retire the preceding directory error without hiding reads started during registration.
     this.browser.readCompletion = null;
     this.callbacks.changed();
     onStarted?.({ retired: retirement.promise, isCurrent: isCurrentBrowser });
@@ -616,7 +611,6 @@ export class DraftPlaceBrowser {
       }
       const active = this.callbacks.activeElement();
       const target = this.projectFocus[kind];
-      // The root view's search field focuses itself on arrival; that is not the user moving on.
       if (
         target?.isConnected &&
         (!active ||

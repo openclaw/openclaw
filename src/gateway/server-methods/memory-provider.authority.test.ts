@@ -159,6 +159,67 @@ describe("memory provider reads through Gateway dispatch", () => {
   );
 });
 
+describe("a role's agent list on agent-target requests", () => {
+  const member = () =>
+    ({
+      ...cliClient(["operator.read", "operator.write", "operator.admin"]),
+      authenticatedUserProfile: {
+        profileId: "dave",
+        displayName: "Dave",
+        hasAvatar: false,
+        updatedAt: 1,
+      },
+      preparedSessionProfile: { profileId: "dave", aliases: new Set(["dave"]), role: null },
+    }) as Client;
+
+  beforeEach(() => {
+    const role = {
+      agents: ["main"],
+      scopes: ["operator.read", "operator.write", "operator.admin"],
+    };
+    config = {
+      agents: { entries: { main: {}, ops: {} } },
+      gateway: {
+        roles: {
+          default: "member",
+          definitions: { member: { ...role, sessions: { others: "none" } } },
+        },
+      },
+    } as OpenClawConfig;
+  });
+
+  it.each([
+    ["memory.search", searchParams],
+    ["memory.search", { query: "x" }],
+    ["memory.status", {}],
+    ["agents.files.list", {}],
+    ["agents.files.get", { name: "MEMORY.md" }],
+    ["agents.files.set", { name: "USER.md", content: "x" }],
+    ["agents.workspace.list", {}],
+    ["agents.workspace.get", { path: "MEMORY.md" }],
+    ["doctor.memory.status", {}],
+  ])("refuses %s %j for an agent outside the role", async (method, params) => {
+    expectRpcError(await call(method, { ...params, agentId: "ops" }, member()), {
+      code: "FORBIDDEN",
+      message: expect.stringContaining("Your role on this Gateway does not include this agent."),
+    });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("answers an unknown agent as not found and serves an allowed agent in any spelling", async () => {
+    expectRpcError(
+      await call("agents.files.get", { agentId: "nobody", name: "MEMORY.md" }, member()),
+      {
+        message: 'agent "nobody" not found',
+      },
+    );
+    expectRpcResult(
+      await call("memory.search", { ...searchParams, agentId: " MAIN " }, member()),
+      expect.objectContaining({ agentId: "main" }),
+    );
+  });
+});
+
 it("directs a legacy search to v2 when the memory owner registers only a provider runtime", async () => {
   const respond = await call("memory.search", { query: "x", version: 1 });
   expectRpcError(respond, {

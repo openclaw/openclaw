@@ -8,9 +8,9 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveChatAbortStopReason } from "../chat-abort.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentTurnContext } from "./types.js";
 
-/** Retain the exact request while routing has not yet selected a physical session. */
 export function createAgentTurnPreparationSource(params: {
   runId: string;
   context: AgentTurnContext;
@@ -29,7 +29,6 @@ export function createAgentTurnPreparationSource(params: {
     if (input) {
       const target = input.target;
       const stopReason = resolveChatAbortStopReason(input.abortSignal);
-      // Preserve an exact RPC request's alias, but never a key discarded by rerouting.
       const sessionKey =
         stopReason === "rpc" &&
         requestedSessionKey &&
@@ -59,13 +58,16 @@ export function createAgentTurnPreparationSource(params: {
       requestedSessionKey = sessionKey ?? requestedSessionKey;
       preparation.agentId = agentId ?? preparation.agentId;
       if (!input) {
-        // This is only an opaque routing mailbox, never a session execution target.
+        const queued = readQueuedChatInputAdmission(params.runId);
+        const replay = queued?.recoverQueuedInput && queued;
         input = reserveSessionControllerSource(`agent-request:${params.runId}`, {
           protocolRunId: params.runId,
           sourceTurnId: params.runId,
           policy: { mode: "followup" },
           adapter: {
-            preparation,
+            preparation: replay ? { replayTarget: replay.target } : preparation,
+            initiatingPersonalOperator: replay?.operatorAuthority,
+            stopQueuedInput: queued?.stopQueuedInput,
             requester: params.requester,
             authority: { assertCurrent: () => params.assertAdmissionCurrent?.() },
           },
@@ -88,7 +90,6 @@ export function createAgentTurnPreparationSource(params: {
       settle();
     },
     [Symbol.dispose]() {
-      // Supplied inputs keep their original producer's cleanup owner until adoption.
       if (input && !params.controllerInput && (!transferred || !input.target)) {
         retireSessionControllerInput(input);
       }

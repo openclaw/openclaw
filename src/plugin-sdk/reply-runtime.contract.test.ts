@@ -41,8 +41,18 @@ it("accepts optional text in the public silent-reply helper", () => {
   expectTypeOf(isSilentReplyText).parameters.toEqualTypeOf<[text?: string]>();
 });
 it("retains released lifecycle callback arguments and synchronous completion acknowledgment", () => {
+  expectTypeOf<
+    Extract<
+      keyof Present<Options["turnAdoptionLifecycle"]>,
+      "releaseInputLane" | "readQueuedReplyTarget"
+    >
+  >().toEqualTypeOf<never>();
   type Deferral = Present<Present<Options["turnAdoptionLifecycle"]>["onDeferred"]>;
   expectTypeOf<Deferral>().toEqualTypeOf<() => boolean | void>();
+  type QueuedMessage = Present<Present<Options["turnAdoptionLifecycle"]>["queuedMessage"]>;
+  expectTypeOf<QueuedMessage["read"]>().toEqualTypeOf<
+    (signal: AbortSignal) => Promise<string | undefined>
+  >();
   type AgentRunStart = NonNullable<Options["onAgentRunStart"]>;
   type LegacyAgentRunStart = (
     runId: string,
@@ -80,7 +90,6 @@ it("retains released synchronous visibility contracts beside awaited companions"
   >().toExtend<Event>();
 });
 it("still accepts the deprecated suppressToolErrorWarnings option as a no-op", () => {
-  // Removal window: first stable release after 2026.10 (see GetReplyOptions).
   expectTypeOf<Options["suppressToolErrorWarnings"]>().toEqualTypeOf<boolean | undefined>();
 });
 
@@ -121,7 +130,9 @@ it("keeps internal event authority out of the public reply option types", () => 
 
 it("rejects plugin-supplied event custody while retaining public reply options", async () => {
   const callback = vi.fn();
+  const adoptContinuationProgressDraft = vi.fn(() => false);
   const options = {
+    adoptContinuationProgressDraft,
     disableTools: true,
     replyExpectation: "optional" as const,
     onReplyStart: callback,
@@ -142,6 +153,7 @@ it("rejects plugin-supplied event custody while retaining public reply options",
     dispatcher,
     replyOptions: options,
     dispatchReplyFromConfig: async ({ replyOptions }) => {
+      expect(replyOptions?.adoptContinuationProgressDraft).toBe(adoptContinuationProgressDraft);
       expect(replyOptions).not.toHaveProperty("replyExpectation");
       expect(replyOptions).not.toHaveProperty("internalEventExecution");
       expect(replyOptions).not.toHaveProperty("onReplyOperationAdmitted");

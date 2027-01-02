@@ -7,7 +7,6 @@ import type { RuntimeEnv } from "../runtime.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
 import { prepareDoctorConfigReferenceSource } from "./doctor/shared/config-flow-steps.js";
 
-/** Start at the config-flow output contract; state migrations are not this writer's owner. */
 export async function prepareWriterContext(configPath: string): Promise<DoctorHealthFlowContext> {
   await seedCompletedRuntimePinMigration(process.env);
   const snapshot = await readConfigFileSnapshot();

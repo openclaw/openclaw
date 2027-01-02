@@ -5,9 +5,16 @@ import {
   type createOpenClawCodingTools,
 } from "openclaw/plugin-sdk/agent-harness";
 import type { EmbeddedRunAttemptParamsV2 as RunParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { gateAgentToolExecution } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { shouldEnableCodexAppServerNativeToolSurface } from "./dynamic-tool-build.js";
-import { setCodexTestToolFactory } from "./host-capability.test-support.js";
+import {
+  shouldEnableCodexAppServerHostedWebSearchSurface,
+  shouldEnableCodexAppServerNativeToolSurface,
+} from "./dynamic-tool-build.js";
+import {
+  createCodexTestHostCapabilities,
+  setCodexTestToolFactory,
+} from "./host-capability.test-support.js";
 import { prepareTestNativeExecutionPolicy } from "./native-execution-policy.test-support.js";
 
 const {
@@ -32,6 +39,7 @@ type SearchCase = Partial<
   fetchAllowlist?: string[];
   nativeProviderWebSearchSupport?: "unsupported";
   unprepared?: boolean;
+  refused?: string[];
 };
 
 let tempDir: string;
@@ -129,6 +137,19 @@ it.each([
     config: { tools: { toolsBySender: { "id:restricted-sender": { deny: ["web_search"] } } } },
     allowed: false,
   }),
+  searchCase("a listed managed web_search the sender is refused", {
+    senderId: "restricted-sender",
+    config: {
+      tools: {
+        web: { search: { provider: "brave" } },
+        toolsBySender: { "id:restricted-sender": { deny: ["web_search"] } },
+      },
+    },
+    source: ["web_search", "message"],
+    refused: ["web_search"],
+    exposed: ["web_search", "message"],
+    allowed: false,
+  }),
   searchCase("a native provider without hosted search", {
     nativeProviderWebSearchSupport: "unsupported",
     source: ["web_search", "message"],
@@ -167,7 +188,16 @@ it.each([
         senderId: params.senderId,
         runtimeToolAllowlist: params.toolsAllow,
       })));
-  const factory = vi.fn((_options: ToolOptions) => testCase.source.map(createRuntimeDynamicTool));
+  const factory = vi.fn((_options: ToolOptions) =>
+    testCase.source.map((name) =>
+      testCase.refused?.includes(name)
+        ? gateAgentToolExecution(
+            createRuntimeDynamicTool(name),
+            `${name} is outside the tools this run allows. Do not retry ${name}.`,
+          )
+        : createRuntimeDynamicTool(name),
+    ),
+  );
   setCodexTestToolFactory(params, factory);
   const persistent = vi.fn();
   const allowed = vi.fn();
@@ -220,3 +250,128 @@ it.each([true, false])(
     expect(allowed).toHaveBeenCalledExactlyOnceWith(false);
   },
 );
+
+it("keeps hosted web search enabled when hostExecutionRequired disables native local tools", async () => {
+  params.config = domainConfig;
+  params.preparedWebSearchPolicy = { allowed: true, persistentAllowed: true };
+  params.hostCapabilities = createCodexTestHostCapabilities({
+    preparedEnvironment: () => ({
+      credentialScrubEnv: {},
+      localIdentityEnv: {},
+      localProcessEnv: {},
+      managedLocalIdentity: true,
+      hostExecutionRequired: true,
+    }),
+  });
+  const nativeExecutionPolicy = await prepareTestNativeExecutionPolicy(params);
+  const nativeToolSurfaceEnabled = shouldEnableCodexAppServerNativeToolSurface(params, undefined, {
+    nativeExecutionPolicy,
+  });
+  const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+    params,
+    undefined,
+    { nativeExecutionPolicy },
+  );
+  expect(nativeToolSurfaceEnabled).toBe(false);
+  expect(hostedWebSearchSurfaceEnabled).toBe(true);
+
+  const factory = vi.fn((_options: ToolOptions) =>
+    [...webTools, "message"].map(createRuntimeDynamicTool),
+  );
+  setCodexTestToolFactory(params, factory);
+  const persistent = vi.fn();
+  const allowed = vi.fn();
+  const tools = await buildDynamicToolsForTest(params, workspaceDir, {
+    nativeToolSurfaceEnabled,
+    hostedWebSearchSurfaceEnabled,
+    nativeExecutionPolicy,
+    onPersistentWebSearchPolicyResolved: persistent,
+    onWebSearchPolicyResolved: allowed,
+  });
+  expect(tools.map((tool) => tool.name)).toEqual(["web_fetch", "message"]);
+  expect(factory.mock.calls[0]?.[0]?.webFetchHostnameAllowlistRef?.value).toEqual([
+    "example.com",
+    "*.example.com",
+  ]);
+  expect(persistent).toHaveBeenCalledExactlyOnceWith(true);
+  expect(allowed).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it.each([
+  ["policy-restricted turn", { pluginHarnessToolPolicyRestricted: true as const }],
+  ["workspace-only turn", { requireWorkspaceOnly: true as const }],
+  ["runtime toolsAllow cap", { toolsAllow: ["message"] }],
+])(
+  "still disables hosted web search for hostExecutionRequired on %s",
+  async (_label, overrides) => {
+    Object.assign(params, overrides);
+    params.preparedWebSearchPolicy = { allowed: true, persistentAllowed: true };
+    params.hostCapabilities = createCodexTestHostCapabilities({
+      preparedEnvironment: () => ({
+        credentialScrubEnv: {},
+        localIdentityEnv: {},
+        localProcessEnv: {},
+        managedLocalIdentity: true,
+        hostExecutionRequired: true,
+      }),
+    });
+    const nativeExecutionPolicy = await prepareTestNativeExecutionPolicy(params);
+    expect(
+      shouldEnableCodexAppServerNativeToolSurface(params, undefined, { nativeExecutionPolicy }),
+    ).toBe(false);
+    const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+      params,
+      undefined,
+      { nativeExecutionPolicy },
+    );
+    expect(hostedWebSearchSurfaceEnabled).toBe(false);
+
+    setCodexTestToolFactory(params, () => ["message"].map(createRuntimeDynamicTool));
+    const allowed = vi.fn();
+    await buildDynamicToolsForTest(params, workspaceDir, {
+      nativeToolSurfaceEnabled: false,
+      hostedWebSearchSurfaceEnabled,
+      nativeExecutionPolicy,
+      onWebSearchPolicyResolved: allowed,
+    });
+    expect(allowed).toHaveBeenCalledExactlyOnceWith(false);
+  },
+);
+
+it("preserves hosted web search for ChatGPT token-sharing one-shot runs", async () => {
+  params.oneShotCliRun = true;
+  params.preparedWebSearchPolicy = { allowed: true, persistentAllowed: true };
+  params.runtimePlan = {
+    ...params.runtimePlan,
+    auth: {
+      providerForAuth: "openai",
+      authProfileProviderForAuth: "openai",
+      selectedAuthMode: "oauth",
+      selectedAuthFlow: "chatgpt-token-sharing",
+    },
+    prompt: { resolveSystemPromptContribution: () => undefined },
+  } as unknown as NonNullable<RunParams["runtimePlan"]>;
+  const nativeExecutionPolicy = await prepareTestNativeExecutionPolicy(params);
+  const nativeToolSurfaceEnabled = shouldEnableCodexAppServerNativeToolSurface(params, undefined, {
+    nativeExecutionPolicy,
+  });
+  const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+    params,
+    undefined,
+    { nativeExecutionPolicy },
+  );
+  expect(nativeToolSurfaceEnabled).toBe(false);
+  expect(hostedWebSearchSurfaceEnabled).toBe(true);
+
+  setCodexTestToolFactory(params, () => ["web_search", "message"].map(createRuntimeDynamicTool));
+  const allowed = vi.fn();
+  const tools = await buildDynamicToolsForTest(params, workspaceDir, {
+    nativeToolSurfaceEnabled,
+    hostedWebSearchSurfaceEnabled,
+    nativeProviderWebSearchSupport: "supported",
+    nativeExecutionPolicy,
+    onWebSearchPolicyResolved: allowed,
+  });
+  expect(tools.map((tool) => tool.name)).toEqual(["message"]);
+  expect(allowed).toHaveBeenCalledExactlyOnceWith(true);
+});

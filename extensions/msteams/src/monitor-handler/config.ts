@@ -19,7 +19,6 @@ export function createMSTeamsHandlerConfigReader(deps: MSTeamsMessageHandlerDeps
   const source = deps.accountPolicyCfg ?? deps.cfg;
   const read = createRuntimeConfigReader(source);
   const originallyConfigured = listMSTeamsAccountIds(source).includes(deps.accountId);
-  // Startup-resolved allowlists stay in force until an input edit, which also restarts the channel.
   const startupInputs =
     deps.accountPolicyCfg && allowlistInputs(resolveMSTeamsAccountConfig(source, deps.accountId));
   const startup = deps.cfg.channels?.msteams;
@@ -30,8 +29,7 @@ export function createMSTeamsHandlerConfigReader(deps: MSTeamsMessageHandlerDeps
   };
   let lastSource: MSTeamsMessageHandlerDeps["cfg"] | undefined;
   let lastProjection = deps.cfg;
-  return () => {
-    const current = read();
+  return (current = read()) => {
     if (current === lastSource) {
       return lastProjection;
     }

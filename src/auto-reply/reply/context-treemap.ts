@@ -1,5 +1,4 @@
-import crypto from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { estimateTokensFromChars } from "@openclaw/normalization-core/cjk-chars";
@@ -129,8 +128,6 @@ function layoutBinary<T extends { value: number }>(
 ): PositionedItem<T>[] {
   const items = rawItems.filter((item) => item.value > 0).toSorted((a, b) => b.value - a.value);
   const positioned: PositionedItem<T>[] = [];
-  // Child ranges retain the stable descending order; sum each range from zero
-  // to preserve floating-point split decisions and pixel boundaries.
   function visit(start: number, end: number, rect: Rect): void {
     if (start === end || rect.width <= 0 || rect.height <= 0) {
       return;
@@ -168,7 +165,6 @@ function layoutBinary<T extends { value: number }>(
   return positioned;
 }
 
-/** Tiny in-process RGBA canvas used to avoid runtime image dependencies. */
 class PngCanvas {
   readonly data = Buffer.alloc(WIDTH * HEIGHT * 4);
 
@@ -271,7 +267,10 @@ function buildGroups(
   const skillTotal = report.skills.entries.reduce((sum, skill) => sum + skill.blockChars, 0);
   const systemBaseChars = Math.max(0, report.systemPrompt.nonProjectContextChars - skillTotal);
   const tools = report.tools.entries
-    .map((tool) => ({ name: tool.name, value: tool.schemaChars ?? 0 }))
+    .map((tool) => ({
+      name: tool.name,
+      value: (tool.schemaChars ?? 0) + (tool.summaryChars ?? 0),
+    }))
     .filter((tool) => tool.value > 0);
   const files = report.injectedWorkspaceFiles.filter(
     (file) => file.injectionStatus !== "native_unverified",
@@ -422,10 +421,10 @@ export async function renderContextTreemapPng(params: {
     rgb(51, 65, 85),
     1,
   );
-  const outPath = path.join(
-    resolvePreferredOpenClawTmpDir(),
-    `openclaw-context-map-${crypto.randomUUID()}.png`,
+  const outDir = await mkdtemp(
+    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-context-map-"),
   );
+  const outPath = path.join(outDir, "context-map.png");
   await writeFile(outPath, encodePngRgba(canvas.data, WIDTH, HEIGHT));
   const caption = [
     "Context treemap",

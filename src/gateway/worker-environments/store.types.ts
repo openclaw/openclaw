@@ -26,9 +26,20 @@ import type {
   TransitionInput,
 } from "./store-write-types.js";
 
+export type UnreadableWorkerEnvironment = {
+  kind: "unreadable";
+  environmentId: string;
+  reason: string;
+};
+
+export type WorkerEnvironmentRowResult =
+  | { kind: "readable"; record: WorkerEnvironmentRecord }
+  | UnreadableWorkerEnvironment;
+
 export type WorkerEnvironmentFacts = {
   ids: string[];
   environments: WorkerEnvironmentRecord[];
+  unreadable?: UnreadableWorkerEnvironment[];
   credentials: WorkerCredentialRecord[];
   attachments: WorkerEnvironmentAttachmentRecord[];
   placements?: WorkerSessionPlacementRecord[];
@@ -41,7 +52,6 @@ export type WorkerEnvironmentCommitAdmission = Array<{
   attachmentAuthority: string;
 }>;
 
-/** Native mutation signatures own the host callbacks and the worker's serializable contract. */
 export type WorkerEnvironmentMutationMethods = {
   createIntent(input: WorkerEnvironmentIntentInput): WorkerEnvironmentRecord;
   recordResourceReceipt(input: {
@@ -128,6 +138,14 @@ export type WorkerEnvironmentMutationMethods = {
     profileSnapshot: WorkerProfile;
     assertCurrent?: () => void;
   }): WorkerEnvironmentRecord;
+  refreshIdlePreparedProject(input: {
+    environmentId: string;
+    ownerEpoch: number;
+    preparationKey: string;
+    profileSnapshot: WorkerProfile;
+    phase: "begin" | "complete";
+    assertCurrent?: () => void;
+  }): WorkerEnvironmentRecord | undefined;
   requestPreparedDestroy(input: {
     environmentId: string;
     ownerEpoch: number;
@@ -156,7 +174,6 @@ export type WorkerEnvironmentMutationMethods = {
 };
 type WorkerEnvironmentMutationMethod = keyof WorkerEnvironmentMutationMethods;
 
-// Runtime closures stay with the host's transaction and commit admission owner.
 type WithoutAdmission<T> = T extends object
   ? Omit<T, "assertCurrent" | "placementBinding"> &
       (T extends { placementBinding?: infer Binding }

@@ -1,7 +1,6 @@
 import { showConfirmChoiceDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-/** Setup can replace config. Closing only needs a decision while a Save is unresolved. */
 export function createChannelConfigNavigation(owner: {
   selectedChannel: () => string | null;
   needsSaveDecision: (id: string) => boolean;

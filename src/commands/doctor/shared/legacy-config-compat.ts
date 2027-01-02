@@ -1,4 +1,3 @@
-// Top-level legacy config migration runner used before full config validation.
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -30,8 +29,6 @@ import { removeLegacyCopilotDiscovery } from "./legacy-copilot-discovery.js";
 
 const require = createRequire(import.meta.url);
 
-// Recovery also migrates synchronously. Load repair machinery only when a full
-// migration runs, leaving config readers and the extracted PR wrapper lightweight.
 function loadBindingRepair(): typeof import("./legacy-config-binding-repair.runtime.js") {
   const source = isPluginSourceModulePath(fileURLToPath(import.meta.url));
   const modulePath = fileURLToPath(
@@ -42,7 +39,6 @@ function loadBindingRepair(): typeof import("./legacy-config-binding-repair.runt
       import.meta.url,
     ),
   );
-  // Host repairs share native module owners; unsupported source loaders keep the transform path.
   const native = source
     ? tryNativeRequireModule(modulePath, {
         aliasMap: preparePluginLoaderAliases({ modulePath, moduleUrl: import.meta.url })
@@ -61,15 +57,10 @@ function loadBindingRepair(): typeof import("./legacy-config-binding-repair.runt
 }
 
 export type LegacyDoctorMigrationOptions = {
-  /** Original include/env-resolved source, or explicitly unavailable. Never the normalized roster. */
   sourceConfigBeforeMigrations: unknown;
   context?: LegacyConfigMigrationContext;
-  // State-free previews skip plugin contracts; the committed result always uses a full run.
-  pluginContracts?: boolean;
-  pluginCompatibility?: ChannelDoctorCompatibilityOptions["pluginCompatibility"];
-};
+} & ChannelDoctorCompatibilityOptions;
 
-/** Apply all legacy doctor migrations to raw config, returning null when nothing changed. */
 export function applyLegacyDoctorMigrations(
   raw: unknown,
   options: LegacyDoctorMigrationOptions,
@@ -97,10 +88,7 @@ export function applyLegacyDoctorMigrations(
   for (const migration of LEGACY_CONFIG_MIGRATIONS) {
     migration.apply(next, changes, options.context);
   }
-  const compat = applyChannelDoctorCompatibilityMigrations(next, {
-    pluginContracts: options.pluginContracts !== false,
-    pluginCompatibility: options.pluginCompatibility,
-  });
+  const compat = applyChannelDoctorCompatibilityMigrations(next, options);
   changes.push(...compat.changes);
   const legacyOwner = tryGetLegacyDefaultAgentId(next);
   if (legacyOwner && options.pluginContracts !== false) {
@@ -130,7 +118,6 @@ export function applyLegacyDoctorMigrations(
     ...collectToolPolicyConflictWarnings(ownership.config),
   ];
   copyConfigResolutionFactsThroughRewrite(original, ownership.config);
-  // Only Doctor retains the preimage owner for state migration before the config commit.
   return {
     next: changes.length > 0 ? inheritLegacyDefaultAgentId(next, ownership.config) : null,
     changes,

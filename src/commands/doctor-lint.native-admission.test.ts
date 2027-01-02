@@ -135,7 +135,6 @@ export default {
           },
         };
         const installRecords: Record<string, PluginInstallRecord> = {
-          // ClawHub npm artifacts use managed capture custody, not retained npm references.
           [pluginId]: { source: "clawhub", installPath: packageDir },
         };
         await state.writeConfig(config);
@@ -238,7 +237,6 @@ export default {
           }
           expect(process.env.OPENCLAW_STATE_DIR).toBe(state.stateDir);
 
-          // Retirement retries pending receipts after lint has restored the caller's state view.
           await settlePluginNativeAdmissions(parent);
           expect.soft(readIndex()).toEqual(before);
           await inspect(parent);
@@ -326,7 +324,6 @@ it("keeps native plugin captures alive after Doctor retires its private state sn
         expect(fs.existsSync(privateState)).toBe(false);
         expect(first?.read()).toBe("channel companion");
         expect(snapshotHasCaptures).toBe(false);
-        // Channel setup loads again after the inspection snapshot has retired.
         expect(load().read()).toBe("channel companion");
       });
     } finally {

@@ -272,7 +272,7 @@ it("uses the edited thread broadcast, not the original post, as automatic final 
     channels: { slack: { enabled: true, botToken: "xoxb-loopback", groupPolicy: "open" } },
   };
   const original = "**Still checking.**",
-    edited = "Checks passed.";
+    edited = "**Checks passed.**";
   const writes = await withSlackWire(channel, cfg, async () => {
     const runId = "broadcast-progress",
       sessionId = "broadcast-progress-session";
@@ -349,6 +349,6 @@ it("uses the edited thread broadcast, not the original post, as automatic final 
       reply_broadcast: "true",
       text: "*Still checking.*",
     },
-    { method: "chat.update", channel, ts: messageId, text: edited },
+    { method: "chat.update", channel, ts: messageId, text: "*Checks passed.*" },
   ]);
 });

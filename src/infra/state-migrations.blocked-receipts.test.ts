@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { expect, it, vi } from "vitest";
 import { assertDoctorPreflightMigrationsComplete } from "../commands/doctor-config-preflight-migrations.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -24,13 +24,8 @@ import { DoctorStateMigrationRefusalError } from "./state-migrations.messages.js
 import type { LegacyStateMigrationStepReceipt } from "./state-migrations.types.js";
 import * as workerCpu from "./worker-cpu.js";
 
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
-  afterEach(() => {
-    closeOpenClawAgentDatabasesForTest();
-    stateDatabase.closeOpenClawStateDatabaseForTest();
-    vi.restoreAllMocks();
-    cleanup();
-  });
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.restoreAllMocks();
 });
 
 function fixture() {
@@ -106,7 +101,6 @@ it.each([
     const execBytes = JSON.stringify({ version: 1, defaults: {}, agents: {} });
     fs.writeFileSync(execPath, execBytes);
     if (exitHeartbeat) {
-      // Held or empty fleets intentionally avoid the writer lease this fault requires.
       stateDatabase.openOpenClawStateDatabase({ env });
       openOpenClawAgentDatabase({ agentId: "planner", env });
       closeOpenClawAgentDatabasesForTest();

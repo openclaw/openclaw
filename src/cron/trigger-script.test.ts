@@ -2,14 +2,31 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "../agents/code-mode.js";
+import { createAgentPluginRuntimeRefresh } from "../agents/plugin-runtime-refresh.js";
 import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
+import {
+  type DiagnosticEventPayload,
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import {
+  captureCronNoticeTrace,
+  registerDiagnosticTracePropagationBridge,
+  runWithCronAttemptTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -84,6 +101,26 @@ function execEvaluator(host: "auto" | "node" | "gateway", node?: string) {
     },
   }).evaluateTrigger;
 }
+
+it("uses the scheduled tool catalog when the turn that queued a trigger has ended", async () => {
+  const schedule = createScheduledGatewayRunner();
+  const turn = createAgentPluginRuntimeRefresh();
+  const evaluate = execEvaluator("gateway");
+  const pending = turn.run(() =>
+    schedule(async () => {
+      await Promise.resolve();
+      return evaluate({
+        ...INPUT,
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllow: ["exec"],
+        script:
+          'const check = await exec({ command: "printf ready" }); return { fire: false, state: check.aggregated };',
+      });
+    }),
+  );
+  turn.close();
+  await expect(pending).resolves.toEqual({ kind: "evaluated", fire: false, state: "ready" });
+});
 
 function triggerNamespace(entries: Array<[string, unknown]>) {
   return [
@@ -187,7 +224,6 @@ it.each([
 ] as const)(
   "honors current host $host for a canonically captured pinned exec cap",
   async ({ host, expected }) => {
-    // Conflicting requests fail at the pin; targetless calls still honor current host restrictions.
     const evaluate = execEvaluator(host, "configured-node-must-not-run");
     const input = {
       ...INPUT,
@@ -232,6 +268,80 @@ it("keeps an uncanonicalized alias-name cap fail-closed for exec", async () => {
   expect(result.kind === "error" ? result.error : "").toContain("exec is not defined");
 });
 
+it.each(["root", "parent", "off"])("keeps trigger exec under its tool span: %s", async (mode) => {
+  const events: DiagnosticEventPayload[] = [];
+  onTestFinished(onInternalDiagnosticEvent((event) => events.push(event)));
+  if (mode !== "off") {
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        prepareEvent: () => undefined,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+  }
+  const parent = mode === "parent" ? createDiagnosticTraceContext() : undefined;
+  const result = await runWithDiagnosticTraceContext(parent, () =>
+    execEvaluator("gateway")({
+      ...INPUT,
+      toolsAllow: ["exec"],
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+      script: 'return { fire: (await exec({ command: "printf ready" })).exitCode === 0 };',
+    }),
+  );
+  expect(result).toEqual({ kind: "evaluated", fire: true });
+  await waitForDiagnosticEventsDrained();
+  const starts = events.filter((event) => event.type === "tool.execution.started");
+  const completions = events.filter((event) => event.type === "exec.process.completed");
+  expect(starts).toHaveLength(1);
+  const trace = starts[0]?.trace;
+  if (mode === "off") {
+    expect(trace).toBeUndefined();
+  } else {
+    expect(trace?.spanId).toBeTruthy();
+    expect(trace?.parentSpanId).toBe(parent?.spanId);
+    if (parent) {
+      expect(trace?.traceId).toBe(parent.traceId);
+    }
+  }
+  expect(completions.map((event) => event.trace)).toEqual([trace]);
+});
+
+it("parents the failure notice to the trigger attempt, not a successful cleanup exec", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  onTestFinished(
+    onInternalDiagnosticEvent((event) => events.push(event), {
+      include: ["tool.execution.completed"],
+    }),
+  );
+  const record = vi.fn<(trace: ReturnType<typeof createDiagnosticTraceContext>) => void>();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      recordCronFailure: record,
+      resolveTraceContext: (trace) => trace,
+    }),
+  );
+  const startedAt = Date.now();
+  const notice = await runWithCronAttemptTrace(INPUT.jobId, startedAt, async () => {
+    const result = await execEvaluator("gateway")({
+      ...INPUT,
+      toolsAllow: ["exec"],
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+      script:
+        'try { JSON.parse((await exec({ command: "printf malformed" })).aggregated); } finally { await exec({ command: "printf cleaned" }); } return { fire: false };',
+    });
+    expect(result).toMatchObject(INTERNAL_ERROR);
+    await waitForDiagnosticEventsDrained();
+    expect(events).toHaveLength(2);
+    return captureCronNoticeTrace(INPUT.jobId, { startedAt, endedAt: Date.now(), kind: "run" })(
+      getActiveDiagnosticTraceContext,
+    );
+  });
+  expect(record).toHaveBeenCalledOnce();
+  const parent = record.mock.calls[0]![0];
+  expect(notice).toMatchObject({ traceId: parent.traceId, parentSpanId: parent.spanId });
+});
+
 it("projects typed exec details into trigger scripts without content wrappers", async () => {
   const evaluate = execEvaluator("gateway");
 
@@ -257,7 +367,6 @@ it("projects typed exec details into trigger scripts without content wrappers", 
 it.skipIf(process.platform === "win32")(
   "waits for a slow trigger command instead of handing back a running process",
   async () => {
-    // The incident shape: a yield window shorter than the command, then a check for "completed".
     await expect(
       execEvaluator("gateway")({
         ...INPUT,
@@ -275,7 +384,6 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-// The child writes its pid after spawn; a detached spawn can return before that write lands.
 async function readChildPid(pidFile: string): Promise<number> {
   for (let attempt = 0; attempt < 50; attempt++) {
     const text = fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").trim() : "";
@@ -312,7 +420,6 @@ it.skipIf(process.platform === "win32").each([
       "return { state: { fast: ms < 1500, status: r.status ?? null, sessionId: r.sessionId ?? null, pid: r.pid ?? null } };",
     code: undefined,
   },
-  // The script outlives its own budget after the call returned; the abort must spare the service.
   {
     name: "after a script timeout",
     after: 'await exec({ host: "gateway", command: "sleep 30" });',
@@ -322,7 +429,6 @@ it.skipIf(process.platform === "win32").each([
   "returns an explicit background exec at once and keeps it running $name (#210803)",
   async ({ after, code }) => {
     const pidFile = path.join(tempDirs.make("openclaw-cron-bg-"), "child.pid");
-    // The child records its own pid; `exec` keeps that pid for the sleep.
     const command = `echo $$ > ${JSON.stringify(pidFile)}; exec sleep 30`;
     let pid: number | undefined;
     try {
@@ -360,7 +466,6 @@ it.skipIf(process.platform === "win32").each([
 it.skipIf(process.platform === "win32")(
   "keeps an explicit background exec in the foreground when the script has no process tool",
   async () => {
-    // Nothing in this run could poll or stop a detached command.
     await expect(
       execPayload()({
         ...INPUT,
@@ -387,7 +492,6 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32")(
   "gives a trigger only the command's output when the command leaves a process running",
   async () => {
-    // One JSON line, then a child that outlives the command (as `gh` does with its telemetry).
     const command = `printf '{"ok":true}\\n'; (sleep 5 >/dev/null 2>&1 &)`;
 
     await expect(
@@ -398,7 +502,7 @@ it.skipIf(process.platform === "win32")(
         script: `
           const result = await exec({ command: ${JSON.stringify(command)} });
           // Where the host hands a survivor off, the script can still stop it.
-          const left = /keeps running as background session (\\S+):/.exec(result.warningText ?? "");
+          const left = / as session ([^\\s,.]+)/.exec(result.warningText ?? "");
           if (left) {
             await process({ action: "kill", sessionId: left[1] });
           }
@@ -519,7 +623,6 @@ it("keeps preparation past the trigger deadline and evicts it at its own limit",
         signals.push(params.signal);
       }
       if (signals.length === 1) {
-        // A non-cooperative preparation can finish after its cache entry expires.
         await release.promise;
         return { ...createPreparedRuntime(params.runtimeConfig), [Symbol.dispose]: dispose };
       }
@@ -724,6 +827,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
   const { executePayload, runHeadless } = createEvaluator(
     completed({
       notify: "queue changed",
+      checks: [{ id: "replies", requestRepair: "Reader stopped" }],
       wake: "now",
       state: { revision: 2, dropped: undefined, nonFinite: Number.NaN },
       nextCheck: "5m",
@@ -739,7 +843,9 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
     }),
   ).resolves.toEqual({
     kind: "completed",
+    sessionKey: "cron:test:trigger",
     notify: "queue changed",
+    checks: [{ id: "replies", requestRepair: "Reader stopped" }],
     wake: "now",
     stateChanged: true,
     state: { revision: 2, nonFinite: null },
@@ -760,7 +866,11 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 });
 
 it.each([
+  [{ checks: [{ id: "reader", verified: true, requestRepair: "Broken" }] }, "checks require"],
+  ["Time to stretch", "must return an object"],
+  [undefined, "must return an object"],
   [{ notify: 42 }, "notify must be a string"],
+  [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],
   [{ nextCheck: "tomorrowish" }, "nextCheck must be a positive duration"],
   [{ state: "x".repeat(17 * 1024) }, "state exceeds the 16KB limit"],

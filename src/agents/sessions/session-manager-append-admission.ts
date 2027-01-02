@@ -1,4 +1,5 @@
 import type { SessionActor } from "../../config/sessions/session-actor-contract.js";
+import type { StorageWait } from "../../config/sessions/storage-wait.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -18,6 +19,7 @@ import {
 type SessionManagerActorAppendAdmission = {
   actor: SessionActor;
   toolUsageRecorder?: RunToolUsageRecorder;
+  storageWait?: StorageWait;
   options: OpenClawAgentDatabaseOptions;
   assertCurrent(): void;
 };
@@ -26,17 +28,21 @@ export type SessionManagerAppendAdmission =
   | SessionManagerActorAppendAdmission
   | SessionManagerWriteAdmission;
 
-/** The manager owns preparation and view adoption; the actor owns each database command. */
 export async function withSessionManagerAppend<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   append: (admission?: SessionManagerAppendAdmission) => T | Promise<T>,
   nativeMaintenance = false,
+  afterWriteAdmission?: (written: T) => T | Promise<T>,
 ): Promise<T> {
   const target = manager.getSessionTarget();
   const binding = !nativeMaintenance && target ? getOwnedSessionTranscriptActor(target) : undefined;
   if (!binding || !target || binding.actor.target.database.kind === "memory") {
-    // Released unbound SDK managers and the dedicated compaction transaction keep their owner.
-    return withSessionManagerWrite(manager, append);
+    return withSessionManagerWrite(
+      manager,
+      append,
+      afterWriteAdmission,
+      nativeMaintenance ? "store" : "transcript",
+    );
   }
   const { actor } = binding;
   const identity = { ...target };
@@ -52,13 +58,20 @@ export async function withSessionManagerAppend<T>(
   };
   assertCurrent();
   const options = binding.database;
-  return runSessionManagerWrite(manager, () => {
+  return runSessionManagerWrite(manager, async () => {
     assertCurrent();
-    return actor.withPhase(
+    const written = await actor.withPhase(
       "session-manager.append",
       { assertCurrent, authorize: assertCurrent },
       async () =>
-        append({ actor, options, assertCurrent, toolUsageRecorder: binding.toolUsageRecorder }),
+        append({
+          actor,
+          options,
+          assertCurrent,
+          toolUsageRecorder: binding.toolUsageRecorder,
+          storageWait: binding.storageWait,
+        }),
     );
+    return afterWriteAdmission ? afterWriteAdmission(written) : written;
   });
 }

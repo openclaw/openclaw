@@ -6,7 +6,6 @@ import { createSessionActorMemoryHistoryNavigation } from "./session-actor-memor
 import { resolveSessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
 
-/** Prepared external effects retain their source and exact transcript predicates. */
 export function validateSessionActorMemoryEntryGuards(
   context: SessionActorMemoryStorageContext,
   guards: SessionActorMemoryEntryWrites["session.entry.patch"]["input"]["guards"],

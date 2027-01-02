@@ -1,6 +1,7 @@
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import type { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import type { SessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import type {
@@ -12,6 +13,8 @@ import type { ChatAbortRequester } from "./chat-abort-authorization.js";
 import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./types.js";
 
+export type ChatAbortPhase = "prepare" | "descendants" | "stopSettlement" | "terminalPersistence";
+
 export type ChatSessionAbortParams = {
   context: GatewayRequestContext;
   ops: ChatAbortOps;
@@ -20,7 +23,6 @@ export type ChatSessionAbortParams = {
   agentId?: string;
   sessionId?: string;
   runId?: string;
-  /** Supplied only by narrow admission, from its original materialized target. */
   requiredSessionId?: string;
   session?: ChatAbortSessionSnapshot;
   defaultAgentId?: string;
@@ -31,21 +33,20 @@ export type ChatSessionAbortParams = {
   controllerTargets?: readonly SessionTarget[];
   requester: ChatAbortRequester;
   assertCurrent?: () => void;
-  /**
-   * Explicit user Stop: announce the stopped runs through `notifySessionRunStopped`, and
-   * cancel each stopped run's descendants when no whole-session cascade runs.
-   */
   announceRunStopped?: true;
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;
-  /** Current session lifecycle owner; reporting only, never descendant selection. */
+  keepQueued?: true;
+  onStopAuthorized?: (
+    queued: readonly SessionControllerInput[],
+    senders?: readonly string[],
+  ) => void;
   yieldedRequesterRunId?: string;
-  /** Exact lifecycle owners may include hidden and side runs for this one session. */
   includeProtectedRuns?: boolean;
-  /** Captures exact registrations before cancellation can remove them. */
+  onSessionQueueClearApplied?: () => void;
   onControllerTargets?: (targets: Array<{ runId: string; entry: RpcSourceRef }>) => void;
-  /** Runs after authorized synchronous abort, before terminal/partial persistence can yield. */
   onCancellationStarted?: () => void;
+  markPhase?: (phase: ChatAbortPhase) => void;
 };
 
 export type ChatSessionAbortResult = {
@@ -57,12 +58,18 @@ export type ChatSessionAbortResult = {
 };
 
 export type ChatAbortLifecycle = {
-  /** Internal composition may advance only after this exact run was cancelled. */
+  pointRead?: true;
   onExactRunAborted?: (runId: string) => void;
   onDescendantsCancelled?: (
     result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,
   ) => void;
   cascadeDescendants?: true;
+  keepQueued?: true;
+  onStopAuthorized?: (
+    queued: readonly SessionControllerInput[],
+    senders?: readonly string[],
+  ) => void;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
+  markPhase?: (phase: ChatAbortPhase) => void;
 };

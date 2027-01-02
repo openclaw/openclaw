@@ -72,5 +72,4 @@ export type SqliteSchemaCatalog = {
   readonly views: readonly SqliteViewCatalog[];
 };
 
-/** Generated strings have no runtime DDL path; dynamic migration owners supply native facts. */
 export type SqliteSchemaSource = string | SqliteSchemaCatalog;

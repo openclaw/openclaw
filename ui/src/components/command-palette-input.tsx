@@ -22,12 +22,10 @@ export function CommandPaletteHint(props: { shortcut: JSX.Element; label: string
   );
 }
 
-/** The footer the panel sits on: the mode switch, then the keys for the current mode. */
 export function CommandPaletteDock(props: {
   mode: CommandPaletteMode;
   disabled?: boolean;
   onChange: (mode: CommandPaletteMode) => void;
-  /** Keys for the current mode, placed before the Tab switch. */
   children?: JSX.Element;
 }) {
   const other = () => (props.mode === "search" ? "compose" : "search");
@@ -89,12 +87,9 @@ export function CommandPaletteInput(props: {
   let measuredValue: string | undefined;
   let measuredPlaceholder: string | undefined;
   let measuredMaxLines: number | undefined;
-  // Browser composition and selection belong to the live field until its value changes.
   const committedValue = createMemo(() => props.value);
   const committedPlaceholder = createMemo(() => props.placeholder);
-  // Search stays compact; Compose grows like the composer before it scrolls.
   const maxLines = createMemo(() => (props.mode === "compose" ? 8 : 3));
-  // The compiler batches native attributes; result/ARIA updates must not rewrite the field.
   const bindValue = createLiveValue(committedValue);
 
   function updateOverflow() {
@@ -106,14 +101,12 @@ export function CommandPaletteInput(props: {
     );
   }
 
-  // Cold and loaded palettes share geometry without pulling in the session draft.
   function updateLayout(editing = false) {
     const lineHeight = Number.parseFloat(getComputedStyle(textarea).lineHeight);
     if (!Number.isFinite(lineHeight) || lineHeight <= 0) {
       return;
     }
     const previousScroll = textarea.scrollTop;
-    // Rerenders and resizes preserve manual scroll; only editing follows the caret.
     const followCaret =
       editing &&
       document.activeElement === textarea &&
@@ -133,7 +126,6 @@ export function CommandPaletteInput(props: {
       const value = committedValue();
       const placeholder = committedPlaceholder();
       const lines = maxLines();
-      // Input events already measured the edit; result navigation needs no layout.
       return value !== measuredValue ||
         placeholder !== measuredPlaceholder ||
         lines !== measuredMaxLines
@@ -141,19 +133,16 @@ export function CommandPaletteInput(props: {
         : undefined;
     },
     () => {
-      // Intrinsic sizing writes before reading scrollHeight and must stay atomic.
       updateLayout();
       measuredValue = textarea.value;
       measuredPlaceholder = textarea.placeholder;
       measuredMaxLines = maxLines();
     },
-    // The entry height follows the textarea; observe only its available width.
     { targets: () => [widthReference], fonts: true },
   );
   onSettled(() => {
     props.onInputRef(textarea);
     return () => {
-      // A replacement field can mount before the old interop root is disposed.
       props.onInputRef(undefined, textarea);
     };
   });
@@ -171,7 +160,7 @@ export function CommandPaletteInput(props: {
           ]}
           autofocus
           rows={1}
-          enterkeyhint="enter"
+          enterkeyhint={props.mode === "search" ? "go" : "enter"}
           autocorrect="off"
           autocapitalize="off"
           writingsuggestions="false"

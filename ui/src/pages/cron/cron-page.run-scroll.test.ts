@@ -4,25 +4,74 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { CronRunLogEntry } from "../../api/types.ts";
 import { waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, emitEvent, mountCronPage } from "./cron-rpc.test-support.ts";
-import { createCronViewJob } from "./view.test-support.ts";
+import { createCronViewJob, cronRunsResponse as runPage } from "./view.test-support.ts";
+
+function finishedRun(jobId: string, runId: string, ts: number, summary: string): CronRunLogEntry {
+  return { jobId, runId, ts, action: "finished", summary };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function runPage(entries: CronRunLogEntry[]) {
-  return { entries, total: entries.length, offset: 0, hasMore: false };
-}
+it.each([true, false])(
+  "keeps a draft and its revision only when a run link targets the same job (%s)",
+  async (sameJob) => {
+    const original = createCronViewJob("linked-job", { configRevision: "original-revision" });
+    const target = createCronViewJob(sameJob ? original.id : "other-job", {
+      name: "Refreshed job",
+      configRevision: "refreshed-revision",
+    });
+    let job = original;
+    const request = cronRpc({
+      "cron.get": () => ({ ...job }),
+      "cron.runs": (params) => {
+        const { id, runId } = asOptionalRecord(params) ?? {};
+        return runPage(
+          typeof id === "string" && typeof runId === "string"
+            ? [{ jobId: id, runId, ts: 10, action: "finished", summary: runId }]
+            : [],
+        );
+      },
+    });
+    const { page } = mountCronPage(request);
+    try {
+      page.routeSearch = "?job=linked-job&tab=settings";
+      await waitForCronPage(() => expect(page.querySelector("#cron-name")).not.toBeNull());
+      const opened = page.cron.cronEditingJob;
+      page.patchForm({ name: "Unsaved draft" });
+      job = target;
+      request.mockClear();
+      page.routeSearch = `?job=${target.id}&run=linked-run`;
+      await waitForCronPage(() => {
+        expect(request).toHaveBeenCalledWith("cron.get", { id: target.id });
+        expect(page.querySelector(".cron-run-entry--highlighted")?.textContent).toContain(
+          "linked-run",
+        );
+      });
+      page.routeSearch = `?job=${target.id}&tab=settings`;
+      await waitForCronPage(() => {
+        expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe(
+          sameJob ? "Unsaved draft" : "Refreshed job",
+        );
+      });
+      expect(page.cron.cronEditingJob?.configRevision).toBe(
+        sameJob ? "original-revision" : "refreshed-revision",
+      );
+      if (sameJob) {
+        expect(page.cron.cronEditingJob).toBe(opened);
+      } else {
+        expect(page.cron.cronEditingJob).not.toBe(opened);
+      }
+    } finally {
+      page.remove();
+    }
+  },
+);
 
 it("scrolls to a linked run again after its history rows unmount", async () => {
   const job = createCronViewJob("linked-job");
-  const entry: CronRunLogEntry = {
-    jobId: job.id,
-    runId: "linked-run",
-    ts: 10,
-    action: "finished",
-    summary: "Linked run",
-  };
+  const entry = finishedRun(job.id, "linked-run", 10, "Linked run");
   const held = createDeferred<ReturnType<typeof runPage>>();
   let hold = false;
   const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
@@ -74,13 +123,7 @@ it.each([
   { link: "recorded-session", metadata: { sessionId: "recorded-session" } },
 ])("uses refreshed row metadata when scrolling to $link", async ({ link, metadata }) => {
   const job = createCronViewJob("linked-job");
-  let entry: CronRunLogEntry = {
-    jobId: job.id,
-    runId: "public-run",
-    ts: 11,
-    action: "finished",
-    summary: "Awaiting run metadata",
-  };
+  let entry = finishedRun(job.id, "public-run", 11, "Awaiting run metadata");
   const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
   const { page, gateway } = mountCronPage(
     cronRpc({

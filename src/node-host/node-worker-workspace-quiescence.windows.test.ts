@@ -112,7 +112,6 @@ child.once("message", () => {
     await expect(renew(wrongNonce)).rejects.toThrow();
     await expect(release(wrongNonce)).rejects.toThrow("no longer active");
     expect(readLease()).toEqual(before);
-    // App retirement must not retire infrastructure lease control.
     await runtime.processes.stopEnvironment({ ...identity, ownerEpoch: 1 });
     await expect(renew(nonce)).resolves.toMatchObject({ code: 0, stdout: `renewed ${nonce}\n` });
     expect(readLease()).toMatchObject({ nonce, processes: [], watchdog: null });

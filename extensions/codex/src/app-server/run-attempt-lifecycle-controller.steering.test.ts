@@ -26,8 +26,6 @@ describe("Codex steering terminal delivery", () => {
       telemetry.sourceReplyDelivered = true;
       telemetry.didDeliverSourceReplyViaMessageTool = true;
       telemetry.messagingToolSentTexts = ["ANSWER_A"];
-      // Real native consumption follows the tool response, whose confirmed delivery
-      // already updated this flag (codex turn.rs:551; dynamic-tools.ts:478).
       telemetry.finalSourceReplyDelivered = true;
       const onPartialReply = vi.fn();
       const projector = await createProjector(
@@ -203,7 +201,6 @@ describe("Codex steering terminal delivery", () => {
       h.pendingOpenClawDynamicToolCompletionIds.delete(results[1].call.callId);
       h.controller.scheduleTerminalDynamicToolReleaseCheck();
       await yieldImmediate();
-      // Upstream terminal release drains submitted input before interrupting.
       expect(h.state.completed).toBe(false);
       expect(h.request.mock.calls.some(([method]) => method === "turn/interrupt")).toBe(false);
       expect(h.steeringQueue.confirmConsumed("openclaw:turn-1:steer:1")).toBe(true);

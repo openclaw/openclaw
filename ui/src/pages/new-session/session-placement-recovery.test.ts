@@ -20,6 +20,7 @@ const recovery = {
   gatewayUrl: "ws://gateway.example",
   recoveryScope: "principal-a",
   phase: "dispatching" as const,
+  savedAt: 1,
 };
 
 const exactKey = (sessionKey: string) =>

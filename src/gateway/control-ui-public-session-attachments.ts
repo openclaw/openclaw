@@ -102,7 +102,6 @@ function collectAttachments(message: unknown): Attachment[] {
   return attachments;
 }
 
-/** Only descriptors leave the projection; media bytes are recovered after public authorization. */
 export function collectPublicSessionAttachments(message: unknown): PublicSessionAttachment[] {
   return collectAttachments(message).map(({ id, name, image }) => ({ id, name, image }));
 }

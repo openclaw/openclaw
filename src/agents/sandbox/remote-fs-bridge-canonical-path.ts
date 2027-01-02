@@ -1,4 +1,3 @@
-/** Canonical path resolution for remote shell-backed sandbox mounts. */
 import path from "node:path";
 import type {
   SandboxBackendCommandParams,
@@ -20,8 +19,6 @@ export async function resolveRemoteCanonicalPath(params: {
   signal?: AbortSignal;
   runRemoteShellScript(command: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
 }): Promise<RemoteCanonicalPath> {
-  // Canonicalize the nearest existing ancestor and append the missing suffix.
-  // This lets create/write operations validate paths that do not exist yet.
   const script = [
     "set -eu",
     'target="$1"',
@@ -35,7 +32,6 @@ export async function resolveRemoteCanonicalPath(params: {
     '  suffix="/$base$suffix"',
     '  cursor="$parent"',
     "done",
-    // Preserve path newlines through command substitution and response framing.
     'canonical=$(readlink -n -f -- "$cursor" && printf .)',
     "canonical=${canonical%.}",
     'canonical_root=$(readlink -n -f -- "$2" && printf .)',
@@ -47,7 +43,13 @@ export async function resolveRemoteCanonicalPath(params: {
     args: [params.containerPath, params.mountRootPath],
     signal: params.signal,
   });
-  const [canonicalRaw = "", canonicalRootRaw = ""] = result.stdout.toString("utf8").split("\0");
+  const decoded = result.stdout.toString("utf8");
+  if (!Buffer.from(decoded, "utf8").equals(result.stdout)) {
+    throw new Error(
+      `Sandbox path canonicalization failed; cannot ${params.action}: ${params.containerPath}`,
+    );
+  }
+  const [canonicalRaw = "", canonicalRootRaw = ""] = decoded.split("\0");
   if (!canonicalRaw || !canonicalRootRaw) {
     throw new Error(
       `Sandbox path canonicalization failed; cannot ${params.action}: ${params.containerPath}`,
