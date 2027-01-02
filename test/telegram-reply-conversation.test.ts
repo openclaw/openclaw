@@ -673,7 +673,7 @@ describe("system prompt conversation for an event", () => {
               job: makeCronJob({}),
               sourceDelivery: resolveCronSourceDeliveryPlan({
                 deliveryPlan: { mode: "none", source: "delivery", requested: false },
-                resolvedDelivery: { ok: false, mode: "implicit", error: new Error("No delivery") },
+                resolvedDelivery: { ok: false },
               }),
             },
           }
