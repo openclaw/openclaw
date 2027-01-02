@@ -150,17 +150,18 @@ export function wikiPathKeys(raw: string, ambiguousStems?: ReadonlySet<string>) 
 export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
   const folded = new Set<string>();
   const ambiguous = new Set<string>();
-  const stems = new Set<string>();
+  const stems = new Map<string, string>();
   for (const page of pages) {
     for (const key of new Set(wikiPathKeys(page.relativePath))) {
       const name = normalizeLowercaseStringOrEmpty(key);
       folded.add(name);
       if (/\.md$/i.test(key)) {
         const stem = wikiCollisionKey(wikiShortName(key));
-        if (stems.has(stem)) {
+        const previous = stems.get(stem);
+        if (previous !== undefined && previous !== key) {
           ambiguous.add(stem);
         }
-        stems.add(stem);
+        stems.set(stem, key);
       }
     }
   }

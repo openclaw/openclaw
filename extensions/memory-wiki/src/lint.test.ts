@@ -300,34 +300,41 @@ describe("lintMemoryWikiVault", () => {
     },
   );
 
-  it("keeps a distinct title slug when two unrelated files have the same basename", async () => {
-    const { config, page, read } = await createLintVault();
-    await page("entities/alpha-database.md", {
-      pageType: "entity",
-      id: "entity.archive",
-      title: "Archive",
-    });
-    await page("concepts/alpha-database.md", {
-      pageType: "concept",
-      id: "concept.other",
-      title: "Other",
-    });
-    await page("syntheses/spec.md", {
-      pageType: "synthesis",
-      id: "synthesis.spec",
-      title: "Alpha Database",
-    });
-    await page(
-      "sources/indexer.md",
-      { pageType: "source", id: "source.indexer", title: "Indexer" },
-      "# Indexer\n\n[[Alpha-Database.md]]\n",
-    );
-    const result = await lintMemoryWikiVault(config);
-    expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
-    expect(await read("syntheses/spec.md")).toContain("Indexer");
-    expect(await read("entities/alpha-database.md")).not.toContain("Indexer");
-    expect(await read("concepts/alpha-database.md")).not.toContain("Indexer");
-  });
+  it.each([
+    ["Alpha-Database", "Alpha Database", "Spec", "entities/alpha-database.md"],
+    ["Alpha-Database.md", "Archive", "Alpha Database", "syntheses/spec.md"],
+  ])(
+    "keeps the unique title slug for %s with identical basenames",
+    async (link, entityTitle, specTitle, target) => {
+      const { config, page, read } = await createLintVault();
+      await page("entities/alpha-database.md", {
+        pageType: "entity",
+        id: "entity.archive",
+        title: entityTitle,
+      });
+      await page("concepts/alpha-database.md", {
+        pageType: "concept",
+        id: "concept.other",
+        title: "Other",
+      });
+      await page("syntheses/spec.md", {
+        pageType: "synthesis",
+        id: "synthesis.spec",
+        title: specTitle,
+      });
+      await page(
+        "sources/indexer.md",
+        { pageType: "source", id: "source.indexer", title: "Indexer" },
+        `# Indexer\n\n[[${link}]]\n`,
+      );
+      const result = await lintMemoryWikiVault(config);
+      expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+      for (const file of ["entities/alpha-database.md", "syntheses/spec.md"]) {
+        expect((await read(file)).includes("Indexer")).toBe(file === target);
+      }
+      expect(await read("concepts/alpha-database.md")).not.toContain("Indexer");
+    },
+  );
 
   it.skipIf(process.platform === "win32").each([
     ["./Roadmap? v2", "entities/Roadmap? V2.md", "Archive"],
