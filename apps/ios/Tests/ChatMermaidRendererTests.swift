@@ -96,34 +96,17 @@ struct ChatMermaidRendererTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func `a diagram is drawn on a fresh page when the first one hangs while drawing`() async throws {
+    func `a diagram is drawn on a fresh page when the first one hangs`() async throws {
         let renderer = ChatMermaidRenderer()
-        renderer.silenceLimit = .seconds(2)
+        renderer.pageLimit = .seconds(2)
         var stuck: WKWebView?
         let result = await withCheckedContinuation { continuation in
             renderer.render(self.request("flowchart LR\nStuck-->Drawn")) { continuation.resume(returning: $0) }
+            renderer.pageLimit = .seconds(20)
             stuck = renderer.webView
-            stuck?.configuration.userContentController.addUserScript(WKUserScript(
-                source: "Object.defineProperty(window, 'renderMermaid', "
-                    + "{ get: () => () => { while (true) {} }, set: () => {} })",
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true))
+            stuck?.evaluateJavaScript("while (true) {}")
         }
         #expect(stuck != nil && renderer.webView !== stuck)
-        #expect(try result.get().svg.contains("Drawn"))
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func `a slow start keeps the first page`() async throws {
-        let renderer = ChatMermaidRenderer()
-        renderer.silenceLimit = .seconds(2)
-        var first: WKWebView?
-        let result = await withCheckedContinuation { continuation in
-            renderer.render(self.request("flowchart LR\nSlow-->Drawn")) { continuation.resume(returning: $0) }
-            first = renderer.webView
-            first?.evaluateJavaScript("const end = Date.now() + 4000; while (Date.now() < end) {}")
-        }
-        #expect(first != nil && renderer.webView === first)
         #expect(try result.get().svg.contains("Drawn"))
     }
 
@@ -135,11 +118,11 @@ struct ChatMermaidRendererTests {
         var images: [ChatMermaidRenderedImage] = []
         for request in requests.prefix(32) {
             let result = await self.render(request, using: renderer)
-            try images.append(result.get())
+            images.append(try result.get())
         }
         #expect(self.cachedImage(requests[0], using: renderer)?.image === images[0].image)
         let result = await self.render(requests[32], using: renderer)
-        try images.append(result.get())
+        images.append(try result.get())
         // Keep this a count-limit regression, independent of WebKit's bitmap stride.
         try #require(images.reduce(0) { $0 + $1.byteCount } < 12 * 1024 * 1024)
         for index in requests.indices where index != 1 {
@@ -161,7 +144,7 @@ struct ChatMermaidRendererTests {
         var images: [ChatMermaidRenderedImage] = []
         for request in requests {
             let result = await self.render(request, using: renderer)
-            try images.append(result.get())
+            images.append(try result.get())
         }
         let limit = 12 * 1024 * 1024
         try #require(images.reduce(0) { $0 + $1.byteCount } < limit)

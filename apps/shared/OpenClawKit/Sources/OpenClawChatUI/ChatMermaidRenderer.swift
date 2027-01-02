@@ -59,7 +59,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     private var active: Job?
     private var timeout: Task<Void, Never>?
     private(set) var webView: WKWebView?
-    var silenceLimit: Duration = .seconds(8)
+    var pageLimit: Duration = .seconds(20)
     private var documentReady = false
     #if DEBUG
     private var traceDocumentID: UUID?
@@ -152,7 +152,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func watch(_ job: Job) {
-        let limit = job.phase == .rendering && !job.hasRestarted ? self.silenceLimit : .seconds(20)
+        let limit = self.pageLimit
         // Native cancellation can replace WebKit even if synchronous diagram
         // layout prevents the JavaScript watchdog from running.
         self.timeout?.cancel()
@@ -197,7 +197,6 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         else { return }
         self.layout(webView, size: CGSize(width: job.request.width, height: 1))
         job.phase = .rendering
-        if !job.hasRestarted { self.watch(job) }
         self.trace("javascript-started", job: job)
         #if DEBUG
         // Return only an entry timestamp; keep the render promise's existing lifetime.
