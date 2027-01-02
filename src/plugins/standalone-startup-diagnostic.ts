@@ -35,26 +35,35 @@ export function collectStandaloneStartupDiagnostics(params: {
     return [];
   }
   const activationSourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
-  const gatewayDefaults = { env, ambientEnvTriggers: "suppress" as const };
-  const { config } = applyPluginAutoEnable({
-    config: params.config,
-    manifestRegistry,
-    ...gatewayDefaults,
-  });
-  const loaderPolicy = normalizePluginsConfig(config.plugins);
-  const planStartup = (plugins: PluginManifestRecord[]) =>
+  const knownFacts = {
+    ambientEnvTriggers: "suppress",
+    preparedAuthProviderIds: new Set<string>(),
+  } as const;
+  const possibleFacts = {
+    ambientEnvTriggers: "allow",
+    workerProviderIds: candidates.flatMap(({ contracts }) => contracts?.workerProviders ?? []),
+  } as const;
+  const resolveConfig = ({ ambientEnvTriggers }: typeof knownFacts | typeof possibleFacts) =>
+    applyPluginAutoEnable({ config: params.config, env, manifestRegistry, ambientEnvTriggers })
+      .config;
+  const planStartup = (
+    facts: typeof knownFacts | typeof possibleFacts,
+    plugins: PluginManifestRecord[] = manifestRegistry.plugins,
+  ) =>
     new Set(
       loadGatewayStartupPluginPlan({
-        config,
+        config: resolveConfig(facts),
         activationSourceConfig,
-        ...gatewayDefaults,
-        preparedAuthProviderIds: new Set(),
+        env,
         workspaceDir,
         metadataSnapshot: { ...metadata, manifestRegistry: { ...manifestRegistry, plugins } },
+        ...facts,
       }).pluginIds,
     );
-  const started = planStartup(manifestRegistry.plugins);
+  const started = planStartup(knownFacts);
+  const possiblyStarted = planStartup(possibleFacts);
   const startedWithIntent = planStartup(
+    knownFacts,
     manifestRegistry.plugins.map((record) =>
       candidates.includes(record)
         ? Object.assign({}, record, {
@@ -63,6 +72,8 @@ export function collectStandaloneStartupDiagnostics(params: {
         : record,
     ),
   );
+  const config = resolveConfig(knownFacts);
+  const loaderPolicy = normalizePluginsConfig(config.plugins);
   return candidates
     .filter(
       ({ id, origin, channels }) =>
@@ -76,12 +87,18 @@ export function collectStandaloneStartupDiagnostics(params: {
           rootConfig: config,
         }).enabled,
     )
-    .map(({ id, manifestPath }) => ({
-      level: "warn",
-      code: "implicit-startup-lost",
-      fixHint: `Edit ${sanitizeForLog(manifestPath)}, then restart the Gateway. See https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
-      pluginId: sanitizeForLog(id),
-      source: sanitizeForLog(manifestPath),
-      message: `Plugin file "${sanitizeForLog(id)}" may not start with the Gateway: its manifest leaves out activation.onStartup, and the config has no other setting that is sure to start it. Without a manifest, an enabled plugin file starts on its own. Set activation.onStartup to true to start it with the Gateway, or to false to rely on other triggers.`,
-    }));
+    .map(({ id, manifestPath }) => {
+      const uncertain = possiblyStarted.has(id);
+      const outcome = uncertain
+        ? "may not start with the Gateway: its manifest leaves out activation.onStartup, and its other triggers depend on details this command cannot check, such as saved sign-ins."
+        : "does not start with the Gateway: its manifest leaves out activation.onStartup, and nothing else in the config starts it.";
+      return {
+        level: uncertain ? "info" : "warn",
+        code: "implicit-startup-lost",
+        fixHint: `Edit ${sanitizeForLog(manifestPath)}, then restart the Gateway. See https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
+        pluginId: sanitizeForLog(id),
+        source: sanitizeForLog(manifestPath),
+        message: `Plugin file "${sanitizeForLog(id)}" ${outcome} Without a manifest, an enabled plugin file starts on its own. Set activation.onStartup to true to start it with the Gateway, or to false to rely on other triggers.`,
+      };
+    });
 }

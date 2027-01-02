@@ -47,14 +47,14 @@ describe("standalone plugin file startup warning", () => {
     config?: OpenClawConfig;
     directory?: boolean;
     envVars?: Record<string, string>;
-    warns: boolean;
+    warns: "warn" | "info" | false;
   }>([
-    { name: "an enabled entry", manifest: {}, warns: true },
-    { name: "an allowlist entry", manifest: {}, plugins: { allow: [id] }, warns: true },
+    { name: "an enabled entry", manifest: {}, warns: "warn" },
+    { name: "an allowlist entry", manifest: {}, plugins: { allow: [id] }, warns: "warn" },
     {
       name: "only a command trigger",
       manifest: { activation: { onCommands: ["policy-check"] } },
-      warns: true,
+      warns: "warn",
     },
     {
       name: "a declared tool that is unavailable",
@@ -66,7 +66,7 @@ describe("standalone plugin file startup warning", () => {
           },
         },
       },
-      warns: true,
+      warns: "warn",
     },
     {
       name: "a declared tool whose stored sign-in is unknown",
@@ -74,7 +74,7 @@ describe("standalone plugin file startup warning", () => {
         contracts: { tools: ["policy_check"] },
         toolMetadata: { policy_check: { authProviders: ["policy-auth"] } },
       },
-      warns: true,
+      warns: "info",
     },
     {
       name: "a declared tool whose sign-in is in the config",
@@ -92,13 +92,18 @@ describe("standalone plugin file startup warning", () => {
       manifest: { channels: ["clickclack"] },
       plugins: { allow: [id] },
       envVars: { CLICKCLACK_BOT_TOKEN: "synthetic" },
-      warns: true,
+      warns: "info",
     },
     {
       name: "only a legacy ID allowlisted, which the loader rejects",
       manifest: { legacyPluginIds: ["old-tool-policy"] },
       plugins: { allow: ["old-tool-policy"] },
       warns: false,
+    },
+    {
+      name: "a worker provider the Gateway may have saved",
+      manifest: { contracts: { workerProviders: ["policy-worker"] } },
+      warns: "info",
     },
     { name: "no manifest", warns: false },
     { name: "onStartup true", manifest: { activation: { onStartup: true } }, warns: false },
@@ -168,7 +173,7 @@ describe("standalone plugin file startup warning", () => {
       warns
         ? [
             expect.objectContaining({
-              level: "warn",
+              level: warns,
               pluginId: id,
               message: expect.stringContaining("its manifest leaves out activation.onStartup"),
             }),

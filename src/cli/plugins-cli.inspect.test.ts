@@ -278,6 +278,30 @@ describe("plugins cli inspect", () => {
     },
   );
 
+  it.each([
+    { flags: [], shown: true },
+    { flags: ["--json"], shown: false },
+  ])("shows startup warnings beside the overview with $flags: $shown", async ({ flags, shown }) => {
+    const plugin = createPluginRecord({ id: "tool-policy" });
+    const message = "its manifest leaves out activation.onStartup";
+    const diagnostic = {
+      level: "warn" as const,
+      code: "implicit-startup-lost" as const,
+      pluginId: plugin.id,
+      message,
+    };
+    snapshot.mockReturnValue({ plugins: [plugin], diagnostics: [diagnostic] });
+    inspectAll.mockReturnValue([createInspectReport({ plugin, diagnostics: [diagnostic] })]);
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await runPluginsCommand(["plugins", "inspect", "--all", ...flags]);
+      const warnings = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+      expect(warnings.includes(message)).toBe(shown);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("keeps package-child inspection static and preserves source paths and disabled reasons", async () =>
     withEnvAsync({ OPENCLAW_HOME: inspectHome }, async () => {
       const pluginId = "openclaw-mem0/core";
