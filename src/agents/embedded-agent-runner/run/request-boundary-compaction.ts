@@ -1,5 +1,9 @@
 import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
-import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import {
+  markCompactedSearchReplay,
+  isToolChoiceCacheNeutral,
+  resolveCompactionThreshold,
+} from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
@@ -1076,7 +1080,7 @@ export function createRequestBoundaryCompaction(params: {
     const compactionError = await compact(
       overWindow || liveHistoryIncomplete
         ? undefined
-        : async (instructions, signal, onProgress) => {
+        : async (instructions, signal, onProgress, cutoffs) => {
             const instruction = {
               role: "user",
               content: [{ type: "text", text: instructions }],
@@ -1098,7 +1102,16 @@ export function createRequestBoundaryCompaction(params: {
                 model,
                 {
                   ...context,
-                  messages: [...context.messages, instruction],
+                  messages: [
+                    ...(cutoffs
+                      ? context.messages.map((message) =>
+                          message.role === "assistant"
+                            ? markCompactedSearchReplay(message, cutoffs)
+                            : message,
+                        )
+                      : context.messages),
+                    instruction,
+                  ],
                 },
                 {
                   ...summaryOptions,

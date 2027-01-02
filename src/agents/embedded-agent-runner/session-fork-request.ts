@@ -475,11 +475,23 @@ export function applySettledTurnRequest(
   if (anchor < 0) {
     return;
   }
-  sendPreparedItems(
-    payload,
-    { prepared, key, sentItems },
-    ownItems.slice(anchor + 1).map((item) => serializeItem(item, keep)),
-  );
+  const changedSearchHistory =
+    api === "anthropic-messages" &&
+    sentItems.some(
+      (item, index) =>
+        isRecord(item) &&
+        item.role === "assistant" &&
+        Array.isArray(item.content) &&
+        item.content.some((block) => isRecord(block) && block.type === "web_search_tool_result") &&
+        serializeItem(item, keep, true) !== serializeItem(ownItems[index], keep, true),
+    );
+  if (!changedSearchHistory) {
+    sendPreparedItems(
+      payload,
+      { prepared, key, sentItems },
+      ownItems.slice(anchor + 1).map((item) => serializeItem(item, keep)),
+    );
+  }
   if (Array.isArray(payload.tools) && payload.tools.length > 0) {
     payload.tool_choice = shape === "object" ? { type: "none" } : "none";
   }

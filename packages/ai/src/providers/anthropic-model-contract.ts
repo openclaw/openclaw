@@ -111,6 +111,18 @@ export function resetLearnedClaudeCodeVersionForTest(): void {
   learnedClaudeCodeVersion = undefined;
 }
 
+export function readRejectedSearchResult(error: unknown) {
+  const payload = readBadRequestPayload(error);
+  if (payload?.type !== "invalid_request_error" || typeof payload.message !== "string") {
+    return undefined;
+  }
+  const match =
+    /^messages\.(\d+)\.content\.(\d+): Invalid `?encrypted_content`? in `?search_result`? block\.?$/u.exec(
+      payload.message,
+    );
+  return match ? { message: Number(match[1]), block: Number(match[2]) } : undefined;
+}
+
 export function isWebSearchDisabledError(error: unknown): boolean {
   const payload = readBadRequestPayload(error);
   return (

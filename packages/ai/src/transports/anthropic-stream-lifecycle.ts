@@ -17,6 +17,7 @@ import {
   isUnsupportedClaudeFastModeError,
   isWebSearchDisabledError,
   raiseClaudeCodeVersionFloor,
+  readRejectedSearchResult,
   readRequiredClaudeCodeVersion,
 } from "../providers/anthropic-model-contract.js";
 import { toAnthropicProgressUpdateText } from "../providers/anthropic-progress-update.js";
@@ -142,6 +143,7 @@ export async function runAnthropicStreamLifecycle(params: {
     ? createDeferredEventBuffer<AssistantMessageEvent>(stream, { markBufferedDeltas: true })
     : undefined;
   let sentMessages = 0;
+  let discardSearchReplay = false;
   try {
     const send = async (retry: {
       version: boolean;
@@ -157,6 +159,7 @@ export async function runAnthropicStreamLifecycle(params: {
         prepared.isOAuthToken,
         prepared.serverSideFallback,
         prepared.claudeCodeVersion,
+        discardSearchReplay,
       );
       const {
         params: body,
@@ -204,6 +207,22 @@ export async function runAnthropicStreamLifecycle(params: {
           hostedSearch,
         };
       } catch (error) {
+        const rejected = readRejectedSearchResult(error);
+        if (rejected && !prewarm && !discardSearchReplay && !prepared.options?.signal?.aborted) {
+          const message = wireBody.messages[rejected.message];
+          const block = Array.isArray(message?.content)
+            ? message.content[rejected.block]
+            : undefined;
+          if (
+            message?.role === "assistant" &&
+            block?.type === "web_search_tool_result" &&
+            Array.isArray(block.content) &&
+            block.content.length > 0
+          ) {
+            discardSearchReplay = true;
+            return send(retry);
+          }
+        }
         if (
           hostedSearch &&
           retry.search &&
@@ -808,14 +827,14 @@ export async function runAnthropicStreamLifecycle(params: {
             partial: output,
           });
         }
-        if (search) {
-          if (terminalStopReason === "pause_turn") {
-            if (!search.entries.length && !output.content.length) {
-              throw new Error("Anthropic paused hosted search without any content to continue");
-            }
-            output.endTurn = false;
+        if (search && terminalStopReason === "pause_turn") {
+          if (!search.entries.length && !output.content.length) {
+            throw new Error("Anthropic paused hosted search without any content to continue");
           }
-          saveSearchReplay(output, search.entries, model, options);
+          output.endTurn = false;
+        }
+        if (search || discardSearchReplay) {
+          saveSearchReplay(output, search?.entries ?? [], model, options, discardSearchReplay);
         }
         refusalBuffer?.flush();
         return stopReasonAt ?? messageStopAt;
@@ -844,7 +863,7 @@ export async function runAnthropicStreamLifecycle(params: {
           ? []
           : output.content.filter((block) => block.type !== "toolCall");
         const rejectedEarlierItem =
-          output.stopReason === "error"
+          output.stopReason === "error" && !(discardSearchReplay && readRejectedSearchResult(error))
             ? readRejectedEarlierMessage(output.errorMessage, sentMessages)
             : undefined;
         if (rejectedEarlierItem) {

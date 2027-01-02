@@ -28,6 +28,43 @@ type SearchBlock = ServerToolUseBlockParam | WebSearchToolResultBlockParam;
 type CitedText = TextBlockParam & { citations: CitationWebSearchResultLocationParam[] };
 type Entry = { index: number; block: SearchBlock | CitedText };
 const replayType = "anthropic-web-search";
+const resetId = "discard-prior-search";
+const compactedId = "discard-through-search";
+function searchRouteKey(state: ProviderReplayState) {
+  return shortHash(
+    JSON.stringify([
+      state.provider,
+      state.api,
+      state.model,
+      state.resolvedModel,
+      state.baseUrlHash,
+      state.sessionHash,
+      state.authProfileHash,
+    ]),
+  );
+}
+export function markCompactedSearchReplay<T extends AssistantHistoryMessage>(
+  message: T,
+  cutoffs: unknown,
+): T {
+  const state = message.providerReplay;
+  if (state?.type !== replayType || !isRecord(cutoffs)) {
+    return message;
+  }
+  const through = cutoffs[searchRouteKey(state)];
+  return typeof through === "number" && message.timestamp <= through
+    ? { ...message, providerReplay: { ...state, id: compactedId } }
+    : message;
+}
+export function anthropicSearchRecovery(reply: {
+  providerReplay?: ProviderReplayState;
+  timestamp?: number;
+}) {
+  const state = reply.providerReplay;
+  return state?.type === replayType && state.id === resetId && reply.timestamp !== undefined
+    ? { [searchRouteKey(state)]: reply.timestamp }
+    : undefined;
+}
 const errors = new Set<string>([
   "invalid_tool_input",
   "unavailable",
@@ -219,11 +256,13 @@ export function saveSearchReplay(
   entries: Entry[],
   model: Model,
   options?: ReplayOptions,
+  reset = false,
 ) {
-  if (entries.length || output.endTurn === false) {
+  if (reset || entries.length || output.endTurn === false) {
     output.providerReplay = {
       v: 1,
       type: replayType,
+      ...(reset ? { id: resetId } : {}),
       ...scope(model, options),
       data: JSON.stringify(entries),
     };
@@ -260,6 +299,7 @@ export function sanitizeAnthropicSearchReplay(
   return {
     v: 1,
     type: replayType,
+    ...(value.id === resetId || value.id === compactedId ? { id: value.id } : {}),
     data: JSON.stringify(entries),
     provider: value.provider,
     api: ANTHROPIC_MESSAGES_API,
@@ -272,7 +312,7 @@ export function sanitizeAnthropicSearchReplay(
       : {}),
   };
 }
-export function restoreSearchReplay(
+function matchedSearchReplayState(
   message: AssistantHistoryMessage,
   model: Model,
   options?: ReplayOptions,
@@ -296,6 +336,17 @@ export function restoreSearchReplay(
     state.resolvedModel !== current.resolvedModel ||
     state.authProfileHash !== current.authProfileHash
   ) {
+    return undefined;
+  }
+  return state;
+}
+export function restoreSearchReplay(
+  message: AssistantHistoryMessage,
+  model: Model,
+  options?: ReplayOptions,
+) {
+  const state = matchedSearchReplayState(message, model, options);
+  if (!state) {
     return undefined;
   }
   const entries = parseEntries(state.data);
@@ -324,6 +375,58 @@ export function restoreSearchReplay(
     }
   }
   return { before, text };
+}
+
+export function searchReplayWindow(
+  messages: Context["messages"],
+  model: Model,
+  options: ReplayOptions | undefined,
+  discard: boolean,
+) {
+  const boundary = discard
+    ? messages.length
+    : messages.findLastIndex(
+        (msg) =>
+          msg.role === "assistant" &&
+          (msg.providerReplay?.id === resetId || msg.providerReplay?.id === compactedId) &&
+          matchedSearchReplayState(msg, model, options) !== undefined,
+      );
+  const last = messages[boundary];
+  const start =
+    last?.role === "assistant" && last.providerReplay?.id === compactedId ? boundary + 1 : boundary;
+  const pending = new Map<number, NonNullable<ReturnType<typeof restoreSearchReplay>>>();
+  const completed = new Set<string>();
+  for (let i = start - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role === "user") {
+      break;
+    }
+    if (msg?.role !== "assistant") {
+      continue;
+    }
+    const replay = restoreSearchReplay(msg, model, options);
+    if (!replay) {
+      continue;
+    }
+    replay.text.clear();
+    for (const group of replay.before.values()) {
+      for (const block of group) {
+        if (block.type === "web_search_tool_result") {
+          completed.add(block.tool_use_id);
+        }
+      }
+    }
+    for (const [index, group] of replay.before) {
+      const uses = group.filter(
+        (block) => block.type === "server_tool_use" && !completed.has(block.id),
+      );
+      replay.before.set(index, uses);
+      if (uses.length) {
+        pending.set(i, replay);
+      }
+    }
+  }
+  return { start, pending };
 }
 
 export function restorePausedSearchReplay(

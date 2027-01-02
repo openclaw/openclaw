@@ -550,13 +550,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
     const bound =
       (request: CheckpointRequest): CheckpointRequest =>
-      (instruction, signal, onProgress) =>
+      (instruction, signal, onProgress, cutoffs) =>
         checkpointSummaryRequest.run(true, () =>
           timeoutMs === undefined
-            ? request(instruction, signal, onProgress)
+            ? request(instruction, signal, onProgress, cutoffs)
             : compactWithSafetyTimeout(
                 (timeoutSignal, resetTimeout) =>
-                  request(instruction, timeoutSignal ?? signal, resetTimeout),
+                  request(instruction, timeoutSignal ?? signal, resetTimeout, cutoffs),
                 timeoutMs,
                 { abortSignal: signal, deadlineAt },
               ),
@@ -649,7 +649,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       // Price the rebuilt request only on a cache miss. A fixed proxy override can
       // outlive the smaller summary cap. Keep the same history cut across retries.
       let coldRequest: CheckpointRequest | undefined;
-      const cold: CheckpointRequest = async (instruction, signal, onProgress) => {
+      const cold: CheckpointRequest = async (instruction, signal, onProgress, cutoffs) => {
         if (!coldRequest) {
           const resolveRequestLimits = async (maxTokens: number) => {
             const transport = readCompactionOutputLimit(
@@ -708,7 +708,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),
           });
         }
-        return coldRequest(instruction, signal, onProgress);
+        return coldRequest(instruction, signal, onProgress, cutoffs);
       };
       compactionResult = await runCheckpointCompaction({
         preparation,

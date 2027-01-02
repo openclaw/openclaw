@@ -4,6 +4,7 @@ import {
   retireRuntimeContextPromptUpdate,
 } from "../../operator-messages.js";
 import type { AgentMessage } from "../../types.js";
+import { parseCompactionDetails } from "../compaction/compaction-details.js";
 import {
   createBranchSummaryMessage,
   createCompactionSummaryMessage,
@@ -66,8 +67,18 @@ export function projectSessionEntryMessage(entry: SessionTreeEntry): AgentMessag
       );
     case "branch_summary":
       return createBranchSummaryMessage(entry.summary, entry.fromId, entry.timestamp);
-    case "compaction":
-      return createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp);
+    case "compaction": {
+      const message = createCompactionSummaryMessage(
+        entry.summary,
+        entry.tokensBefore,
+        entry.timestamp,
+      );
+      const searchReplayCutoffs = parseCompactionDetails(entry.details)?.searchReplayCutoffs;
+      if (searchReplayCutoffs) {
+        message.details = { searchReplayCutoffs };
+      }
+      return message;
+    }
     default:
       return undefined;
   }

@@ -5,7 +5,11 @@ import {
   captureAnthropicExchange,
   context as clientToolContext,
 } from "../provider-transport-parity.test-support.js";
-import { restorePausedSearchReplay } from "./anthropic-search-replay.js";
+import {
+  anthropicSearchRecovery,
+  markCompactedSearchReplay,
+  restorePausedSearchReplay,
+} from "./anthropic-search-replay.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
   anthropicContentBlockDelta as delta,
@@ -54,6 +58,7 @@ const call = async (
   baseUrl = model.baseUrl,
   sessionId = "same",
   api: Model["api"] = model.api,
+  cachePrewarm?: true,
 ) => {
   const stream = await createAnthropicMessagesTransportStreamFn()(
     { ...model, baseUrl, api },
@@ -62,6 +67,7 @@ const call = async (
       {
         apiKey: "fixture",
         sessionId,
+        cachePrewarm,
         onPayload: (payload: unknown) =>
           Object.assign({}, payload, {
             tools: [{ type: "web_search_20250305", name: "web_search" }],
@@ -81,6 +87,13 @@ function sentHistory() {
   return JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body)).messages[1]
     ?.content;
 }
+const reject =
+  (message: string, status = 400) =>
+  () =>
+    Response.json({ type: "error", error: { type: "invalid_request_error", message } }, { status });
+const invalidResult = (index: number) =>
+  reject(`messages.1.content.${index}: Invalid \`encrypted_content\` in \`search_result\` block`);
+const invalid = invalidResult(1);
 function respond(blocks: Record<string, unknown>[]) {
   fixture.guardedFetchMock.mockResolvedValueOnce(
     createSseResponse([
@@ -133,6 +146,11 @@ it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
       result,
       { type: "text", text: "A fact.", citations: [citation] },
     ]);
+    fixture.guardedFetchMock.mockResolvedValueOnce(invalidResult(2)());
+    const before = fixture.guardedFetchMock.mock.calls.length;
+    const prewarm = await call(history, vi.fn(), model.baseUrl, "same", api, true);
+    expect(prewarm.message.stopReason).toBe("error");
+    expect(fixture.guardedFetchMock.mock.calls).toHaveLength(before + 1);
     for (const [baseUrl, session] of [
       ["https://other.test/v1", "same"],
       [model.baseUrl, "different"],
@@ -145,7 +163,7 @@ it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
     }
   },
 );
-it("retains SDK-streamed search blocks and initial citations for a managed follow-up", async () => {
+it("replays hosted search until rejected, then retains the answer and source links", async () => {
   const tools = [{ type: "web_search_20250305", name: "web_search" }];
   const events = [
     anthropicMessageStart({ id: "msg_sdk" }),
@@ -187,6 +205,53 @@ it("retains SDK-streamed search blocks and initial citations for a managed follo
     if (!supportsTools) {
       expect(requests[0]?.payload).not.toHaveProperty("tools");
     }
+  }
+  const messages = [question, terminal, question];
+  for (const profile of ["provider", "transport"] as const) {
+    const follow = {
+      sessionId: input.sessionId,
+      cacheRetention: input.cacheRetention,
+      context: { messages },
+      onPayloadPatch: profile === "provider" ? input.onPayloadPatch : undefined,
+    };
+    const recovered = await captureAnthropicExchange(profile, {
+      ...follow,
+      leadingResponses: [invalid],
+      ...(profile === "provider" ? { events } : {}),
+    });
+    expect(recovered.terminal.stopReason).toBe("stop");
+    expect(recovered.requests).toHaveLength(2);
+    expect(recovered.requests[0]?.payload.messages).toContainEqual(
+      expect.objectContaining({ content: expect.arrayContaining([result]) }),
+    );
+    const visible = { role: "assistant", content: terminal.content };
+    expect(recovered.requests[1]?.payload.messages).toEqual([
+      { role: "user", content: question.content },
+      visible,
+      { role: "user", content: question.content },
+    ]);
+    const shortened = {
+      ...recovered.terminal,
+      content: [{ type: "text" as const, text: "Shortened." }],
+    };
+    const next = await captureAnthropicExchange(profile, {
+      ...follow,
+      context: { messages: structuredClone([...messages, shortened, question]) },
+    });
+    expect(next.requests[0]?.payload.messages).toContainEqual(visible);
+    const failed = await captureAnthropicExchange(profile, {
+      ...follow,
+      leadingResponses: [invalid, invalid],
+    });
+    expect(failed.requests).toHaveLength(2);
+    expect(failed.terminal.stopReason).toBe("error");
+    expect(failed.terminal.rejectedEarlierItem).toBeUndefined();
+    const other = await captureAnthropicExchange(profile, {
+      ...follow,
+      leadingResponses: [reject("messages.1.content.1: Invalid input")],
+    });
+    expect(other.requests).toHaveLength(1);
+    expect(other.terminal.stopReason).toBe("error");
   }
 });
 
@@ -270,13 +335,6 @@ it.each(["provider", "transport"] as const)(
   "keeps ordinary chat working when the organization disables hosted search (%s)",
   async (profile) => {
     const tool = { name: "web_search", type: "web_search_20250305" };
-    const reject =
-      (message: string, status = 400) =>
-      () =>
-        Response.json(
-          { type: "error", error: { type: "invalid_request_error", message } },
-          { status },
-        );
     const disabled = reject("Web search is not enabled for your organization.");
     const onPayloadPatch = (payload: Record<string, unknown>) => {
       payload.tools = [...(Array.isArray(payload.tools) ? payload.tools : []), tool];
@@ -341,6 +399,29 @@ it.each(["provider", "transport"] as const)(
         content: [use, result, unfinished, { type: "text", text: "Searching." }],
       },
     ]);
+    const resumed = await captureAnthropicExchange(profile, {
+      cacheRetention: "none",
+      onPayloadPatch,
+      context: { messages: history },
+      leadingResponses: [invalid],
+    });
+    expect(resumed.requests[1]?.payload.messages).toEqual([
+      { role: "user", content: question.content },
+      { role: "assistant", content: [unfinished, { type: "text", text: "Searching." }] },
+    ]);
+    const cutoffs = anthropicSearchRecovery(resumed.terminal);
+    const otherRoute = structuredClone(paused.terminal);
+    if (!otherRoute.providerReplay) {
+      throw new Error("Missing paused search replay");
+    }
+    otherRoute.providerReplay.authProfileHash = "other";
+    expect(markCompactedSearchReplay(otherRoute, cutoffs)).toBe(otherRoute);
+    const retained = await captureAnthropicExchange(profile, {
+      cacheRetention: "none",
+      onPayloadPatch,
+      context: { messages: [question, markCompactedSearchReplay(paused.terminal, cutoffs)] },
+    });
+    expect(retained.requests[0]?.payload.messages).toEqual(resumed.requests[1]?.payload.messages);
     const ordinary = await captureAnthropicExchange(profile, {
       cacheRetention: "none",
       onPayloadPatch,
