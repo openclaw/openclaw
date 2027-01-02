@@ -450,9 +450,9 @@ export function assertRecordingLeaf(
           }).as("facts"),
         )
         .where("session_id", "=", sessionId)
-        .where("seq", ">", anchor.seq)
+        .where("seq", ">=", anchor.seq)
         .orderBy("seq", "asc")
-        .limit(PREPARED_ASSISTANT_MAX_NEWER_MESSAGES + 1),
+        .limit(PREPARED_ASSISTANT_MAX_NEWER_MESSAGES + 2),
     );
     for (const row of rows) {
       const facts: unknown = JSON.parse(row.facts);

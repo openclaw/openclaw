@@ -221,6 +221,12 @@ it("checks the original recording leaf on both fresh writes but not an accepted 
       data: { timestamp: 102 },
     }),
   ).toMatchObject({ ok: true, value: true });
+  await expect(
+    stage("different", { recordingLeaf: { leaf: "answer", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const afterReply = await stage("after-reply", {
+    recordingLeaf: { leaf: "answer", runId: "turn" },
+  });
   const first = await append(message("clip"), target);
   expect(first.appended).toBe(true);
   await expect(append(message("clip"), { recordingLeaf: "original" })).resolves.toMatchObject({
@@ -230,7 +236,7 @@ it("checks the original recording leaf on both fresh writes but not an accepted 
   await expect(stage("queued", target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("empty", { recordingLeaf: null })).rejects.toThrow("active-leaf-changed");
   const valid = await stage("queued", { recordingLeaf: first.messageId });
-  expect(await pendingInputs()).toMatchObject(pendingPage([duringReply, valid]));
+  expect(await pendingInputs()).toMatchObject(pendingPage([duringReply, afterReply, valid]));
 });
 
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {

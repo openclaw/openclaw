@@ -7,34 +7,31 @@ import { resolveSessionTranscriptActiveLeafEntryId } from "./transcript-tree.js"
 export function assertRecordingTarget(
   target: RecordingLeaf,
   tail: string | null,
-  after: (leaf: string) => Iterable<unknown>,
+  from: (leaf: string) => Iterable<unknown>,
 ) {
   const leaf = target && typeof target === "object" ? target.leaf : target;
   if (leaf === tail) {
     return;
   }
   if (target && typeof target === "object" && tail) {
-    let parent = target.leaf;
+    let parent: string | undefined;
     let count = 0;
     let replied = false;
-    for (const event of after(parent)) {
-      if (
-        !isRecord(event) ||
-        typeof event.id !== "string" ||
-        event.parentId !== parent ||
-        ++count > PREPARED_ASSISTANT_MAX_NEWER_MESSAGES
-      ) {
+    for (const event of from(target.leaf)) {
+      if (!isRecord(event) || typeof event.id !== "string") {
         throw new Error("active-leaf-changed");
       }
-      if (event.type === "message") {
-        const message = event.message;
-        if (
-          !isRecord(message) ||
-          (message.role !== "assistant" && message.role !== "toolResult") ||
-          readSessionTranscriptRunId(message) !== target.runId
-        ) {
+      const message =
+        event.type === "message" && isRecord(event.message) ? event.message : undefined;
+      const sameRun = message && readSessionTranscriptRunId(message) === target.runId;
+      if (parent === undefined) {
+        if (event.id !== target.leaf) {
           throw new Error("active-leaf-changed");
         }
+        replied = Boolean(sameRun && message.role === "assistant");
+      } else if (event.parentId !== parent || ++count > PREPARED_ASSISTANT_MAX_NEWER_MESSAGES) {
+        throw new Error("active-leaf-changed");
+      } else if (sameRun && (message.role === "assistant" || message.role === "toolResult")) {
         replied = true;
       } else if (
         !replied ||
@@ -64,7 +61,7 @@ export function assertMemoryRecordingLeaf(
       const index = events.findLastIndex((event) => isRecord(event) && event.id === leaf);
       return index < 0
         ? []
-        : events.slice(index + 1, index + PREPARED_ASSISTANT_MAX_NEWER_MESSAGES + 2);
+        : events.slice(index, index + PREPARED_ASSISTANT_MAX_NEWER_MESSAGES + 2);
     },
   );
 }
