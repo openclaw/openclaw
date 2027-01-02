@@ -37,15 +37,60 @@ function probeDuplicateParagraphs(text: string): string {
   return createDuplicateParagraphProjector("probe")({ text, delta: null }).text;
 }
 
-const proseBoundary = /[\0\r`~<>|\x5b\x5d]|\n(?!\n|\p{L})/u;
+type ProseState = "line" | "break";
 
-function endsInProse(text: string, regions: CodeRegions) {
-  const start = text.lastIndexOf("\n") + 1;
-  if (start < 2 || text[start - 2] !== "\n" || start < (regions.at(-1)?.end ?? 0)) {
-    return false;
+const proseForbidden = /[\0\r`~<>|\x5b\x5d]/u;
+const proseLineStart = /^\p{L}/u;
+
+function advanceProseState(state: ProseState, chunk: string): ProseState | undefined {
+  if (!chunk) {
+    return state;
   }
-  const line = text.slice(start);
-  return /^\p{L}/u.test(line) && !proseBoundary.test(line);
+  if (proseForbidden.test(chunk)) {
+    return undefined;
+  }
+  let cursor = 0;
+  let current: ProseState = state;
+  while (cursor < chunk.length) {
+    if (current === "break") {
+      while (cursor < chunk.length && chunk[cursor] === "\n") {
+        cursor += 1;
+      }
+      if (cursor === chunk.length) {
+        return "break";
+      }
+      if (!proseLineStart.test(chunk.slice(cursor))) {
+        return undefined;
+      }
+    }
+    const nextBreak = chunk.indexOf("\n", cursor);
+    if (nextBreak < 0) {
+      return "line";
+    }
+    cursor = nextBreak + 1;
+    current = "break";
+  }
+  return current;
+}
+
+function initialProseState(text: string, regions: CodeRegions): ProseState | undefined {
+  const lastEnd = regions.at(-1)?.end ?? 0;
+  if (text.endsWith("\n\n") && !text.endsWith("\r\n\n") && text.length - 2 >= lastEnd) {
+    return "break";
+  }
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "\n") {
+    end -= 1;
+  }
+  const blank = text.lastIndexOf("\n\n", end - 1);
+  if (blank < 0) {
+    return undefined;
+  }
+  const start = blank + 2;
+  if (start < lastEnd) {
+    return undefined;
+  }
+  return advanceProseState("break", text.slice(start));
 }
 
 function createRegionScans(): RegionScans {
@@ -81,20 +126,25 @@ export function createProtectedParagraphProbe() {
     const tail = text.slice(
       Math.max(last?.end ?? 0, text.lastIndexOf("\n") + 1, text.lastIndexOf("\r") + 1),
     );
-    const plain = endsInProse(text, ranges);
+    let proseState = initialProseState(text, ranges);
     let source = text;
     const extend =
-      !duplicate && (last || plain) && tail.trim() && !markerOnlyLine.test(tail.trimEnd())
+      !duplicate &&
+      (last || proseState !== undefined) &&
+      (proseState !== undefined || (tail.trim() && !markerOnlyLine.test(tail.trimEnd())))
         ? (delta: string) => {
-            if (
-              plain
-                ? proseBoundary.test(delta)
-                : /[\r\n\0]/u.test(delta) ||
-                  !canReuseMarkdownOwnershipForAppend(source, delta, ownership)
+            if (proseState !== undefined) {
+              const nextState = advanceProseState(proseState, delta);
+              if (nextState === undefined) {
+                return false;
+              }
+              proseState = nextState;
+            } else if (
+              /[\r\n\0]/u.test(delta) ||
+              !canReuseMarkdownOwnershipForAppend(source, delta, ownership)
             ) {
               return false;
-            }
-            if (!plain) {
+            } else {
               source += delta;
             }
             masked += delta;
@@ -408,7 +458,7 @@ export function createDuplicateParagraphProjector(
         append: ReturnType<typeof projectPlain>["append"];
         length: number;
         collapsed: boolean;
-        plain: boolean;
+        proseState: ProseState | undefined;
       }
     | undefined;
   const resolveRanges = (value: string, { regions, definitions } = resolveRegions(value)) =>
@@ -416,13 +466,15 @@ export function createDuplicateParagraphProjector(
   const projectProtected = (value: string, ranges = resolveRanges(value)) => {
     const projected = projectPlain(value, ranges);
     const last = ranges.at(-1);
+    const proseState = initialProseState(value, ranges);
     protectedProse =
-      (!last?.block || last.end < value.length - pending.length) && !/[\r\n]/u.test(pending)
+      (!last?.block || last.end < value.length - pending.length) &&
+      (proseState !== undefined || !/[\r\n]/u.test(pending))
         ? {
             append: projected.append,
             length: value.length,
             collapsed: projected.text !== value,
-            plain: endsInProse(value, ranges),
+            proseState,
           }
         : undefined;
     return projected.text;
@@ -451,7 +503,15 @@ export function createDuplicateParagraphProjector(
       separator = boundary[0];
       appended = input.text;
     }
-    const plain = protectedProse?.plain === true && !proseBoundary.test(appended);
+    const proseChunk =
+      protectedProse && protectedProse.length !== previousSource.length
+        ? input.text.slice(protectedProse.length)
+        : appended;
+    const nextProseState =
+      protectedProse?.proseState !== undefined
+        ? advanceProseState(protectedProse.proseState, proseChunk)
+        : undefined;
+    const plain = nextProseState !== undefined;
     let completedParagraph = false;
     let added = "";
     const probe = codeProbeTail === undefined ? input.text : codeProbeTail + appended;
@@ -666,12 +726,8 @@ export function createDuplicateParagraphProjector(
           !/[\r\n\0]/u.test(appended) &&
           (ownership || canReuseMarkdownOwnershipForAppend(previousSource, appended))))
     ) {
-      const chunk =
-        protectedProse.length === previousSource.length
-          ? appended
-          : input.text.slice(protectedProse.length);
-      const next = protectedProse.append(input.text, chunk);
-      protectedProse.plain = plain;
+      const next = protectedProse.append(input.text, proseChunk);
+      protectedProse.proseState = nextProseState;
       delta = next.delta;
       text = next.text;
       protectedProse.length = input.text.length;

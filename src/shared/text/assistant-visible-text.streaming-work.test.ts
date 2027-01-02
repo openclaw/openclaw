@@ -9,7 +9,12 @@ import {
   sanitizeAssistantVisibleStreamText,
 } from "../../agents/embedded-agent-utils.js";
 import { assistantVisibleTextFilters } from "./assistant-visible-text.js";
-import { canReuseMarkdownOwnership, findCodeOwnership } from "./code-regions.js";
+import {
+  canReuseMarkdownOwnership,
+  canReuseMarkdownOwnershipForAppend,
+  createCodeRegionResolver,
+  findCodeOwnership,
+} from "./code-regions.js";
 import { expectPrefixParity, regexWork, streamChunks } from "./streaming.test-support.js";
 import { createTextProjection, duplicateParagraphTextFilter } from "./text-projection.js";
 
@@ -254,7 +259,7 @@ it("releases buffered block whitespace when a nested marker starts indented code
   expect(block.append("\u00a0")).toEqual({ text: prefix + delta, delta });
 });
 
-it.each([["abcd"], ["word. "], ["word", ".", " "]])(
+it.each([["abcd"], ["word. "], ["word", ".", " "], ["\n", "Next word."]])(
   "bounds Markdown work as prose grows after images in ordered lists %#",
   (...chunks) => {
     const prefix = "    log\n2. Build\n\nProse.\n\n    log2\n\n~~~text\n\nEcho\n\nEcho\n\n~~~\n\n";
@@ -284,6 +289,54 @@ it.each([["abcd"], ["word. "], ["word", ".", " "]])(
     expect(replace.mock.calls.some(([value]) => value.includes("2. Build"))).toBe(false);
   },
 );
+
+it("keeps settled fenced code out of shared resolver scans for adjacent prose", () => {
+  const resolve = createCodeRegionResolver();
+  const fence = "```text\n" + "const line = 1234567890;\n".repeat(400) + "```";
+  let tail = "Next";
+  expect(resolve(`${fence}\n${tail}`)).toEqual([{ start: 0, end: fence.length, block: true }]);
+  const before = markdownOwnershipWork.scannedCharacters;
+  let expectedTailCharacters = 0;
+  for (let i = 0; i < 64; i++) {
+    tail += " word";
+    expectedTailCharacters += tail.length;
+    expect(resolve(`${fence}\n${tail}`)).toEqual([{ start: 0, end: fence.length, block: true }]);
+  }
+  expect(markdownOwnershipWork.scannedCharacters - before).toBe(expectedTailCharacters);
+});
+
+it("keeps long definition scans off ordinary apostrophes after unresolved images", () => {
+  const stream = createTextProjection([duplicateParagraphTextFilter]);
+  const initial = "Ready.\n\nReady.\n\n![label `x`][missing] " + "word ".repeat(500);
+  const expectedBase = initial.replace("Ready.\n\nReady.", "Ready.");
+  expect(stream.append(initial).text).toBe(expectedBase.trimEnd());
+  const ownership = findCodeOwnership(initial);
+  const before = markdownOwnershipWork.scannedCharacters;
+  using replace = vi.spyOn(RegExp.prototype, Symbol.replace);
+  using slice = vi.spyOn(String.prototype, "slice");
+  let source = initial;
+  let tail = "";
+  for (let i = 0; i < 64; i++) {
+    const chunk = "it's fine ";
+    expect(canReuseMarkdownOwnershipForAppend(source, chunk, ownership)).toBe(true);
+    source += chunk;
+    tail += chunk;
+    const expected = (expectedBase + tail).trimEnd();
+    const delta = expected.slice(stream.text.length);
+    expect(stream.append(chunk)).toEqual({ text: expected, delta });
+  }
+  expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+  expect(replace.mock.calls.some(([value]) => value.includes("missing"))).toBe(false);
+  expect(
+    slice.mock.results.some(
+      (entry) =>
+        entry.type === "return" &&
+        typeof entry.value === "string" &&
+        entry.value.length > 2100 &&
+        entry.value.includes("![label `x`][missing]"),
+    ),
+  ).toBe(false);
+});
 
 it.each(["~~~text\nlog\n~~~\n\n", "[x](u)\n\n`lit`\n\n"])(
   "buffers whitespace without rescanning settled prose %#",

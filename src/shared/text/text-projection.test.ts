@@ -326,15 +326,36 @@ it("resolves image references when a split definition title closes after the lis
   expectUpdate(stream.append('"'), first + title + '"', null);
 });
 
-it.each(['"', "'"])("rechecks image references after a long title closes with %s", (quote) => {
+it.each([
+  ['"', '"'],
+  ["'", "'"],
+  ["(", ")"],
+])("rechecks image references after a long title closes with %s", (open, close) => {
   const first = "~~~text\n\nEcho\n\nEcho\n\n~~~\n\n![label `a  b`][id]";
   const pair = first + "\n\n![label `a b`][id]";
-  const title = "\n\n[id]: /image " + quote;
+  const title = "\n\n[id]: /image " + open;
   const content = "x".repeat(2100);
   const stream = project(text.duplicateParagraphTextFilter);
   expectUpdate(stream.append(pair + title), pair + title);
   expectUpdate(stream.append(content), pair + title + content, content);
-  expectUpdate(stream.append(quote), first + title + content + quote, null);
+  expectUpdate(stream.append(close), first + title + content + close, null);
+});
+
+it("rechecks Markdown structure after a separately streamed soft line break", () => {
+  const first = "    log\n2. Build\n\nReady.\n\n![label `a  b`][id]";
+  const source = first.replace("Ready.", "Ready.\n\nReady.") + "\n\n![label `a b`][id]\n\nNext ";
+  const expectedBefore = first + "\n\n![label `a b`][id]\n\nNext";
+  const stream = project(text.duplicateParagraphTextFilter);
+  expect(stream.append(source).text).toBe(expectedBefore);
+  expectUpdate(stream.append("\n"), expectedBefore, "");
+  expectUpdate(stream.append("Next word."), expectedBefore + " \nNext word.", " \nNext word.");
+  expectUpdate(stream.append("\n"), expectedBefore + " \nNext word.", "");
+  expectUpdate(stream.append("\n"), expectedBefore + " \nNext word.", "");
+  expectUpdate(
+    stream.append("[id]: /image"),
+    first + "\n\nNext \nNext word.\n\n[id]: /image",
+    null,
+  );
 });
 
 it.each(["1", "- 1", "1. - 1"])("preserves indented code after a split %s) marker", (marker) => {
