@@ -1,9 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { EDITOR_IDS, EDITOR_LABELS } from "../lib/editor-links.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createTimeout } from "../lib/reactive/timers.ts";
 import { resolveSessionRowTitle } from "../lib/session-display.ts";
 import { formatSessionSnoozeWakeTime, isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
@@ -200,18 +201,8 @@ export function useSessionMenuEntries(
       appearance.prepare();
     }
   }
-  let chatSearchTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(chatSearchTimer));
-  const searchChats = (query: string) => {
-    setGroupQuery(query);
-    clearTimeout(chatSearchTimer);
-    chatSearchTimer = setTimeout(() => actions.loadHandOverTargets(query.trim()), 200);
-  };
-  const searchEntry = (
-    id: string,
-    label: () => string,
-    onQueryChange: (query: string) => void = setGroupQuery,
-  ) =>
+  const chatSearch = createTimeout(() => actions.loadHandOverTargets(groupQuery().trim()), 200);
+  const searchEntry = (id: string, label: () => string, onSearch?: () => void) =>
     content(
       id,
       <div
@@ -223,7 +214,10 @@ export function useSessionMenuEntries(
           query={groupQuery()}
           controlRef={() => options.controls?.ref()}
           inputProps={{ "data-search": "", "data-form-control": "" }}
-          onQueryChange={onQueryChange}
+          onQueryChange={(query) => {
+            setGroupQuery(query);
+            onSearch?.();
+          }}
         />
       </div>,
     );
@@ -231,7 +225,7 @@ export function useSessionMenuEntries(
   const chatSearchEntry = searchEntry(
     "chats-search",
     () => t("sessionsView.searchChats"),
-    searchChats,
+    () => chatSearch.schedule(),
   );
   const noMatches = (id: string, label: string) =>
     content(
@@ -251,7 +245,7 @@ export function useSessionMenuEntries(
       .map((row) => ({ key: row.key, label: resolveSessionRowTitle(row) }));
     const matches = targets.filter((target) => matchesQuery(target.label));
     return [
-      ...(targets.length > GROUP_SEARCH_MIN_COUNT ? [chatSearchEntry] : []),
+      ...(targets.length > GROUP_SEARCH_MIN_COUNT || actions.hasMoreChats ? [chatSearchEntry] : []),
       ...(matches.length
         ? matches.map((target) => ({
             id: `hand-over:${encodeURIComponent(target.key)}`,

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createSignal, flush, Show } from "solid-js";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationContext } from "../../../app/context.ts";
 import {
@@ -147,17 +147,18 @@ it("lists the chats of the source chat's agent and searches the older ones", asy
       if (params.agentId !== "helper") {
         return sessionsResult([row("Main chat", "main")], 1);
       }
-      return sessionsResult(
-        params.search
-          ? [row("Old supervisor")]
-          : Array.from({ length: 10 }, (_, index) => row(`Recent ${index}`)),
-        1,
-      );
+      return params.search
+        ? sessionsResult([row("Old supervisor")], 1)
+        : {
+            ...sessionsResult([row("Recent 0"), row("Recent 1")], 1),
+            totalCount: 300,
+            hasMore: true,
+            nextOffset: 200,
+          };
     }),
   );
   gateway.publish({ hello: gatewayHelloForMethods(["sessions.patch", "sessions.list"]) });
   const sessions = createTestSessionCapability(gateway.gateway);
-  onTestFinished(() => sessions.dispose());
   await sessions.refresh({ agentId: "main", force: true });
   const context = createContext(gateway.gateway, sessions);
   const { menu } = await menuFixture(true, "Alpha", context);
@@ -167,7 +168,7 @@ it("lists the chats of the source chat's agent and searches the older ones", asy
   const before = lists.length;
   menu.querySelector<HTMLButtonElement>('[value="compact:open-hand-over"]')!.click();
   flush();
-  await waitForSolid(() => expect(menu.textContent).toContain("Recent 9"));
+  await waitForSolid(() => expect(menu.textContent).toContain("Recent 1"));
   expect(menu.textContent).not.toContain("Main chat");
   expect(lists.slice(before)).toEqual([expect.objectContaining({ agentId: "helper" })]);
 
@@ -177,7 +178,7 @@ it("lists the chats of the source chat's agent and searches the older ones", asy
     search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   }
   await vi.waitFor(() => expect(menu.textContent).toContain("Old supervisor"));
-  expect(menu.textContent).not.toContain("Recent 9");
+  expect(menu.textContent).not.toContain("Recent 1");
   expect(lists.slice(before + 1)).toEqual([
     expect.objectContaining({ agentId: "helper", search: "Old super", searchTitlesOnly: true }),
   ]);

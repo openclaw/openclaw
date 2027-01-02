@@ -111,8 +111,12 @@ export type SessionMenuActionsState = {
 export class SessionMenuActions {
   private readonly context = useOptionalApplication();
   private readonly gateway = this.context ? projectGateway(this.context.gateway) : undefined;
-  private readonly agentChats = this.handOverList();
-  private readonly foundChats = this.handOverList();
+  private readonly agentChats =
+    this.context &&
+    projectSessionList({ sessions: this.context.sessions, scope: { includeGlobal: false } });
+  private readonly foundChats =
+    this.context &&
+    projectSessionList({ sessions: this.context.sessions, scope: { includeGlobal: false } });
   readonly advanced;
   openCustomSnooze?: () => void;
   customSnoozeKeydown?: (event: KeyboardEvent) => boolean;
@@ -172,11 +176,8 @@ export class SessionMenuActions {
     return row !== undefined && !isCronSessionDisplayKey(row.key) && this.canMove(row);
   }
 
-  private handOverList() {
-    return (
-      this.context &&
-      projectSessionList({ sessions: this.context.sessions, scope: { includeGlobal: false } })
-    );
+  get hasMoreChats(): boolean {
+    return this.agentChats?.read().pagination?.hasMore === true;
   }
 
   loadHandOverTargets(search = ""): void {
