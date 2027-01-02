@@ -391,10 +391,9 @@ describe("monitorLineProvider lifecycle", () => {
         const delivery = expectDefined(resolvedTurn(), "LINE inbound turn").delivery;
         if (consumeToken) {
           const { deliverLineAutoReply } = await import("./auto-reply-delivery.js");
-          vi.mocked(deliverLineAutoReply).mockResolvedValueOnce({
-            status: "delivered",
-            replyTokenUsed: true,
-            visibleReplySent: true,
+          vi.mocked(deliverLineAutoReply).mockImplementationOnce(async ({ claimReplyToken }) => {
+            claimReplyToken?.();
+            return { status: "delivered", visibleReplySent: true };
           });
           await expectDefined(delivery.deliver, "LINE direct delivery")(
             { text: "first block" },
@@ -420,7 +419,6 @@ describe("monitorLineProvider lifecycle", () => {
       const { deliverLineAutoReply } = await import("./auto-reply-delivery.js");
       vi.mocked(deliverLineAutoReply).mockResolvedValueOnce({
         status: "delivered",
-        replyTokenUsed: true,
         visibleReplySent: true,
       });
       const delivery = expectDefined(resolvedTurn(), "LINE inbound turn").delivery;

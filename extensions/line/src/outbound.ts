@@ -11,11 +11,15 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveOutboundMediaAccess } from "openclaw/plugin-sdk/outbound-media";
 import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
+import { resolveDefaultLineAccountId } from "./accounts.js";
+import { normalizeLineMessagingTarget } from "./messaging-target.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { deliverLinePushBatches } from "./push-recovery.js";
 import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
+import { claimLineReplyToken } from "./reply-tokens.js";
 import {
   createLineQuickReply,
   LINE_PRESENTATION_CAPABILITIES,
@@ -23,7 +27,7 @@ import {
   renderLinePresentation,
 } from "./rich-messages.js";
 import { getLineRuntime } from "./runtime.js";
-import { explainLineRefusal } from "./send-retry.js";
+import { explainLineRefusal, lineReplyFailureAction } from "./send-retry.js";
 import { LINE_TEXT_LIMIT, resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineSendResult, ResolvedLineAccount } from "./types.js";
 
@@ -171,7 +175,25 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
           location,
         }),
         preparationError: mediaError,
-        push: (batch) => outboundRuntime.pushMessagesLine(to, batch, sendOptions),
+        push: async (batch) => {
+          const replyToken = claimLineReplyToken({
+            accountId: accountId ?? resolveDefaultLineAccountId(cfg),
+            chatId: to,
+            messageId: lineData.answersMessageId,
+          });
+          if (replyToken) {
+            try {
+              const sent = await outboundRuntime.replyMessageLine(replyToken, batch, sendOptions);
+              return { ...sent, chatId: normalizeLineMessagingTarget(to) ?? to };
+            } catch (error) {
+              if (lineReplyFailureAction(error) !== "push") {
+                throw error;
+              }
+              logVerbose(`line: reply token failed, falling back to push: ${String(error)}`);
+            }
+          }
+          return await outboundRuntime.pushMessagesLine(to, batch, sendOptions);
+        },
         onAccepted: (accepted) =>
           onDeliveryResult?.(createEmptyChannelResult("line", { ...accepted })),
       });

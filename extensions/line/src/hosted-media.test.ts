@@ -135,8 +135,7 @@ it.each([
     to: "Ufixture",
     payload: { mediaUrl: image },
     lineData: {},
-    replyToken: "fixture-reply",
-    replyTokenUsed: false,
+    claimReplyToken: () => "fixture-reply",
     mediaAccess,
   });
   expect(requests.map(({ operation }) => operation)).toEqual([

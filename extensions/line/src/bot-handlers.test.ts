@@ -26,7 +26,7 @@ const pairingDeliveryMocks = vi.hoisted(() => ({
     throw new Error("pushMessagesLine should not be called from bot-handlers tests");
   }),
   replyMessageLine: vi.fn<
-    (...args: Parameters<typeof import("./send.js").replyMessageLine>) => Promise<void>
+    (...args: Parameters<typeof import("./send.js").replyMessageLine>) => Promise<unknown>
   >(async () => {
     throw new Error("replyMessageLine should not be called from bot-handlers tests");
   }),

@@ -28,8 +28,8 @@ import { boundLineTextMessages, resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineQuickReplyItem } from "./types.js";
 
 type LineAutoReplyDeliveryResult =
-  | { status: "delivered"; replyTokenUsed: boolean; visibleReplySent: boolean }
-  | { status: "partial"; replyTokenUsed: boolean; visibleReplySent: true; error: Error };
+  | { status: "delivered"; visibleReplySent: boolean }
+  | { status: "partial"; visibleReplySent: true; error: Error };
 
 function toLineDeliveryError(error: unknown): Error {
   return error instanceof Error ? error : new Error("LINE message send failed", { cause: error });
@@ -45,16 +45,14 @@ export async function deliverLineAutoReply(params: {
   payload: ReplyPayload;
   lineData: LineChannelData;
   to: string;
-  replyToken?: string | null;
-  replyTokenUsed: boolean;
+  claimReplyToken?: () => string | undefined;
   accountId?: string;
   cfg: OpenClawConfig;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   onReplyError?: (err: unknown) => void;
 }): Promise<LineAutoReplyDeliveryResult> {
-  const { payload, lineData, replyToken, accountId, to } = params;
+  const { payload, lineData, accountId, to } = params;
   const textLimit = resolveLineTextLimit(params);
-  let replyTokenUsed = params.replyTokenUsed;
   let visibleReplySent = false;
 
   const richMessages: messagingApi.Message[] = [];
@@ -153,11 +151,11 @@ export async function deliverLineAutoReply(params: {
   });
   const options = { cfg: params.cfg, accountId };
   try {
-    if (pending.length > 0 && replyToken && !replyTokenUsed) {
+    const replyToken = pending.length > 0 ? params.claimReplyToken?.() : undefined;
+    if (replyToken) {
       pending = boundLineTextMessages(pending, textLimit);
       const replyBatch = pending.slice(0, 5);
       pending = pending.slice(replyBatch.length);
-      replyTokenUsed = true;
       try {
         await replyMessageLine(replyToken, replyBatch, options);
         visibleReplySent = true;
@@ -216,11 +214,10 @@ export async function deliverLineAutoReply(params: {
     }
     return {
       status: "partial",
-      replyTokenUsed,
       visibleReplySent: true,
       error: markLineVisibleDeliveryError(deliveryError),
     };
   }
 
-  return { status: "delivered", replyTokenUsed, visibleReplySent };
+  return { status: "delivered", visibleReplySent };
 }

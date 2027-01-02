@@ -29,8 +29,7 @@ export const LINE_TEST_CFG = { channels: { line: { accounts: { acc: {} } } } };
 export const baseDeliveryParams = {
   cfg: LINE_TEST_CFG,
   to: "line:user:1",
-  replyToken: "token",
-  replyTokenUsed: false,
+  claimReplyToken: () => "token",
   accountId: "acc",
 };
 
@@ -55,7 +54,9 @@ export const createImageMessage = (url: string) => ({
 
 export function createDeps(overrides?: Partial<LineAutoReplyDeps>) {
   moduleMocks.push(mockPinnedHostnameResolution());
-  const replyMessageLine = vi.fn<LineAutoReplyDeps["replyMessageLine"]>(async () => {});
+  const replyMessageLine = vi.fn<LineAutoReplyDeps["replyMessageLine"]>(async () =>
+    lineResult("reply", "u1"),
+  );
   const buildMediaMessage = vi.fn(media.buildLineMediaMessage);
   const pushMessagesLine = vi.fn<LineAutoReplyDeps["pushMessagesLine"]>(async () =>
     lineResult("push", "u1"),

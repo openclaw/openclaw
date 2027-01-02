@@ -68,7 +68,20 @@ export const lineMessageActions: ChannelMessageActionAdapter = {
         }
       : { actions: [], capabilities: [], schema: null };
   },
-  prepareSendPayload: ({ payload }) => payload,
+  prepareSendPayload: ({ ctx, payload }) => {
+    const messageId = ctx.toolContext?.currentMessageId;
+    if (messageId === undefined) {
+      return payload;
+    }
+    const line = isRecord(payload.channelData?.line) ? payload.channelData.line : {};
+    return {
+      ...payload,
+      channelData: {
+        ...payload.channelData,
+        line: { ...line, answersMessageId: String(messageId) },
+      },
+    };
+  },
 };
 
 const LINE_QUICK_REPLY_LIMIT = 13;

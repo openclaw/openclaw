@@ -262,7 +262,7 @@ To send local files, set `gateway.publicOrigin` to the Gateway's public HTTPS or
   `channelSecret` matches the LINE console.
 - **No inbound events:** run `openclaw channels status --probe`. It reports whether the webhook URL is registered and **Use webhook** is on. If both are, confirm the path matches `channels.line.webhookPath` and LINE can reach the Gateway.
 - **Media download errors:** raise `channels.line.mediaMaxMb`.
-- **Pushes refused with HTTP 429:** this can be a rate limit or the monthly quota. Run `openclaw channels status --channel line --probe --json`; `quota` shows `used` and `limit` (missing means unknown). Replies do not use the monthly push allowance. See [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
+- **Pushes refused with HTTP 429:** this can be a rate limit or the monthly quota. Run `openclaw channels status --channel line --probe --json`; `quota` shows `used` and `limit` (missing means unknown). Replies do not use the monthly push allowance. The first answer to a message is a reply, including one sent with the `message` tool; later messages in that turn, and answers after the reply token expires, are pushes. See [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
 - **Bot silently skips messages:** look for `line: spooled update <id> ... dead-lettered` and its reason in `openclaw logs`. Fix the cause, then list and resubmit ([Inbound dead letters](/cli/channels#inbound-dead-letters)):
 
   ```bash

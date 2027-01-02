@@ -24,6 +24,12 @@ import {
 import { resolveDefaultLineAccountId, resolveLineAccount } from "./accounts.js";
 import { deliverLineAutoReply } from "./auto-reply-delivery.js";
 import { createLineBot } from "./bot.js";
+import {
+  claimLineReplyToken,
+  hasLineReplyToken,
+  recordLineReplyToken,
+  type LineInboundEventRef,
+} from "./reply-tokens.js";
 import { prepareLineReplyPayload } from "./rich-messages.js";
 import { getLineRuntime } from "./runtime.js";
 import { showLoadingAnimation } from "./send.js";
@@ -96,7 +102,14 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
           }
         : {};
 
-      let replyTokenUsed = false;
+      const inboundEvent: LineInboundEventRef = {
+        accountId: ctx.accountId,
+        chatId: ctxPayload.From,
+        messageId: ctxPayload.MessageSid,
+      };
+      if (replyToken) {
+        recordLineReplyToken(inboundEvent, replyToken);
+      }
       let turnAdopted = false;
       const ingressLifecycle = deliveryControl.turnAdoptionLifecycle;
       const turnAbortSignal = ingressLifecycle?.abortSignal;
@@ -155,7 +168,7 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                   if (info.kind !== "final") {
                     return false;
                   }
-                  if (replyToken && !replyTokenUsed) {
+                  if (hasLineReplyToken(inboundEvent)) {
                     return false;
                   }
                   const lineData = payload.channelData?.line;
@@ -175,8 +188,7 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                     payload,
                     lineData,
                     to: ctxPayload.From,
-                    replyToken,
-                    replyTokenUsed,
+                    claimReplyToken: () => claimLineReplyToken(inboundEvent),
                     accountId: ctx.accountId,
                     cfg: turnConfig,
                     mediaAccess: {
@@ -188,7 +200,6 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                       );
                     },
                   });
-                  replyTokenUsed = deliveryResult.replyTokenUsed;
 
                   if (deliveryResult.status === "partial") {
                     throw deliveryResult.error;
@@ -209,7 +220,7 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
         }
       } catch (err) {
         runtime.error?.(danger(`line: auto-reply failed: ${String(err)}`));
-        if (turnAdopted || replyTokenUsed) {
+        if (turnAdopted || (replyToken && !hasLineReplyToken(inboundEvent))) {
           throw new LineWebhookTerminalDeliveryError(
             "LINE delivery failed after consuming the event reply token.",
             { cause: err },

@@ -363,20 +363,19 @@ describe("LINE send helpers", () => {
           : send.replyMessageLine("reply-token", [{ type: "text", text: "Hello" }], options),
       );
       expect(caught.deliveryResult).toMatchObject({ messageIds, visibleReplySent: true });
-      if (operation === "push") {
-        expect(caught.deliveryResult.receipt).not.toHaveProperty("threadId");
-        expect(caught.deliveryResult.receipt).toMatchObject({
-          primaryPlatformMessageId: messageIds[0],
-          platformMessageIds: messageIds,
-          parts: messageIds.map((platformMessageId) => ({
-            platformMessageId,
-            kind: "text",
-            raw: { chatId: "U123", conversationId: "U123", meta: { messageCount: 1 } },
-          })),
-        });
-      } else {
-        expect(caught.deliveryResult.receipt).toBeUndefined();
-      }
+      expect(caught.deliveryResult.receipt).not.toHaveProperty("threadId");
+      expect(caught.deliveryResult.receipt).toMatchObject({
+        primaryPlatformMessageId: messageIds[0],
+        platformMessageIds: messageIds,
+        parts: messageIds.map((platformMessageId) => ({
+          platformMessageId,
+          kind: "text",
+          raw: {
+            ...(operation === "push" ? { chatId: "U123", conversationId: "U123" } : {}),
+            meta: { messageCount: 1 },
+          },
+        })),
+      });
     },
   );
 
