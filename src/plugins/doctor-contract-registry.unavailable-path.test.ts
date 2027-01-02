@@ -3,8 +3,12 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withUninspectedPluginWarningScope } from "./discovery-availability.js";
 import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
-import { clearPluginDoctorContractRegistryCache } from "./doctor-contract-registry.test-fixtures.js";
+import {
+  captureDoctorContractWarningsAsync,
+  clearPluginDoctorContractRegistryCache,
+} from "./doctor-contract-registry.test-fixtures.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(clearPluginDoctorContractRegistryCache);
@@ -69,3 +73,113 @@ it.each([false, true])(
     }
   },
 );
+
+it("warns once per distinct missing load path and preserves skippedForDiscovery", async () => {
+  const stateDir = tempDirs.make("openclaw-doctor-multi-unavailable-path-");
+  const missingFirst = path.join(stateDir, "missing-first");
+  const missingSecond = path.join(stateDir, "missing-second");
+  const config: OpenClawConfig = {
+    plugins: {
+      load: {
+        paths: [missingFirst, missingSecond, missingFirst],
+      },
+      entries: { "known-plugin": { enabled: true, config: { authored: "preserve me" } } },
+    },
+  };
+  const configPath = path.join(stateDir, "openclaw.json");
+  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+
+  const { result: contracts, warnings } = await captureDoctorContractWarningsAsync(() =>
+    readPluginDoctorContracts({
+      surface: "configRepair",
+      config,
+      env: {
+        ...process.env,
+        HOME: stateDir,
+        OPENCLAW_HOME: stateDir,
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: configPath,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      },
+    }),
+  );
+
+  expect(contracts.skippedForDiscovery).toEqual(
+    expect.objectContaining({
+      code: "configured-plugin-path-unavailable",
+      configDisposition: "preserve",
+      source: missingFirst,
+    }),
+  );
+  expect(warnings).toEqual([
+    `Configured plugin load path is unavailable: ${missingFirst}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`openclaw doctor --fix\`.`,
+    `Configured plugin load path is unavailable: ${missingSecond}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`openclaw doctor --fix\`.`,
+  ]);
+  expect(contracts.applyCompatibilityMigrations(config)).toEqual({ config, changes: [] });
+});
+
+it("preserves distinct incompatible plugin API diagnostics that share a message and deduplicates within a scope", async () => {
+  const stateDir = tempDirs.make("openclaw-doctor-shared-message-");
+  const pluginDirA = path.join(stateDir, "plugin-a");
+  const pluginDirB = path.join(stateDir, "plugin-b");
+  for (const [dir, id] of [
+    [pluginDirA, "compat-a"],
+    [pluginDirB, "compat-b"],
+  ] as const) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({
+        name: `@fixture/${id}`,
+        version: "1.0.0",
+        openclaw: {
+          extensions: ["./index.js"],
+          compat: { pluginApi: ">=9999.0.0" },
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "openclaw.plugin.json"),
+      JSON.stringify({ id, configSchema: { type: "object" } }),
+    );
+    fs.writeFileSync(path.join(dir, "index.js"), "export default {};\n");
+  }
+  const config: OpenClawConfig = {
+    plugins: {
+      load: { paths: [pluginDirA, pluginDirB] },
+      entries: { "compat-a": { enabled: true, config: { keep: true } } },
+    },
+  };
+  const configPath = path.join(stateDir, "openclaw.json");
+  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+  const env = {
+    ...process.env,
+    HOME: stateDir,
+    OPENCLAW_HOME: stateDir,
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_CONFIG_PATH: configPath,
+    OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+    OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.12.27",
+  };
+  const expectedBase =
+    'plugin requires plugin API >=9999.0.0, but this host is 2026.12.27; skipping discovery (check "openclaw --version", OPENCLAW_COMPATIBILITY_HOST_VERSION, or run "openclaw doctor")';
+
+  const { result: contracts, warnings } = await captureDoctorContractWarningsAsync(() =>
+    withUninspectedPluginWarningScope(async () => {
+      const first = await readPluginDoctorContracts({ surface: "configRepair", config, env });
+      await readPluginDoctorContracts({ surface: "configRepair", config, env });
+      return first;
+    }),
+  );
+
+  expect(contracts.skippedForDiscovery).toEqual(
+    expect.objectContaining({
+      configDisposition: "preserve",
+      source: path.join(pluginDirA, "package.json"),
+    }),
+  );
+  expect(warnings).toEqual([
+    `${expectedBase} (${path.join(pluginDirA, "package.json")})`,
+    `${expectedBase} (${path.join(pluginDirB, "package.json")})`,
+  ]);
+});

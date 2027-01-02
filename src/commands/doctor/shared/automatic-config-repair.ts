@@ -33,6 +33,7 @@ import {
   validateConfigObjectRaw,
   validateConfigObjectWithPlugins,
 } from "../../../config/validation.js";
+import { withUninspectedPluginWarningScope } from "../../../plugins/discovery-availability.js";
 import {
   readPluginDoctorContracts,
   withDeferredPluginDoctorMigrations,
@@ -95,6 +96,26 @@ async function prepareAutomaticConfigRepairWrite(
 
 async function planConfigRepair(
   snapshot: ConfigFileSnapshot,
+  options: {
+    pluginContracts: boolean;
+    backupDiscovery?: true;
+    reportValidationFailure?: true;
+    onValidationFailure?: (issues: ConfigValidationIssue[]) => void;
+    env?: NodeJS.ProcessEnv;
+    preserveImplicitPrimary?: boolean;
+  },
+  additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
+): Promise<AutomaticConfigRepairPlan | null> {
+  if (!canPlanAutomaticConfigRepair(snapshot)) {
+    return null;
+  }
+  return withUninspectedPluginWarningScope(() =>
+    planConfigRepairWithinWarningScope(snapshot, options, additionalMigration),
+  );
+}
+
+async function planConfigRepairWithinWarningScope(
+  snapshot: ConfigFileSnapshot,
   {
     pluginContracts,
     backupDiscovery,
@@ -112,9 +133,6 @@ async function planConfigRepair(
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
-  if (!canPlanAutomaticConfigRepair(snapshot)) {
-    return null;
-  }
   const deferredPluginMigrations = getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig);
   const withPluginContracts = <T>(run: () => T): T =>
     deferredPluginMigrations
@@ -141,6 +159,7 @@ async function planConfigRepair(
         preserveImplicitPrimary,
       },
       ...(contracts ? { pluginCompatibility: contracts } : { pluginContracts: false as const }),
+      env,
     }),
   );
   const migrated = preserveDeferredPluginMigrationConfig({

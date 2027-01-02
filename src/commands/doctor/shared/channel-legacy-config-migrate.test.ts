@@ -1,8 +1,14 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import path from "node:path";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import "../../../test-utils/prepare-compiled-subprocesses.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import type * as PluginDiscovery from "../../../plugins/discovery.js";
 import type { PluginDoctorConfigContracts } from "../../../plugins/doctor-contract-registry.js";
-import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
+import {
+  captureDoctorContractWarnings,
+  createPluginDoctorConfigContractsFixture,
+} from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import type * as ChannelLegacyMigrate from "./channel-legacy-config-migrate.js";
 
 const applyPreparedCompatibility = vi.hoisted(() =>
@@ -23,9 +29,12 @@ vi.mock("../../../channels/plugins/doctor-contract-api.js", () => ({
 vi.mock("../../../channels/plugins/bootstrap-registry.js", () => ({ getBootstrapChannelPlugin }));
 
 let applyChannelDoctorCompatibilityMigrations: typeof ChannelLegacyMigrate.applyChannelDoctorCompatibilityMigrations;
+let pluginDiscovery: typeof PluginDiscovery;
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeAll(async () => {
   vi.resetModules();
+  pluginDiscovery = await import("../../../plugins/discovery.js");
   ({ applyChannelDoctorCompatibilityMigrations } =
     await import("./channel-legacy-config-migrate.js"));
 });
@@ -148,5 +157,58 @@ describe("bundled channel legacy config migrations", () => {
       gateway: { port: 19000 },
       channels: { slack: { streaming: true } },
     });
+  });
+
+  it("skips duplicate discovery and warning when pluginCompatibility already recorded skippedForDiscovery", () => {
+    const dir = tempDirs.make("openclaw-channel-legacy-skipped-");
+    const missingPath = path.join(dir, "missing-plugin");
+    const skippedContracts = createPluginDoctorConfigContractsFixture({
+      skippedForDiscovery: {
+        level: "warn",
+        code: "configured-plugin-path-unavailable",
+        configDisposition: "preserve",
+        source: missingPath,
+        message: `Configured plugin load path is unavailable: ${missingPath}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`openclaw doctor --fix\`.`,
+      },
+    });
+    const config = {
+      plugins: { load: { paths: [missingPath] } },
+      channels: { slack: { heartbeat: { showOk: true } } },
+    };
+
+    const discoverSpy = vi.spyOn(pluginDiscovery, "discoverConfiguredPluginLoadPaths");
+    try {
+      const { result, warnings } = captureDoctorContractWarnings(() =>
+        applyChannelDoctorCompatibilityMigrations(config, {
+          pluginCompatibility: skippedContracts,
+        }),
+      );
+
+      expect(discoverSpy).not.toHaveBeenCalled();
+      expect(warnings).toEqual([]);
+      expect(result).toEqual({ next: config, changes: [] });
+    } finally {
+      discoverSpy.mockRestore();
+    }
+  });
+
+  it("warns once per distinct missing load path when pluginContracts is disabled", () => {
+    const dir = tempDirs.make("openclaw-channel-legacy-missing-");
+    const missingFirst = path.join(dir, "missing-one");
+    const missingSecond = path.join(dir, "missing-two");
+    const config = {
+      plugins: { load: { paths: [missingFirst, missingSecond] } },
+      channels: { slack: { heartbeat: { showOk: true } } },
+    };
+
+    const { result, warnings } = captureDoctorContractWarnings(() =>
+      applyChannelDoctorCompatibilityMigrations(config, { pluginContracts: false }),
+    );
+
+    expect(warnings).toEqual([
+      `Configured plugin load path is unavailable: ${missingFirst}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`openclaw doctor --fix\`.`,
+      `Configured plugin load path is unavailable: ${missingSecond}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`openclaw doctor --fix\`.`,
+    ]);
+    expect(result).toEqual({ next: config, changes: [] });
   });
 });

@@ -11,6 +11,7 @@ import {
   recordStartupMigrationWarnings,
 } from "../infra/state-migrations.messages.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
+import { captureDoctorContractWarningsAsync } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { resolvePluginNpmProjectDir } from "../plugins/install-paths.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import {
@@ -39,6 +40,14 @@ async function writeJson(file: string, value: unknown) {
 async function withStartupHome(run: (home: string) => Promise<void>) {
   return withDoctorConfigPreflightHome((home) =>
     withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () => run(home)),
+  );
+}
+
+function expectedUnavailableLoadPathWarning(loadPath: string): string {
+  return (
+    `Configured plugin load path is unavailable: ${loadPath}. ` +
+    "Uninspected plugin configuration is preserved. Restore access to the path, " +
+    "then run `openclaw doctor --fix`."
   );
 }
 
@@ -309,3 +318,64 @@ exports.legacyConfigRules = [{
       }
     }),
 );
+
+it.each([
+  { label: "one missing path", missingNames: ["missing-a"] },
+  { label: "two distinct missing paths", missingNames: ["missing-a", "missing-b"] },
+])(
+  "emits each unavailable plugin load path warning once per gateway startup preflight ($label)",
+  ({ missingNames }) =>
+    withStartupHome(async (home) => {
+      const missingPaths = missingNames.map((name) => path.join(home, name));
+      const configPath = path.join(home, ".openclaw", "openclaw.json");
+      const config: OpenClawConfig = {
+        gateway: localGateway,
+        plugins: {
+          load: { paths: missingPaths },
+          entries: { [pluginId]: { enabled: true, config: { authored: "preserve me" } } },
+        },
+      };
+      const configBytes = await writeJson(configPath, config);
+
+      const { result: ready, warnings } = await captureDoctorContractWarningsAsync(() =>
+        runStartupConfigPreflight({ gateway: true, observe: false }),
+      );
+      try {
+        expect(ready.snapshot.valid).toBe(true);
+        expect(warnings).toEqual(missingPaths.map(expectedUnavailableLoadPathWarning));
+        expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
+      } finally {
+        await ready.pluginCache?.[Symbol.asyncDispose]();
+      }
+    }),
+);
+
+it("warns again on consecutive independent gateway startup preflights for same and changed paths", async () => {
+  const sameRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-preflight-same-path-"));
+  const sameMissing = path.join(sameRoot, "missing-same");
+  const changedMissing = path.join(sameRoot, "missing-changed");
+  try {
+    for (const targetPath of [sameMissing, sameMissing, changedMissing]) {
+      await withStartupHome(async (home) => {
+        const configPath = path.join(home, ".openclaw", "openclaw.json");
+        const config: OpenClawConfig = {
+          gateway: localGateway,
+          plugins: { load: { paths: [targetPath] } },
+        };
+        const configBytes = await writeJson(configPath, config);
+        const { result: ready, warnings } = await captureDoctorContractWarningsAsync(() =>
+          runStartupConfigPreflight({ gateway: true, observe: false }),
+        );
+        try {
+          expect(ready.snapshot.valid).toBe(true);
+          expect(warnings).toEqual([expectedUnavailableLoadPathWarning(targetPath)]);
+          expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
+        } finally {
+          await ready.pluginCache?.[Symbol.asyncDispose]();
+        }
+      });
+    }
+  } finally {
+    await fs.rm(sameRoot, { recursive: true, force: true });
+  }
+});

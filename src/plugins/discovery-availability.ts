@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { extractErrorCode, formatErrorMessageWithCode, hasErrnoCode } from "../infra/errors.js";
@@ -173,8 +174,67 @@ export function inspectPluginLoadPath(
   }
 }
 
+const warnedUninspectedPluginMessages = new AsyncLocalStorage<Set<string>>();
+
+export function withUninspectedPluginWarningScope<T>(run: () => T): T {
+  const existing = warnedUninspectedPluginMessages.getStore();
+  return existing ? run() : warnedUninspectedPluginMessages.run(new Set<string>(), run);
+}
+
 export function findUninspectedPluginDiagnostic(diagnostics: readonly PluginDiagnostic[]) {
   return diagnostics.find((diagnostic) => diagnostic.configDisposition === "preserve");
+}
+
+function uninspectedPluginDiagnosticKey(diagnostic: PluginDiagnostic): string {
+  return `${diagnostic.code ?? ""}\0${diagnostic.source ?? ""}\0${diagnostic.message}`;
+}
+
+function formatUninspectedPluginDiagnosticWarning(diagnostic: PluginDiagnostic): string {
+  const source = diagnostic.source?.trim();
+  if (!source || diagnostic.message.includes(source)) {
+    return diagnostic.message;
+  }
+  return `${diagnostic.message} (${source})`;
+}
+
+function findUninspectedPluginDiagnostics(
+  diagnostics: readonly PluginDiagnostic[],
+): PluginDiagnostic[] {
+  const seen = new Set<string>();
+  const matches: PluginDiagnostic[] = [];
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.configDisposition !== "preserve") {
+      continue;
+    }
+    const key = uninspectedPluginDiagnosticKey(diagnostic);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    matches.push(diagnostic);
+  }
+  return matches;
+}
+
+export function warnUninspectedPluginDiagnostics(
+  diagnostics: readonly PluginDiagnostic[],
+  warn: (message: string) => void,
+  subsystem = "plugins/doctor-contracts",
+): PluginDiagnostic | undefined {
+  const matches = findUninspectedPluginDiagnostics(diagnostics);
+  if (matches.length === 0) {
+    return undefined;
+  }
+  const warned = warnedUninspectedPluginMessages.getStore() ?? new Set<string>();
+  for (const diagnostic of matches) {
+    const key = `${subsystem}\0${uninspectedPluginDiagnosticKey(diagnostic)}`;
+    if (warned.has(key)) {
+      continue;
+    }
+    warned.add(key);
+    warn(formatUninspectedPluginDiagnosticWarning(diagnostic));
+  }
+  return matches[0];
 }
 
 export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, configPath: string) {
