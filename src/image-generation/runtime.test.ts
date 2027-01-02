@@ -230,6 +230,7 @@ describe("image-generation runtime", () => {
     ["family/pro/v2", 10],
     ["family/basic", 5],
     ["other", 1],
+    ["constructor", 1],
   ] as const)("enforces the reference limit for %s", async (model, limit) => {
     const { run, requests } = imageRuntime({
       id: "test",
@@ -360,6 +361,23 @@ describe("image-generation runtime", () => {
     formatsByModel: { extended: ["webp"] },
     backgroundsByModel: { extended: ["transparent"] },
   };
+  it.each(["constructor", "toString", "__proto__"])("uses defaults for %s", async (model) => {
+    const capabilities = geometryCapabilities(
+      { sizesByModel: {}, aspectRatiosByModel: {}, resolutionsByModel: {} },
+      {
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+        supportsGeometryByModel: {},
+      },
+    );
+    capabilities.output = legacyOutput;
+    const { run, requests } = imageRuntime({ id: "test", capabilities });
+    const geometry = { size: "1024x1024", aspectRatio: "1:1", resolution: "1K" } as const;
+    const output = { quality: "low", outputFormat: "png", background: "opaque" } as const;
+    await run({ modelOverride: `test/${model}`, ...geometry, ...output });
+    expect(requests[0]).toMatchObject({ ...geometry, ...output });
+  });
   it.each([undefined, "webp"] as const)(
     "reapplies %s output format for the fallback model",
     async (outputFormat) => {
