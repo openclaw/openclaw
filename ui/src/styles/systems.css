@@ -122,7 +122,8 @@ openclaw-systems-page .sessions-hub-header .page-subtitle {
 }
 .systems-band__stats {
   display: flex;
-  gap: var(--space-6);
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
   margin: 0;
 
   & > div {
@@ -188,11 +189,15 @@ button.systems-card:hover {
 .systems-card--skeleton {
   min-height: 300px;
 }
+.systems-band.skeleton {
+  min-height: 92px;
+}
 .systems-skeleton__label,
 .systems-skeleton__stat,
 .systems-skeleton__caption,
 .systems-skeleton__peak {
   display: block;
+  max-width: 100%;
   border-radius: var(--radius-sm);
 }
 .systems-skeleton__label {
@@ -716,7 +721,6 @@ button.systems-card:hover {
     padding-inline: 16px;
   }
   .systems-band__stats {
-    flex-wrap: wrap;
     gap: var(--space-4);
   }
   .systems-chart-row {

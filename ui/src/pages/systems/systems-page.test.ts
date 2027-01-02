@@ -1050,5 +1050,20 @@ describe("Systems workspace", () => {
     pending.resolve([host]);
     await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
     mounted.unmount();
+
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
+    try {
+      const androidPending = createDeferred<EnvironmentSummary[]>();
+      const androidData = { controller: harness(() => androidPending.promise).controller };
+      const androidMounted = mountSolid(() => routeView(() => androidData));
+      await waitForSolid(() =>
+        expect(androidMounted.container.querySelector(".systems-band.skeleton")).not.toBeNull(),
+      );
+      expect(androidMounted.container.querySelector(".systems-band--skeleton")).toBeNull();
+      androidPending.resolve([host]);
+      androidMounted.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -294,7 +294,7 @@ function SystemsWorkspace(props: {
                 when={controller().connected()}
                 fallback={<p class="systems-state">{t("systems.offlineGateway")}</p>}
               >
-                <FleetSkeleton />
+                <FleetSkeleton compact={listsDevices || !overview()} />
               </Show>
             }
           >
