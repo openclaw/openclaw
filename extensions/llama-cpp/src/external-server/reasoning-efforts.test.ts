@@ -20,7 +20,7 @@ type RenderRequest = {
   };
 };
 type Turn = "chat" | "tools" | "tool result";
-type Render = (effort: string, turn: Turn) => string | number;
+type Render = (effort: string, turn: Turn, model: string) => string | number | undefined;
 
 const QWEN_REPORT = {
   supports_reasoning_effort: true,
@@ -60,7 +60,10 @@ async function withModel(
       void json(request).then((value) => {
         const body = value as RenderRequest["body"];
         renders.push({ url: request.url, authorization: request.headers.authorization, body });
-        const prompt = render(body.reasoning_effort, readTurn(body));
+        const prompt = render(body.reasoning_effort, readTurn(body), body.model);
+        if (prompt === undefined) {
+          return;
+        }
         response.statusCode = typeof prompt === "number" ? prompt : 200;
         response.end(JSON.stringify(typeof prompt === "number" ? { error: {} } : { prompt }));
       });
@@ -70,7 +73,9 @@ async function withModel(
         const catalog = await llamaCppProviderDiscovery.catalog.run({
           config: { models: { providers: { "llama-cpp": { baseUrl, models: [], ...provider } } } },
           env: {},
-          resolveProviderApiKey: () => ({ apiKey: undefined }),
+          resolveProviderApiKey: () => ({
+            apiKey: typeof provider.apiKey === "string" ? provider.apiKey : undefined,
+          }),
           resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
         });
         if (!catalog || !("provider" in catalog)) {
@@ -91,45 +96,51 @@ it.each<[string, Render, string[] | undefined]>([
   ["every turn accepts them", qwen, ["none", "low", "high", "xhigh"]],
   [
     "xhigh fails with tools",
-    (effort, turn) => (effort === "xhigh" && turn !== "chat" ? 500 : qwen(effort, turn)),
+    (effort, turn, model) =>
+      effort === "xhigh" && turn !== "chat" ? 500 : qwen(effort, turn, model),
     ["none", "low", "high"],
   ],
   [
     "high fails only without tools",
-    (effort, turn) => (effort === "high" && turn === "chat" ? 500 : qwen(effort, turn)),
+    (effort, turn, model) =>
+      effort === "high" && turn === "chat" ? 500 : qwen(effort, turn, model),
     undefined,
   ],
   [
     "xhigh fails after a tool result",
-    (effort, turn) => (effort === "xhigh" && turn === "tool result" ? 500 : qwen(effort, turn)),
+    (effort, turn, model) =>
+      effort === "xhigh" && turn === "tool result" ? 500 : qwen(effort, turn, model),
     ["none", "low", "high"],
   ],
   [
     "unknown efforts fail",
-    (effort, turn) => (effort === "openclaw-unknown" ? 500 : qwen(effort, turn)),
+    (effort, turn, model) => (effort === "openclaw-unknown" ? 500 : qwen(effort, turn, model)),
     ["none", "low", "high", "xhigh"],
   ],
   [
     "tools ignore one effort",
-    (effort, turn) =>
-      qwen(effort === "high" && turn === "tools" ? "openclaw-unknown" : effort, turn),
+    (effort, turn, model) =>
+      qwen(effort === "high" && turn === "tools" ? "openclaw-unknown" : effort, turn, model),
     undefined,
   ],
   ["tools accept no effort", (effort, turn) => (turn === "tools" ? 500 : effort), undefined],
   [
     "off closes the marker only without tools",
-    (effort, turn) => (effort === "none" && turn !== "chat" ? "<think>" : qwen(effort, turn)),
+    (effort, turn, model) =>
+      effort === "none" && turn !== "chat" ? "<think>" : qwen(effort, turn, model),
     ["low", "high", "xhigh"],
   ],
   [
     "off closes the marker only before a tool result",
-    (effort, turn) =>
-      effort === "none" && turn === "tool result" ? "</think>done<think>" : qwen(effort, turn),
+    (effort, turn, model) =>
+      effort === "none" && turn === "tool result"
+        ? "</think>done<think>"
+        : qwen(effort, turn, model),
     ["low", "high", "xhigh"],
   ],
   [
     "off fails",
-    (effort, turn) => (effort === "none" ? 500 : qwen(effort, turn)),
+    (effort, turn, model) => (effort === "none" ? 500 : qwen(effort, turn, model)),
     ["low", "high", "xhigh"],
   ],
 ])("offers the efforts that work in every turn when %s", async (_name, render, expected) => {
@@ -165,12 +176,12 @@ it.each([400, 401, 404, 503])(
 it("discards a check that the server stops answering", async () => {
   let state: "ready" | "evicted" | "failing" = "ready";
   let lowRenders = 0;
-  const render: Render = (effort, turn) => {
+  const render: Render = (effort, turn, model) => {
     if (state === "evicted" && effort === "xhigh") {
       return 400;
     }
     const answers = state !== "failing" || (effort === "low" && ++lowRenders <= 3);
-    return answers ? qwen(effort, turn) : 500;
+    return answers ? qwen(effort, turn, model) : 500;
   };
   await withModel(render, async ({ efforts, props }) => {
     const verified = await efforts();
@@ -204,28 +215,47 @@ it("renders the requests that a turn sends without loading a model", async () =>
   });
 });
 
-it("uses the provider API key and carries efforts to an unlisted model", async () => {
-  await withModel(qwen, async ({ baseUrl, renders }) => {
-    const provider = { baseUrl, apiKey: "sk-fixture", models: [] };
-    const model = await prepareLlamaServerDynamicModel({
-      config: { models: { providers: { "llama-cpp": provider } } },
-      provider: "llama-cpp",
-      modelId: "model",
-      modelRegistry: {} as ProviderPrepareDynamicModelContext["modelRegistry"],
-      providerConfig: provider,
-    });
-    expect(model?.compat).toMatchObject({
-      supportedReasoningEfforts: ["none", "low", "high", "xhigh"],
-    });
+it("sends the provider API key with each render", async () => {
+  await withModel(qwen, async ({ efforts, renders }) => {
+    await expect(efforts({ apiKey: "sk-fixture" })).resolves.toBeDefined();
     expect(new Set(renders.map(({ authorization }) => authorization))).toEqual(
       new Set(["Bearer sk-fixture"]),
     );
   });
 });
 
+it("prepares a reply without rendering templates", async () => {
+  await withModel(qwen, async ({ baseUrl, renders }) => {
+    const model = await prepareLlamaServerDynamicModel({
+      config: {},
+      provider: "llama-cpp",
+      modelId: "model",
+      modelRegistry: {} as ProviderPrepareDynamicModelContext["modelRegistry"],
+      providerConfig: { baseUrl, models: [] },
+    });
+    expect(model?.compat).toMatchObject({ supportsReasoningEffort: true });
+    expect(renders).toEqual([]);
+  });
+});
+
+it("stops waiting for a stalled template after the provider timeout", async () => {
+  const render: Render = (effort, turn, model) =>
+    model === "stalled" ? undefined : qwen(effort, turn, model);
+  await withModel(render, async ({ efforts, rows }) => {
+    rows.splice(0, 1, { id: "stalled" }, { id: "healthy" });
+    for (const row of rows) {
+      row.status = { value: "loaded" };
+    }
+    await expect(efforts({ timeoutSeconds: 1 })).resolves.toEqual([
+      ["stalled", undefined],
+      ["healthy", ["none", "low", "high", "xhigh"]],
+    ]);
+  });
+});
+
 it("checks only chat turns when the model cannot use tools", async () => {
   await withModel(
-    (effort, turn) => (turn === "chat" ? qwen(effort, turn) : 500),
+    (effort, turn, model) => (turn === "chat" ? qwen(effort, turn, model) : 500),
     async ({ efforts }) => expect(efforts()).resolves.toEqual(["none", "low", "high", "xhigh"]),
     { ...QWEN_REPORT, supports_tool_calls: false },
   );
@@ -267,6 +297,7 @@ it("fills missing efforts without replacing authored thinking settings", async (
     modelConfig({ id: "plain", reasoning: true }),
     modelConfig({ id: "efforts", compat: { supportedReasoningEfforts: ["high"] } }),
     modelConfig({ id: "effort-map", compat: { reasoningEffortMap: { medium: "max" } } }),
+    modelConfig({ id: "disabled", compat: { supportsReasoningEffort: false } }),
     modelConfig({ id: "level-map", thinkingLevelMap: { minimal: "off" } }),
     modelConfig({ id: "switch", compat: { thinkingFormat: "qwen-chat-template" } }),
   ];
@@ -276,6 +307,7 @@ it("fills missing efforts without replacing authored thinking settings", async (
       ["plain", ["none", "low", "high", "xhigh"]],
       ["efforts", ["high"]],
       ["effort-map", undefined],
+      ["disabled", undefined],
       ["level-map", undefined],
       ["switch", undefined],
     ]);

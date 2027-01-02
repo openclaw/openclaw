@@ -409,8 +409,9 @@ If a loaded model still shows those values and you did not set them, remove its 
 from `models.providers.llama-cpp.models`, then refresh. Rerunning setup alone keeps
 them.
 
-Thinking levels use complete effort reports, checked with and without tools. Without
-effort support, a template with `enable_thinking` offers `off` (default) and `low` (on).
+Refresh allows 2.5 seconds to check thinking levels, or
+`models.providers.llama-cpp.timeoutSeconds` up to 5. Without effort support, templates
+with `enable_thinking` offer `off` (default) and `low` (on).
 
 `models.providers.llama-cpp.request.allowPrivateNetwork: true` lets discovery and
 inference reach a link-local server, such as a Podman host gateway. It also permits

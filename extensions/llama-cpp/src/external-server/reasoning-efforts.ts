@@ -1,3 +1,4 @@
+import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import {
   shouldUseEnvHttpProxyForUrl,
   withTrustedEnvProxyGuardedFetchMode,
@@ -18,7 +19,6 @@ import type { LlamaServerPropsWire } from "./models.js";
 
 const BASELINE_EFFORTS = ["minimal", "low", "medium", "high"];
 const UNKNOWN_EFFORT = "openclaw-unknown";
-const VERIFY_TIMEOUT_MS = 2_500;
 
 const FIRST_TURN = [
   { role: "system", content: "System" },
@@ -52,6 +52,7 @@ type LlamaServerConnection = {
   headers?: Record<string, string>;
   allowPrivateNetwork?: boolean;
   signal?: AbortSignal;
+  timeoutMs: number;
 };
 
 type CatalogRow = { model: Record<string, unknown>; props?: LlamaServerPropsWire };
@@ -61,7 +62,7 @@ const verifiedEfforts = new Map<string, { report: string; efforts: string[] | un
 async function renderPrompt(
   connection: LlamaServerConnection,
   body: Record<string, unknown>,
-  signal: AbortSignal,
+  signal: AbortSignal | undefined,
 ): Promise<string | undefined> {
   const url = `${connection.origin}/apply-template?autoload=false`;
   const request = {
@@ -107,7 +108,7 @@ async function verifyEfforts(
   connection: LlamaServerConnection,
   model: unknown,
   caps: Record<string, unknown>,
-  signal: AbortSignal,
+  signal: AbortSignal | undefined,
 ): Promise<string[] | undefined> {
   const listed = normalizeUniqueTrimmedStringList(caps.reasoning_effort_levels);
   const known = new Set([
@@ -170,8 +171,7 @@ export async function verifyLlamaServerReasoningEfforts(
   rows: readonly CatalogRow[],
   connection: LlamaServerConnection,
 ): Promise<Map<Record<string, unknown>, string[]>> {
-  const timeout = AbortSignal.timeout(VERIFY_TIMEOUT_MS);
-  const signal = connection.signal ? AbortSignal.any([connection.signal, timeout]) : timeout;
+  const { signal, cleanup } = buildTimeoutAbortSignal(connection);
   const verified = new Map<Record<string, unknown>, string[]>();
   await Promise.all(
     rows.map(async ({ model, props }) => {
@@ -202,6 +202,6 @@ export async function verifyLlamaServerReasoningEfforts(
         verified.set(model, efforts);
       }
     }),
-  );
+  ).finally(cleanup);
   return verified;
 }

@@ -30,7 +30,7 @@ export async function discoverLlamaServer(params: {
   captureServingLimits?: boolean;
   availabilityOnly?: boolean;
   configuredModels?: readonly { id: string }[];
-  verifyReasoningEfforts?: boolean;
+  reasoningEffortTimeoutMs?: number;
 }) {
   const endpoint = resolveLlamaServerEndpoint(params.baseUrl, params.server ?? LLAMA_CPP_SERVER);
   const preset =
@@ -80,15 +80,17 @@ export async function discoverLlamaServer(params: {
       ? { kind: "success" as const, endpoint, models: [] }
       : { kind: "unreachable" as const, endpoint, error: new Error("Llama is not ready") };
   }
-  const reasoningEfforts = params.verifyReasoningEfforts
-    ? await verifyLlamaServerReasoningEfforts(result.catalogRows, {
-        origin: endpoint.origin,
-        apiKey: params.apiKey,
-        headers: params.headers,
-        allowPrivateNetwork: params.allowPrivateNetwork,
-        signal: params.signal,
-      })
-    : undefined;
+  const reasoningEfforts =
+    params.reasoningEffortTimeoutMs !== undefined
+      ? await verifyLlamaServerReasoningEfforts(result.catalogRows, {
+          origin: endpoint.origin,
+          apiKey: params.apiKey,
+          headers: params.headers,
+          allowPrivateNetwork: params.allowPrivateNetwork,
+          signal: params.signal,
+          timeoutMs: params.reasoningEffortTimeoutMs,
+        })
+      : undefined;
   const catalog = buildOpenAICompatibleLiveModels(
     result.catalogRows.map(({ model }) => model),
     { baseUrl: endpoint.inferenceBaseUrl, models: [] },

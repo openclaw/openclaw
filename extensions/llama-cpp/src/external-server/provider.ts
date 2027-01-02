@@ -13,7 +13,12 @@ import {
   resolveLlamaServerRequestApiKey,
 } from "./auth-policy.js";
 import { resolveLlamaServerProviderHeaders, resolveLlamaServerRuntimeApiKey } from "./auth.js";
-import { LLAMA_APP_SERVER, LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
+import {
+  LLAMA_APP_SERVER,
+  LLAMA_CPP_SERVER,
+  LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
+  type LlamaServerIdentity,
+} from "./defaults.js";
 import { discoverLlamaServer } from "./discovery.js";
 import { resolveLlamaServerEndpoint } from "./endpoint.js";
 import { buildLlamaServerProviderConfig } from "./models.js";
@@ -42,7 +47,10 @@ export async function discoverLlamaServerProvider(
         signal: ctx.signal,
         captureServingLimits: true,
         useRuntimeDefaults: false,
-        verifyReasoningEfforts: true,
+        reasoningEffortTimeoutMs: Math.min(
+          (configured?.timeoutSeconds ?? 2.5) * 1_000,
+          LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
+        ),
         configuredModels: configured?.models,
         baseUrl: configured?.baseUrl,
         requireAppListener: server.id === LLAMA_APP_SERVER.id && !configured,
@@ -87,7 +95,6 @@ export async function prepareLlamaServerDynamicModel(
   });
   const discovery = await discoverLlamaServer({
     server,
-    verifyReasoningEfforts: true,
     baseUrl: ctx.providerConfig?.baseUrl,
     configuredModels: ctx.config?.models?.providers?.[server.id]?.models,
     apiKey: hasLlamaServerAuthorizationHeader(headers) ? undefined : apiKey,

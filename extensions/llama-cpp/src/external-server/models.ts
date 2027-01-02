@@ -379,6 +379,7 @@ export function buildLlamaServerProviderConfig(params: {
     const discoveredCompat = { ...discovered.compat };
     if (
       configured.thinkingLevelMap !== undefined ||
+      configured.compat?.supportsReasoningEffort === false ||
       configured.compat?.thinkingFormat !== undefined ||
       configured.compat?.reasoningEffortMap !== undefined
     ) {

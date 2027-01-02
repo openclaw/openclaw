@@ -53,6 +53,17 @@ beforeEach(() => {
   runtimeApiKeyMock.mockReset().mockResolvedValue(undefined);
 });
 
+it.each([
+  [undefined, 2_500],
+  [1, 1_000],
+  [4, 4_000],
+  [600, 5_000],
+])("catalog gives thinking checks the provider timeout: %s", async (timeoutSeconds, expected) => {
+  discoverMock.mockResolvedValue(success());
+  await discover({ timeoutSeconds });
+  expectDiscovery({ reasoningEffortTimeoutMs: expected });
+});
+
 it.each([false, true])("catalog honors explicit Authorization: %s", async (explicit) => {
   discoverMock.mockResolvedValue(success());
   const headers = { Authorization: "Bearer proxy-key" };
