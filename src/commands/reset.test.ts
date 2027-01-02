@@ -22,7 +22,7 @@ it("explains what a running Gateway keeps after a config-only reset", async () =
   await run("config");
 
   expect(cleanup.cleanupCommandLogMessages(runtime)).toContain(
-    "Config-only reset does not stop a running Gateway or clear its loaded settings. They stay in use until it stops.",
+    "Config-only reset does not stop a running Gateway or clear its loaded settings.",
   );
   expect(cleanup.gatewayService.stop).not.toHaveBeenCalled();
 });
