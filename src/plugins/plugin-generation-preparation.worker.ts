@@ -118,11 +118,17 @@ function createPreparationSession(
         sentRoots.add(root.directory);
         return retainPluginNativeRoot(root);
       });
+    const unindexedPluginIds = new Map<string, string>();
     for (const [key, receipt] of receipts) {
+      const pluginId = state.unindexedPluginIds.get(receipt);
+      if (pluginId) {
+        unindexedPluginIds.set(key, pluginId);
+      }
       sentReceipts.set(key, receipt);
     }
     const encoded = codec.encode({
       receipts,
+      unindexedPluginIds,
       roots,
       publications: publications.map(([, publication]) => publication.data),
     } satisfies PluginNativeAdmissionTransfer);

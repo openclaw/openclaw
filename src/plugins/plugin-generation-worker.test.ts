@@ -435,6 +435,72 @@ it("keeps native worker captures exclusive until invalidation releases custody",
   expect(await source.retireIdleBroker()).toBe(true);
 });
 
+it("reuses both unchanged unindexed plugins across alternating worker preparations", async () => {
+  await withWorkerFixture("worker-native-alternation", async ({ state, fixture, cache }) => {
+    const other = createFixture(state.path("other"), false);
+    fs.writeFileSync(
+      path.join(other.root, "openclaw.plugin.json"),
+      JSON.stringify({ id: "other", configSchema: { type: "object" } }),
+    );
+    const paths = new Map<string, string>();
+    for (const item of [fixture, other, fixture, other]) {
+      const prepared = await prepare(item);
+      try {
+        const real = fs.realpathSync(prepared.artifact.resolve(item.filename));
+        expectBytes(real, item.bytes);
+        expect(real).toBe(paths.get(item.root) ?? real);
+        paths.set(item.root, real);
+      } finally {
+        await prepared.artifact.disposeAsync();
+      }
+    }
+    await settlePluginNativeAdmissions(cache);
+    expect(new Set(paths.values()).size).toBe(2);
+    expect(nativeAdmissionStateFor(cache).roots.size).toBe(2);
+  });
+});
+
+it("joins the final broker-backed recovery release in the successor cache", async () => {
+  await withWorkerFixture("worker-final-recovery", async ({ fixture, cache }) => {
+    const prepared = await prepare(fixture);
+    const recovery = await prepared.artifact.captureRecoverySourceAsync!();
+    const fork = recovery.native!.fork();
+    await recovery.disposeAsync();
+    await prepared.artifact.disposeAsync();
+    await retirePluginCache(cache);
+    await using successor = createPluginCache();
+    fork.retain(successor);
+    const view = nativeAdmissionStateFor(successor);
+    const old = [...view.roots][0]!;
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const dispose = old.disposeAsync.bind(old);
+    old.disposeAsync = async () => {
+      started.resolve();
+      await resume.promise;
+      await dispose();
+    };
+    const releasing = fork.disposeAsync();
+    await started.promise;
+    const settled = vi.fn();
+    const retired = vi.fn();
+    const settlement = settlePluginNativeAdmissions(successor).then(settled);
+    const retirement = retirePluginCache(successor).then(retired);
+    try {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(fs.existsSync(old.directory)).toBe(true);
+      expect(settled).not.toHaveBeenCalled();
+      expect(retired).not.toHaveBeenCalled();
+    } finally {
+      resume.resolve();
+      await Promise.all([releasing, settlement, retirement]);
+    }
+    expect(fs.existsSync(old.directory)).toBe(false);
+  });
+});
+
 it("bounds unindexed worker admission state across distinct roots while preserving a live sibling", async () => {
   await withWorkerFixture("worker-changed-roots", async ({ state, fixture, cache }) => {
     const sibling = await prepare(fixture);

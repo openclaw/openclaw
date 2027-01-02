@@ -9,6 +9,7 @@ import { resolveActivePluginInstallRoots } from "./install-root-context.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
+import { loadPluginManifest } from "./manifest.js";
 import { safeRealpathSync } from "./path-safety.js";
 import type { InspectionNativeEsmPolicy } from "./plugin-cache-artifacts.js";
 import {
@@ -43,8 +44,6 @@ export type PluginNativeAdmissionConsumer = {
   releaseAsync(): Promise<void>;
 };
 
-const MAX_IDLE_UNINDEXED_RECEIPTS = 1;
-
 // Source and packaged loaders can evaluate this module separately while sharing
 // the same native root. Each lease must observe the same final owner.
 export const snapshotOwners = resolveGlobalSingleton(
@@ -69,6 +68,7 @@ export function publishInspectionNativeEsmPolicy(
 
 export type PluginNativeAdmissionTransfer = {
   receipts: Map<string, PluginSourceAdmissionReceipt>;
+  unindexedPluginIds: Map<string, string>;
   roots: NativeSnapshot[];
   publications: PluginSourceAdmissionPublication[];
 };
@@ -209,6 +209,10 @@ export function adoptPluginNativeAdmissions(
     const replaced = state.receipts.get(key);
     state.receipts.delete(key);
     state.receipts.set(key, receipt);
+    const pluginId = transfer.unindexedPluginIds.get(key);
+    if (pluginId) {
+      state.unindexedPluginIds.set(receipt, pluginId);
+    }
     consumer?.trackReceipt(key);
     for (const [source, fact] of Object.entries(receipt.nativeArtifacts)) {
       state.files.set(source, fact);
@@ -254,6 +258,13 @@ export function updatePluginNativeAdmissionReceipt(
   const next = structuredClone(proposed);
   if (isDeepStrictEqual(replaced, next)) {
     return undefined;
+  }
+  const root = receiptRootDir(key);
+  if (!state.owners.has(root)) {
+    const loaded = loadPluginManifest(root);
+    if (loaded.ok) {
+      state.unindexedPluginIds.set(next, loaded.manifest.id);
+    }
   }
   state.receipts.delete(key);
   state.receipts.set(key, next);
@@ -501,30 +512,29 @@ function evictIdleUnindexedReceipts(state: AdmissionState): NativeSnapshot[] {
   if (!state.receiptInventoryComplete) {
     return [];
   }
-  const idleKeys: string[] = [];
-  for (const key of state.receipts.keys()) {
-    if (state.owners.has(receiptRootDir(key)) || state.publications.has(key)) {
+  const latestIdleRoot = new Map<string, string>();
+  const idle = new Map<string, string>();
+  for (const [key, receipt] of state.receipts) {
+    const pluginId = state.unindexedPluginIds.get(receipt);
+    const root = receiptRootDir(key);
+    if (!pluginId || state.owners.has(root) || state.publications.has(key)) {
       continue;
     }
-    let retainedByConsumer = false;
-    for (const consumer of state.consumers) {
-      if (consumer.receipts.has(key)) {
-        retainedByConsumer = true;
-        break;
-      }
+    if ([...state.consumers].some((consumer) => consumer.receipts.has(key))) {
+      continue;
     }
-    if (!retainedByConsumer) {
-      idleKeys.push(key);
-    }
-  }
-  const overflow = idleKeys.length - MAX_IDLE_UNINDEXED_RECEIPTS;
-  if (overflow <= 0) {
-    return [];
+    latestIdleRoot.set(pluginId, root);
+    idle.set(key, pluginId);
   }
   const evicted: PluginSourceAdmissionReceipt[] = [];
-  for (const key of idleKeys.slice(0, overflow)) {
-    evicted.push(state.receipts.get(key)!);
-    state.receipts.delete(key);
+  for (const [key, pluginId] of idle) {
+    if (latestIdleRoot.get(pluginId) !== receiptRootDir(key)) {
+      evicted.push(state.receipts.get(key)!);
+      state.receipts.delete(key);
+    }
+  }
+  if (!evicted.length) {
+    return [];
   }
   return pruneObsoleteAdmissionState(state, collectReceiptCandidates(evicted), true);
 }
@@ -818,6 +828,7 @@ export function nativeAdmissionStateFor(cache = getPluginCache()): AdmissionStat
       owners: new Map(),
       managedRoots: new Map(),
       receipts: new Map(),
+      unindexedPluginIds: new WeakMap(),
       receiptInventoryComplete: true,
       files: new Map(),
       namespaces: new Map(),

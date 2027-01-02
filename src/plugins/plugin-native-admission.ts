@@ -193,6 +193,11 @@ function createNativeRecovery(
     },
     dispose() {
       const errors: unknown[] = [];
+      try {
+        disposeNativeRoots(release());
+      } catch (error) {
+        errors.push(error);
+      }
       for (const consumer of takeRetainedConsumers()) {
         try {
           consumer.release();
@@ -200,19 +205,15 @@ function createNativeRecovery(
           errors.push(error);
         }
       }
-      try {
-        disposeNativeRoots(release());
-      } catch (error) {
-        errors.push(error);
-      }
       throwCollectedErrors(errors, "Plugin native recovery cleanup failed");
     },
     async disposeAsync() {
-      const consumers = await Promise.allSettled(
-        takeRetainedConsumers().map((consumer) => consumer.releaseAsync()),
-      );
-      const cleanup = await Promise.allSettled([disposeNativeRootsAsync(release())]);
-      throwIfSettledRejected([...consumers, ...cleanup], "Plugin native recovery cleanup failed");
+      const cleanup = disposeNativeRootsAsync(release());
+      const results = await Promise.allSettled([
+        cleanup,
+        ...takeRetainedConsumers().map((consumer) => consumer.releaseAsync()),
+      ]);
+      throwIfSettledRejected(results, "Plugin native recovery cleanup failed");
     },
   };
   recoverySnapshots.set(recovery, () => {
