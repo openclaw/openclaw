@@ -43,7 +43,7 @@ export function invalidateModelAuthStatusRequests(
   }
 }
 
-type ReadyVoice = Map<string | undefined, Promise<TalkCatalogResult>>;
+type ReadyVoice = Map<string | undefined, { read: Promise<TalkCatalogResult>; refreshAt: number }>;
 
 const readyVoice = new WeakMap<GatewayBrowserClient, ReadyVoice>();
 

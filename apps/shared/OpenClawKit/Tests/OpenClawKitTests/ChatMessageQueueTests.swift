@@ -394,6 +394,19 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
 
+    @Test func `losing the reply to a delete leaves its outcome unknown`() {
+        let timeout = NSError(domain: "Gateway", code: 5)
+        let unknown = String(localized: "Couldn’t confirm removal.")
+        #expect(OpenClawChatViewModel.queuedDeleteFailure(timeout) == unknown)
+        #expect(OpenClawChatViewModel.queuedDeleteFailure(CancellationError()) == unknown)
+    }
+
+    @Test func `a delete that could not connect can be retried`() {
+        let disconnected = GatewayNodeSessionRequestError.routeChangedBeforeDispatch
+        #expect(OpenClawChatViewModel.queuedDeleteFailure(disconnected)
+            == String(localized: "Couldn’t delete the message. Try again."))
+    }
+
     @Test func `a refused delete says the message will still be sent`() {
         let refused = GatewayResponseError(
             method: "chat.abort", code: "INVALID_REQUEST", message: "not allowed", details: nil)

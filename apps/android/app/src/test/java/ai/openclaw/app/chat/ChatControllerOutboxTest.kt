@@ -39,7 +39,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import java.util.UUID
 
 private data class DeliveredSend(
   val key: String,
@@ -134,13 +133,14 @@ class ChatControllerOutboxTest {
       gatedEpoch: Long?,
       ownerAgentId: String,
       idempotencyKey: String?,
+      mentions: List<ChatHumanMention>,
       delivery: ChatSendDelivery,
     ): ChatOutboxEnqueueResult {
       enqueueGate?.await()
       gateways += gatewayId
       // Inject QueueFull with a small fixture; Room's actual capacity is covered by its suite.
       if (capacity < OUTBOX_MAX_QUEUED && store.load(gatewayId).size >= capacity) return ChatOutboxEnqueueResult.QueueFull
-      return store.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey, delivery)
+      return store.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey, mentions, delivery)
     }
 
     override suspend fun claimForSendingIfAttempt(

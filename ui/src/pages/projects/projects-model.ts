@@ -39,11 +39,64 @@ function withProjectName(records: ProjectRecord[], projectId: string, displayNam
   return records.map((record) => (record.id === projectId ? { ...record, displayName } : record));
 }
 
-function showProjectWriteError(
-  project: ProjectRecord,
-  action: "rename" | "remove" | "deleteCheckout",
-  error: unknown,
+type ProjectWriteAction = "rename" | "remove" | "deleteCheckout";
+
+type ProjectWrite = {
+  project: ProjectRecord;
+  action: ProjectWriteAction;
+  send: (client: GatewayConnectionScope["client"]) => Promise<unknown>;
+  saved: (record: ProjectRecord | undefined) => boolean;
+  onFailed?: () => void;
+};
+
+const latestProjectWrites = new Map<string, ProjectWrite>();
+const isLatestProjectWrite = (write: ProjectWrite) =>
+  latestProjectWrites.get(write.project.id) === write;
+
+const isProjectWriteRejection = (write: ProjectWrite, error: unknown) =>
+  isGatewayProtocolResponseError(error) &&
+  (write.action === "deleteCheckout" ||
+    error.code === ErrorCodes.INVALID_REQUEST ||
+    error.code === ErrorCodes.FORBIDDEN ||
+    Boolean(readMissingScopeError(error)));
+
+async function settleLostProjectWrite(
+  client: GatewayConnectionScope["client"],
+  write: ProjectWrite,
+  lost: unknown,
 ) {
+  const { projects } = await client.request<ProjectsListResult>("projects.list", {});
+  const record = projects.find(
+    (entry) => entry.id === write.project.id && entry.repoRoot === write.project.repoRoot,
+  );
+  if (!isLatestProjectWrite(write)) {
+    return;
+  }
+  if (write.saved(record)) {
+    if (write.action === "deleteCheckout") {
+      showToast({
+        severity: "error",
+        message: t("projectsPage.actionErrors.checkoutUnchecked", {
+          name: write.project.displayName,
+        }),
+        ...(write.project.repoRoot
+          ? {
+              description: t("projectsPage.actionErrors.checkoutUncheckedPath", {
+                path: write.project.repoRoot,
+              }),
+            }
+          : {}),
+      });
+    }
+    return;
+  }
+  if (write.action === "deleteCheckout" || record?.displayName !== write.project.displayName) {
+    throw lost;
+  }
+  await write.send(client);
+}
+
+function showProjectWriteError(project: ProjectRecord, action: ProjectWriteAction, error: unknown) {
   const response = isGatewayProtocolResponseError(error) ? error : undefined;
   let rejection: string | undefined;
   if (response && (response.code === ErrorCodes.FORBIDDEN || readMissingScopeError(response))) {
@@ -60,19 +113,8 @@ function showProjectWriteError(
   }
   showToast({
     severity: "error",
-    message: t(
-      rejection
-        ? `projectsPage.actionErrors.${action}Rejected`
-        : "projectsPage.actionErrors.writeUnconfirmed",
-      { name: project.displayName },
-    ),
-    description:
-      rejection ??
-      t(
-        action === "deleteCheckout"
-          ? "projectsPage.actionErrors.checkCheckout"
-          : "projectsPage.actionErrors.checkProject",
-      ),
+    message: t(`projectsPage.actionErrors.${action}Rejected`, { name: project.displayName }),
+    description: rejection ?? formatUiError(error),
   });
 }
 
@@ -316,6 +358,60 @@ export class ProjectsModel {
     await this.settle(scope, changed);
   }
 
+  private failWrite(write: ProjectWrite, error: unknown) {
+    if (!isLatestProjectWrite(write)) {
+      return;
+    }
+    write.onFailed?.();
+    showProjectWriteError(write.project, write.action, error);
+  }
+
+  private finishWriteAfterReconnect(write: ProjectWrite, lost: unknown) {
+    const gateway = this.context.gateway;
+    const queued = gateway.defer({
+      key: `projects.${write.action}:${write.project.id}`,
+      run: async (client) => {
+        if (!isLatestProjectWrite(write)) {
+          return;
+        }
+        try {
+          await settleLostProjectWrite(client, write, lost);
+        } catch (error) {
+          if (gateway.snapshot.phase !== "connected" && !isProjectWriteRejection(write, error)) {
+            this.finishWriteAfterReconnect(write, lost);
+            return;
+          }
+          this.failWrite(write, error);
+        }
+        void projectsForGateway(gateway).refresh(true);
+        await this.load({ afterChange: true });
+      },
+    });
+    if (!queued) {
+      this.failWrite(write, lost);
+    }
+  }
+
+  private async write(scope: GatewayConnectionScope, write: ProjectWrite): Promise<boolean> {
+    latestProjectWrites.set(write.project.id, write);
+    try {
+      await write.send(scope.client).catch((error: unknown) => {
+        if (isProjectWriteRejection(write, error) || !this.gateway.isCurrent(scope)) {
+          throw error;
+        }
+        return settleLostProjectWrite(scope.client, write, error);
+      });
+      return true;
+    } catch (error) {
+      if (this.gateway.isCurrent(scope)) {
+        this.failWrite(write, error);
+      } else if (!isProjectWriteRejection(write, error)) {
+        this.finishWriteAfterReconnect(write, error);
+      }
+      return false;
+    }
+  }
+
   cloneFromGitHub() {
     return this.run("clone", async (scope) => {
       let cloned: ProjectsAddResult | undefined;
@@ -364,25 +460,30 @@ export class ProjectsModel {
       }
       const params = { projectId: project.id, name };
       this.update({ pendingRename: params });
-      try {
-        const receipt = await scope.client.request<ProjectsRenameResult>("projects.rename", params);
-        if (this.gateway.isCurrent(scope)) {
-          this.update({
-            pendingRename: null,
-            records: withProjectName(this.records, receipt.id, receipt.displayName).toSorted(
-              byDisplayName,
-            ),
-          });
-        }
-        return true;
-      } catch (error) {
-        if (this.gateway.isCurrent(scope)) {
-          this.renameDrafts.set(project.id, name);
-          this.update({ pendingRename: null });
-          showProjectWriteError(project, "rename", error);
-        }
-        return false;
+      let displayName = name.trim();
+      const renamed = await this.write(scope, {
+        project,
+        action: "rename",
+        send: async (client) => {
+          const receipt = await client.request<ProjectsRenameResult>("projects.rename", params);
+          displayName = receipt.displayName;
+        },
+        saved: (record) => record?.displayName === displayName,
+        onFailed: () => this.renameDrafts.set(project.id, name),
+      });
+      if (this.gateway.isCurrent(scope)) {
+        this.update({
+          pendingRename: null,
+          ...(renamed
+            ? {
+                records: withProjectName(this.records, project.id, displayName).toSorted(
+                  byDisplayName,
+                ),
+              }
+            : {}),
+        });
       }
+      return renamed;
     });
   }
 
@@ -409,25 +510,21 @@ export class ProjectsModel {
       if (!choice || !this.gateway.isCurrent(scope)) {
         return false;
       }
-      try {
-        await scope.client.request("projects.remove", {
-          id: project.id,
-          ...(choice === "alternative" ? { deleteCheckout: true } : {}),
-        });
-      } catch (error) {
-        if (this.gateway.isCurrent(scope)) {
-          showProjectWriteError(
-            project,
-            choice === "alternative" ? "deleteCheckout" : "remove",
-            error,
-          );
-        }
-        return false;
-      }
-      if (this.gateway.isCurrent(scope) && this.selectedId === project.id) {
+      const deleteCheckout = choice === "alternative";
+      const removed = await this.write(scope, {
+        project,
+        action: deleteCheckout ? "deleteCheckout" : "remove",
+        send: (client) =>
+          client.request("projects.remove", {
+            id: project.id,
+            ...(deleteCheckout ? { deleteCheckout: true } : {}),
+          }),
+        saved: (record) => !record,
+      });
+      if (removed && this.gateway.isCurrent(scope) && this.selectedId === project.id) {
         this.update({ selectedId: null });
       }
-      return true;
+      return removed;
     });
   }
 

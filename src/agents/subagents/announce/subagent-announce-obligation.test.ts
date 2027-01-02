@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { FailoverError } from "../../failover-error.js";
-import { resolveFailedAnnounceResponse } from "./subagent-announce-obligation.js";
+import {
+  planAnnounceCleanup,
+  resolveFailedAnnounceResponse,
+} from "./subagent-announce-obligation.js";
 
 const owedFinal = {
   params: {
@@ -51,4 +54,28 @@ describe("resolveFailedAnnounceResponse", () => {
       sendsText ? { action: "send-text", unavailable: failure } : failure,
     );
   });
+});
+
+describe("planAnnounceCleanup", () => {
+  it.each([
+    { expired: false, requesterHandedOff: false, action: "wait_for_descendants" },
+    { expired: false, requesterHandedOff: true, action: "wait_for_descendants" },
+    { expired: true, requesterHandedOff: false, action: "history" },
+    { expired: true, requesterHandedOff: true, action: "requester_waiting" },
+  ] as const)(
+    "plans $action for a completion held for descendants (expired=$expired, handed off=$requesterHandedOff)",
+    ({ expired, requesterHandedOff, action }) => {
+      expect(
+        planAnnounceCleanup({
+          expectsCompletionMessage: true,
+          skipRequesterDelivery: false,
+          outcome: "awaiting_descendants",
+          delivered: false,
+          requesterHandedOff,
+          expired,
+          activeDescendants: 0,
+        }),
+      ).toBe(action);
+    },
+  );
 });

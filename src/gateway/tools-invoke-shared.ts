@@ -12,6 +12,7 @@ import { runBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js
 import { getChannelAgentToolMeta } from "../agents/channel-tool-metadata.js";
 import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
+import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
@@ -52,7 +53,9 @@ import {
   isAgentHarnessSessionKey,
   isAgentHarnessSessionStoreEntryProtected,
 } from "../sessions/agent-harness-session-key.js";
+import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { readOperatorToolRunAuthority } from "./operator-invocation-authority.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
@@ -61,6 +64,7 @@ import {
   resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
 import { APPROVALS_SCOPE } from "./operator-scopes.js";
+import { captureOperatorRequesterOrigin } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -510,6 +514,13 @@ async function invokeGatewayToolWithSignal(
           await import("../agents/cli-runner/native-web-search.js")
         ).resolveCliWebSearch(params.cfg, selectedAgentId, sessionEntry, sessionModel)
       : undefined;
+  const parentSessionKey = resolveSessionLimitSource(sessionEntry).sessionKey;
+  const originSource = { sessionKey, agentAccountId: params.accountId };
+  const requesterOrigin =
+    captureOperatorRequesterOrigin(params.senderIsOwner ? undefined : profile, originSource) ??
+    (resolveSessionKeyConversationScope(parentSessionKey)
+      ? captureRequesterOrigin({ ...originSource, messageProvider: INTERNAL_MESSAGE_CHANNEL })
+      : undefined);
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -525,11 +536,12 @@ async function invokeGatewayToolWithSignal(
         modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         webSearchDisabled: sessionEntry?.toolOverrides?.webSearch === false ? true : undefined,
-        spawnedBy: nativeSearch ? resolveSessionLimitSource(sessionEntry).sessionKey : undefined,
+        spawnedBy: nativeSearch ? parentSessionKey : undefined,
         nativeWebSearch: nativeSearch
           ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
           : undefined,
         messageProvider: params.messageChannel,
+        requesterOrigin,
         accountId: params.accountId,
         agentTo: params.agentTo,
         agentThreadId: params.agentThreadId,

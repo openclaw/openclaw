@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
@@ -18,6 +19,7 @@ const { spawnState, freshSpawnState } = vi.hoisted(() => {
     podmanConnections: "[]\n",
     podmanInfo: "true\tfalse\t\t5.0.0\n",
     podmanInfoDelayMs: 0,
+    dockerInfo: undefined as ((signal?: AbortSignal) => Promise<void>) | undefined,
     podmanMachines: "[]\n",
     podmanClientVersion: "podman version 5.0.0\n",
     podmanVersionExitCode: 0,
@@ -66,6 +68,10 @@ function selectMachine(label: string, port: number) {
 async function spawnDockerProcess(commandAndArgs: string[], opts?: { cancelSignal?: AbortSignal }) {
   const [command = "", ...args] = commandAndArgs;
   spawnState.calls.push({ command, args });
+  if (command === "docker" && args[0] === "--host" && args[2] === "info" && spawnState.dockerInfo) {
+    await spawnState.dockerInfo(opts?.cancelSignal);
+    return { ...processResult(1), isCanceled: true };
+  }
   if (command === "podman" && args[0] === "info" && spawnState.podmanInfoDelayMs > 0) {
     const canceled = await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => resolve(false), spawnState.podmanInfoDelayMs);
@@ -152,6 +158,39 @@ beforeAll(async () => {
 
 beforeEach(() => {
   Object.assign(spawnState, freshSpawnState());
+});
+
+it("cancels Docker target discovery with the helper probe and waits for its child", async () => {
+  const controller = new AbortController();
+  const entered = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  spawnState.dockerInfo = async (signal) => {
+    entered.resolve(signal);
+    await release.promise;
+  };
+  const runtime = await import("./podman-runtime.js");
+  const settled = vi.fn();
+  const discovery = runtime
+    .validateSandboxContainerEngineTarget(
+      docker.DOCKER_SANDBOX_ENGINE,
+      {
+        key: "docker:original-daemon",
+        globalArgs: ["--host", "unix:///var/run/docker.sock"],
+      },
+      controller.signal,
+    )
+    .finally(settled);
+  try {
+    const signal = await Promise.race([entered.promise, discovery]);
+    expect(signal?.aborted).toBe(false);
+    controller.abort();
+    expect(signal?.aborted).toBe(true);
+    await nextEventLoopTurn();
+    expect(settled).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await expect(discovery).rejects.toMatchObject({ name: "AbortError" });
+  }
 });
 
 describe("resolvePodmanSandboxRuntimeInfo", () => {

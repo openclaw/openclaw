@@ -4,6 +4,7 @@ import {
   type GatewayProtocolRequestOptions,
 } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonEmptyStringPreservingWhitespace as nonempty } from "@openclaw/normalization-core/string-coerce";
 import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
 import { traceChatReply } from "./gateway-request-trace.ts";
 import { GatewaySessionRowEvents } from "./gateway-session-row-events.ts";
@@ -15,11 +16,16 @@ type RequestClient = {
 export class GatewayChatEvents {
   private readonly stream = new GatewayChatStreamProjection();
   private readonly rows = new GatewaySessionRowEvents();
+  private readonly sequences = new Map<string, number>();
   private readonly projectedEvents = new WeakMap<EventFrame, EventFrame | null>();
 
-  constructor(private readonly reconnect: (reason: string) => void) {}
+  constructor(
+    private readonly reconnect: (reason: string) => void,
+    private readonly progress?: () => void,
+  ) {}
 
   clear(): void {
+    this.sequences.clear();
     this.stream.clear();
     this.rows.clear();
   }
@@ -115,6 +121,27 @@ export class GatewayChatEvents {
         chat.state === "error" ||
         chat.state === "aborted")
     ) {
+      const { seq, deltaText, sessionKey, agentId } = chat;
+      if (
+        chat.state === "delta" &&
+        chat.runId &&
+        nonempty(sessionKey) &&
+        (agentId === undefined || nonempty(agentId)) &&
+        asNullableRecord(chat.message)?.role === "assistant" &&
+        typeof deltaText === "string" &&
+        (deltaText || chat.replace === true) &&
+        typeof seq === "number" &&
+        Number.isSafeInteger(seq)
+      ) {
+        const key = JSON.stringify([sessionKey, agentId, chat.runId]);
+        if (seq > (this.sequences.get(key) ?? -1)) {
+          this.sequences.set(key, seq);
+          if (this.sequences.size > 32) {
+            this.sequences.delete(this.sequences.keys().next().value!);
+          }
+          this.progress?.();
+        }
+      }
       traceChatReply(chat.runId, chat.state);
     }
     if (result.missingBaseline) {
