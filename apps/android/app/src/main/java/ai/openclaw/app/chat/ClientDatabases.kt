@@ -549,7 +549,7 @@ internal class AndroidClientDatabases private constructor(
         delivery: ChatSendDelivery,
       ): ChatOutboxEnqueueResult =
         composerDrafts
-          .enqueue { database ->
+          .enqueueFromCaller { database ->
             val commandId = idempotencyKey?.trim()?.takeIf(String::isNotEmpty)
             val admission = commandId?.let { composerDrafts.admission(gatewayId.trim(), it) }
             database.withWriteTransaction {
@@ -558,7 +558,7 @@ internal class AndroidClientDatabases private constructor(
               if (result is ChatOutboxEnqueueResult.Queued && admission != null && commandId != null) settleComposerDraftAdmission(commandId, admission)
               result
             }
-          }.await()
+          }
 
       override suspend fun deleteForSession(
         gatewayId: String,

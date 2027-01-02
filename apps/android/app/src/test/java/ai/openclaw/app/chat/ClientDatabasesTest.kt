@@ -11,8 +11,10 @@ import androidx.room3.executeSQL
 import androidx.room3.useReaderConnection
 import androidx.room3.useWriterConnection
 import androidx.room3.withWriteTransaction
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -212,6 +214,53 @@ class ClientDatabasesTest {
         val restored = chatComposerTextDraftsFromSnapshot(saved)
         assertFalse(restored.drafts.containsKey(owner.copy(sessionKey = "agent:main:large-1")))
         assertEquals("x".repeat(24 * 1024), restored.drafts[owner.copy(sessionKey = "agent:main:large-3")])
+      }
+    }
+
+  @Test
+  fun cancelledAdmissionWaitsForDraftOrderingWithoutWritingTheMessage() =
+    runTest {
+      withCleanDatabases(databaseNames()) { databases ->
+        val binding = databases.prepareComposerDrafts().bind(null)
+        val drafts = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+        binding.flush()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val holder =
+          launch {
+            databases.clientStateDatabase().withWriteTransaction {
+              entered.complete(Unit)
+              release.await()
+            }
+          }
+        try {
+          entered.await()
+          val owner = ChatComposerOwner("gateway-a", "main", "agent:main:kept")
+          drafts[owner] = "Keep this draft"
+          val admission =
+            launch(start = CoroutineStart.UNDISPATCHED) {
+              databases.commandOutbox().enqueue(
+                gatewayId = "gateway-a",
+                sessionKey = owner.sessionKey,
+                text = "Cancelled send",
+                thinkingLevel = "off",
+                nowMs = 1,
+                ownerAgentId = "main",
+                idempotencyKey = "cancelled-command",
+              )
+            }
+          admission.cancelAndJoin()
+          release.complete(Unit)
+          holder.join()
+          binding.flush()
+          val restored = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial))
+          assertTrue(databases.commandOutbox().load("gateway-a").isEmpty())
+          assertFalse(databases.commandOutbox().wasAdmitted("cancelled-command"))
+          assertEquals("Keep this draft", restored[owner])
+        } finally {
+          release.complete(Unit)
+          holder.join()
+        }
       }
     }
 

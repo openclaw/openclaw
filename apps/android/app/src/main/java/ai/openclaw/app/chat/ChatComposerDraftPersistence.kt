@@ -11,11 +11,16 @@ import androidx.room3.executeSQL
 import androidx.room3.useReaderConnection
 import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -241,6 +246,25 @@ internal class ChatComposerDraftPersistence(
     } catch (_: Exception) {
       PreparedChatComposerDrafts(this, null, restoreFailed = true)
     }
+
+  suspend fun <T> enqueueFromCaller(write: suspend (ClientStateDatabase) -> T): T {
+    val completion = CompletableDeferred<Unit>(scope.coroutineContext[Job])
+    val previous = synchronized(lock) { lastWrite.also { lastWrite = completion } }
+    try {
+      previous?.join()
+      currentCoroutineContext().ensureActive()
+      return write(openDatabase())
+    } finally {
+      if (previous == null || previous.isCompleted) {
+        completion.complete(Unit)
+      } else {
+        scope.launch {
+          previous.join()
+          completion.complete(Unit)
+        }
+      }
+    }
+  }
 
   fun <T> enqueue(write: suspend (ClientStateDatabase) -> T): Deferred<T> =
     synchronized(lock) {
