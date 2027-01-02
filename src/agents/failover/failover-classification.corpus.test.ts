@@ -57,6 +57,7 @@ const representativeCorpusIds = new Set([
   "http-structured-insufficient-quota",
   "xai-403-spending-limit",
   "billing-periodic-limit-402",
+  "billing-claude-cli-out-of-usage-credits",
   "billing-zhipu-periodic-limit",
   "billing-minimax-chinese-usage-limit",
   "billing-subscription-quota-refresh",
