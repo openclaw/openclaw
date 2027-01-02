@@ -657,6 +657,33 @@ printf "%s" '\''part*'\'''`;
     },
   );
 
+  it.each(["", " && printf suffix"])(
+    "keeps leading heredoc escapes out of argv after a pipeline with header suffix %j",
+    async (tail) => {
+      const payload = `echo one | cat | head\ncat - <<EOF${tail}\n\\\\\nordinary\nEOF`;
+      const source = `bash -c '${payload}'`;
+      const { nestedCommands, operators, risks } = await explainShellCommand(source);
+      expect(nestedCommands.map((step) => step.argv)).toEqual([
+        ["echo", "one"],
+        ["cat"],
+        ["head"],
+        ["cat", "-"],
+        ...(tail ? [["printf", "suffix"]] : []),
+      ]);
+      expect(operators?.map((op) => op.kind)).toEqual([
+        "pipe",
+        "pipe",
+        "newline-sequence",
+        ...(tail ? ["and"] : []),
+      ]);
+      expect(risks.map((risk) => risk.kind)).not.toContain("ambiguous-token-separator");
+      const last = nestedCommands.at(-1)!;
+      expect(source.slice(last.span.startIndex, last.span.endIndex)).toBe(
+        tail ? "printf suffix" : "cat -",
+      );
+    },
+  );
+
   it.each([
     ["cat -<<EOF", "hello", "EOF"],
     ["cat - <<EOF", "EOF data\nnext", "EOF"],

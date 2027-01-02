@@ -472,10 +472,16 @@ function restoreHeredocBoundary(source: string, start: TreeSitterNode): string {
   return source.slice(0, newline + 1) + prefix + source.slice(newline + 1 + escape.length);
 }
 
-function parseWithLiteralHeredocData(parse: BashCommandParser, source: string) {
-  const tree = parse(source);
-  if (!source.includes("<<") || tree.rootNode.descendantCount > MAX_COMMAND_EXPLANATION_NODES) {
-    return tree;
+function parseShellInput(source: string, state: WalkState, structure?: string) {
+  const tree = state.parse(source, structure);
+  const original = { tree, structure: structure ?? source };
+  if (
+    !state.posixSource ||
+    structure !== undefined ||
+    !source.includes("<<") ||
+    tree.rootNode.descendantCount > MAX_COMMAND_EXPLANATION_NODES
+  ) {
+    return original;
   }
   const start = tree.rootNode.descendantsOfType("heredoc_start")[0];
   if (
@@ -483,20 +489,20 @@ function parseWithLiteralHeredocData(parse: BashCommandParser, source: string) {
     !/[ \t]-[ \t]+<<[ \t]*$/u.test(source.slice(0, start.startIndex)) ||
     source.indexOf("<<") !== start.previousSibling?.startIndex
   ) {
-    return tree;
+    return original;
   }
-  const structure = start.parent?.hasError ? source : restoreHeredocBoundary(source, start);
-  if (structure !== source) {
+  const restored = start.parent?.hasError ? source : restoreHeredocBoundary(source, start);
+  if (restored !== source) {
     tree.delete();
-    return parse(source, structure);
+    return { tree: state.parse(source, restored), structure: restored };
   }
   if (source.indexOf("\n") !== start.endIndex) {
-    return tree;
+    return original;
   }
   const quoted = /^(['"])([^'"\\\n]+)\1$/u.exec(start.text);
   const marker = quoted?.[2] ?? start.text;
   if (!quoted && !/^[\p{L}\p{N}_.-]+$/u.test(marker)) {
-    return tree;
+    return original;
   }
   const end = source.endsWith("\n") ? source.length - 1 : source.length;
   const close = end - marker.length;
@@ -505,7 +511,7 @@ function parseWithLiteralHeredocData(parse: BashCommandParser, source: string) {
     source[close - 1] !== "\n" ||
     source.slice(close, end) !== marker
   ) {
-    return tree;
+    return original;
   }
   const body = source.slice(start.endIndex + 1, close);
   if (
@@ -513,10 +519,10 @@ function parseWithLiteralHeredocData(parse: BashCommandParser, source: string) {
     start.parent?.lastNamedChild?.startIndex === close &&
     !body.startsWith("\\")
   ) {
-    return tree;
+    return original;
   }
   if (body.split("\n").includes(marker) || (!quoted && /`|\$[({[]/u.test(body))) {
-    return tree;
+    return original;
   }
   const token = "H".repeat(marker.length);
   const adjusted =
@@ -527,7 +533,7 @@ function parseWithLiteralHeredocData(parse: BashCommandParser, source: string) {
     token +
     source.slice(end);
   tree.delete();
-  return parse(source, adjusted);
+  return { tree: state.parse(source, adjusted), structure: adjusted };
 }
 
 function redirectOperands(node: TreeSitterNode): TreeSitterNode[] {
@@ -2116,9 +2122,9 @@ function parseShellSource(
   source: string,
   output: MutableExplanation,
   state: WalkState,
-  structure?: string,
+  initialStructure?: string,
 ) {
-  const tree = state.parse(source, structure);
+  const { tree, structure } = parseShellInput(source, state, initialStructure);
   if (!state.posixSource || tree.rootNode.descendantCount > output.remainingNodes) {
     return { tree, state };
   }
@@ -2126,9 +2132,7 @@ function parseShellSource(
   if (!breaks.size) {
     return { tree, state };
   }
-  const separated = (structure ?? source).replace(/[ \t\n]/gu, (ch, index) =>
-    breaks.has(index) ? ";" : ch,
-  );
+  const separated = structure.replace(/[ \t\n]/gu, (ch, index) => (breaks.has(index) ? ";" : ch));
   try {
     const recovered = state.parse(source, separated);
     if (recovered.rootNode.hasError) {
@@ -2182,7 +2186,7 @@ function walkHeredocExpansions(
     return false;
   }
   const source = `"${text}"`;
-  const tree = state.parse(source);
+  const { tree } = parseShellInput(source, state);
   try {
     const quoted = tree.rootNode.firstNamedChild?.childForFieldName("name")?.firstNamedChild;
     if (tree.rootNode.hasError || quoted?.type !== "string" || quoted.text !== source) {
@@ -2450,11 +2454,7 @@ export async function explainShellCommand(
   } = {},
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
-  const parser = await getBashParserForCommandExplanation();
-  const parse: BashCommandParser = (text, structure) =>
-    posixSource && structure === undefined
-      ? parseWithLiteralHeredocData(parser, text)
-      : parser(text, structure);
+  const parse = await getBashParserForCommandExplanation();
   const inspect = (inspectRedirects: boolean) => {
     const output: MutableExplanation = {
       shapes: new Set(),
