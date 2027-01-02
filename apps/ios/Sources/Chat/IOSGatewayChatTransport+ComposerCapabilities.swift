@@ -329,6 +329,7 @@ extension IOSGatewayChatTransport {
         attachments: [OpenClawChatAttachmentPayload],
         replyToId: String? = nil,
         expectedLeafEntryID: String? = nil,
+        expectedSessionID: String? = nil,
         mentions: [OpenClawChatHumanMention] = [],
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
@@ -356,6 +357,7 @@ extension IOSGatewayChatTransport {
             idempotencyKey: idempotencyKey,
             attachments: attachments,
             replyToId: replyToId,
+            expectedSessionID: expectedSessionID,
             mentions: mentions)
             .expectingLeaf(expectedLeafEntryID)
         do {

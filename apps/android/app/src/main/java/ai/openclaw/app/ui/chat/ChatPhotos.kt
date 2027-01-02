@@ -131,11 +131,15 @@ internal class ChatPhotoLoad(
     reloadPath: String?,
     decodeDispatcher: CoroutineDispatcher,
     loadImage: suspend (String) -> GatewayLoadedImage?,
+    waitingForHealth: Boolean = false,
   ) {
     if (image != null && (preserveInitialImage || reloadPath == null || reloadPath == loadedPath)) return
     image = null
-    failed = photo.base64 == null && !resolverReady
-    if (failed) return
+    if (photo.base64 == null && !resolverReady) {
+      failed = !waitingForHealth
+      return
+    }
+    failed = false
     val decoded = slots.withPermit { fetch(decodeDispatcher, loadImage)?.let { decode(it, PHOTO_TILE_MAX_DIMENSION, decodeDispatcher) } }
     currentCoroutineContext().ensureActive()
     image = decoded
@@ -239,6 +243,7 @@ internal fun ChatPhotoGroup(
   photos: List<ChatPhoto>,
   user: Boolean,
   resolverReady: Boolean,
+  waitingForHealth: Boolean = false,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   slots: Semaphore = remember { Semaphore(CHAT_PHOTO_LOAD_LIMIT) },
@@ -263,6 +268,7 @@ internal fun ChatPhotoGroup(
     load = loads[index],
     modifier = modifier,
     resolverReady = resolverReady,
+    waitingForHealth = waitingForHealth,
     inboundMediaBasePath = inboundMediaBasePath,
     loadImage = loadImage,
     imageModifier = rememberChatReaderAnchor(photos[index].artifactId ?: photos[index].base64)?.modifier ?: Modifier,
@@ -324,6 +330,7 @@ internal fun ChatPhotoTile(
   load: ChatPhotoLoad,
   modifier: Modifier,
   resolverReady: Boolean,
+  waitingForHealth: Boolean = false,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   shape: Shape = RoundedCornerShape(16.dp),
@@ -335,7 +342,9 @@ internal fun ChatPhotoTile(
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
   val reloadPath = inboundMediaBasePath.takeIf { isInboundMediaSource(photo.artifactId) }
   if (photo.available) {
-    LaunchedEffect(load, resolverReady, reloadPath, load.attempt, decodeDispatcher) { load.loadTile(resolverReady, reloadPath, decodeDispatcher, loadImage) }
+    LaunchedEffect(load, resolverReady, waitingForHealth, reloadPath, load.attempt, decodeDispatcher) {
+      load.loadTile(resolverReady, reloadPath, decodeDispatcher, loadImage, waitingForHealth)
+    }
   }
   val image = load.image
   val onHold = LocalChatHoldMessage.current
