@@ -20,6 +20,7 @@ import { logVerbose } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
+import { isRealtimeVoiceAgentConsultInputProvenance } from "../../talk/agent-consult-tool.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
@@ -236,6 +237,9 @@ export async function resolveFollowupDeliveryDecision(params: {
     mediaContinuation:
       result.meta?.continuationPending === true &&
       !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
+    talkConsultContinuation: isRealtimeVoiceAgentConsultInputProvenance(
+      turn.queued.run.inputProvenance,
+    ),
     yielded: result.meta?.yielded === true,
     yieldAcknowledgment: result.meta?.yieldAcknowledgment,
     runId: execution.runId,

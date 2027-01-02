@@ -120,7 +120,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const sentFinalPayloadDedupeKeys = new Set<string>();
   let deferredTtsTextPending = explicitSilence ? "" : state.progressState.accumulatedBlockTtsText;
   let continuationSettlementAttempted = false;
-  let continuationSettlementRegistered = false;
+  let continuationStatusOutcome:
+    | Awaited<ReturnType<typeof state.sendFinalPayload>>["dispatcherOutcome"]
+    | undefined;
   const settleContinuation = async (statusDelivered: boolean) => {
     if (!pendingContinuationSettlement || continuationSettlementAttempted) {
       return;
@@ -238,11 +240,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       }
       if (pendingContinuationSettlement && metadata?.continuationStatus) {
         if (finalReply.dispatcherOutcome) {
-          registerReplyDispatcherSettledTask(dispatcher, async () => {
-            const outcome = await finalReply.dispatcherOutcome;
-            await settleContinuation(outcome === "delivered");
-          });
-          continuationSettlementRegistered = true;
+          continuationStatusOutcome = finalReply.dispatcherOutcome;
         } else {
           await settleContinuation(finalReply.routedFinalCount > 0);
         }
@@ -252,13 +250,16 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       (explicitSilence ||
         (state.replyOperationRunState.replyCompletion?.outcome === "pending" &&
           replies.length === 0)) &&
-      !continuationSettlementRegistered
+      !continuationStatusOutcome
     ) {
       throwIfDispatchOperationAborted();
       await settleContinuation(true);
     }
   } finally {
-    if (!continuationSettlementRegistered) {
+    if (continuationStatusOutcome) {
+      const outcome = await continuationStatusOutcome;
+      await settleContinuation(outcome === "delivered");
+    } else {
       await settleContinuation(false);
     }
   }

@@ -5,6 +5,10 @@ import { SubagentRegistryWriteError } from "../../agents/subagents/registry/suba
 import type * as SubagentRegistry from "../../agents/subagents/registry/subagent-registry.js";
 import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import {
+  REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
+  REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+} from "../../talk/agent-consult-tool.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { accountAgentTurn } from "./agent-runner-result-accounting.js";
@@ -299,6 +303,57 @@ it.each(["ordinary", "queued"] as const)(
     expect(await prepare(lane)).toEqual([]);
   },
 );
+
+it.each([
+  { lane: "ordinary" as const, ending: "empty" as const },
+  { lane: "ordinary" as const, ending: "silent" as const },
+  { lane: "queued" as const, ending: "empty" as const },
+  { lane: "queued" as const, ending: "silent" as const },
+])(
+  "acknowledges an unauthored $lane Talk consult continuation ($ending)",
+  async ({ lane, ending }) => {
+    result.meta = {
+      durationMs: 0,
+      continuationPending: true,
+      ...(ending === "silent"
+        ? { finalAssistantRawText: "NO_REPLY", terminalReply: { disposition: "silent" } }
+        : {}),
+    };
+    context.followupRun.run.terminalReplyExpectation = "result-required";
+    context.followupRun.run.inputProvenance = {
+      kind: "internal_system",
+      sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+    };
+
+    const payloads = await prepare(lane);
+
+    expect(payloads.map((payload) => payload.text)).toEqual([
+      REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
+    ]);
+    expect(getReplyPayloadMetadata(payloads[0] ?? {})).toMatchObject({
+      continuationStatus: true,
+      deliverDespiteSourceReplySuppression: true,
+    });
+    expect(context.replyOperation.result?.kind).not.toBe("failed");
+  },
+);
+
+it("prefers an explicit yield acknowledgment over the default Talk consult handoff text", async () => {
+  result.meta = {
+    durationMs: 0,
+    yielded: true,
+    yieldAcknowledgment: "Handed off to a helper.",
+  };
+  context.followupRun.run.terminalReplyExpectation = "result-required";
+  context.followupRun.run.inputProvenance = {
+    kind: "internal_system",
+    sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  };
+
+  const payloads = await prepare("ordinary");
+
+  expect(payloads.map((payload) => payload.text)).toEqual(["Handed off to a helper."]);
+});
 
 it.each(["delivered", "cancelled", "aborted"] as const)(
   "settles silent children after %s",

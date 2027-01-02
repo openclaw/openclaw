@@ -16,6 +16,8 @@ import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
+import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -473,5 +475,25 @@ describe("accepted continuation status delivery", () => {
     expect(deliver).toHaveBeenCalledOnce();
     expect(result.queuedFinal).toBe(false);
     expect(memory.read()?.pendingFinalDelivery).toBeUndefined();
+  });
+
+  it("settles a dispatched continuation status while the reply operation is still current", async () => {
+    let operationDuringSettle = false;
+    await dispatchSettled({
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        const operation = getSessionControllerOperation("agent:test:session");
+        opts?.onPendingContinuation?.({
+          settle: async (delivered) => {
+            expect(delivered).toBe(true);
+            operationDuringSettle =
+              operation !== undefined && isCurrentSessionControllerOperation(operation);
+          },
+        });
+        return statusReply();
+      },
+    });
+
+    expect(operationDuringSettle).toBe(true);
   });
 });

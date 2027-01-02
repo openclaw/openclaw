@@ -17,6 +17,7 @@ import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-st
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
+import { REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT } from "../../talk/agent-consult-tool.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
@@ -32,6 +33,7 @@ export function buildWaitingStatusPayload(params: {
   completion: ReplyCompletion;
   continuationPending?: boolean;
   mediaContinuation?: boolean;
+  talkConsultContinuation?: boolean;
   yieldAcknowledgment?: string;
   yielded?: boolean;
   runId: string;
@@ -46,7 +48,9 @@ export function buildWaitingStatusPayload(params: {
         ? STEERED_INPUT_WAITING_STATUS_TEXT
         : params.yielded && listOwnedYieldWaits(params.runId).length > 0
           ? COMMAND_WAITING_STATUS_TEXT
-          : undefined);
+          : params.talkConsultContinuation
+            ? REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT
+            : undefined);
   if (
     !isRequiredReplyExpectation(params.completion.expectation) ||
     params.completion.outcome !== "pending" ||

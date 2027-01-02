@@ -1,6 +1,10 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT,
+  REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
+} from "../../../../../src/talk/agent-consult-tool.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { consultRunResult } from "./consult.test-support.ts";
 import { steerRealtimeTalkActiveConsult, submitRealtimeTalkConsult } from "./shared.ts";
@@ -21,6 +25,9 @@ function createChatEvents() {
     },
     final(message?: unknown) {
       listener?.({ event: "chat", payload: { runId: "run-1", state: "final", message } });
+    },
+    error(errorMessage: string) {
+      listener?.({ event: "chat", payload: { runId: "run-1", state: "error", errorMessage } });
     },
   };
 }
@@ -361,6 +368,75 @@ describe("RealtimeTalkSession consult handoff", () => {
       timeoutMs: 120_000,
     });
     expect(submit).toHaveBeenCalledWith("call-1", { result });
+  });
+
+  it.each([
+    {
+      label: "handoff after empty final before agent.wait resolves",
+      text: REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
+      waitBeforeSecondFinal: false,
+      duplicate: false,
+    },
+    {
+      label: "handoff after empty final and agent.wait ok",
+      text: REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
+      waitBeforeSecondFinal: true,
+      duplicate: true,
+    },
+    {
+      label: "explicit yield acknowledgment after empty final",
+      text: "Handed off to helper; answer will follow.",
+      waitBeforeSecondFinal: true,
+      duplicate: false,
+    },
+  ])(
+    "submits $label once without falling back to empty text",
+    async ({ text, waitBeforeSecondFinal, duplicate }) => {
+      vi.useFakeTimers();
+      const waitResult = createDeferred<{ runId: string; status: "ok" }>();
+      const { submit, start } = consultFixture(
+        (events) => {
+          window.setTimeout(() => {
+            events.final();
+            if (waitBeforeSecondFinal) {
+              waitResult.resolve({ runId: "run-1", status: "ok" });
+            }
+            window.setTimeout(() => {
+              events.reply(text);
+              if (duplicate) {
+                events.reply(text);
+              }
+            }, 50);
+          }, 0);
+        },
+        () => waitResult.promise,
+      );
+
+      const consult = start();
+      await vi.advanceTimersByTimeAsync(50);
+      await consult;
+      waitResult.resolve({ runId: "run-1", status: "ok" });
+      await vi.advanceTimersByTimeAsync(600);
+
+      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: text });
+      expect(submit).not.toHaveBeenCalledWith("call-1", {
+        result: REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT,
+      });
+    },
+  );
+
+  it("submits the missing-reply error when a genuinely empty consult fails", async () => {
+    const { submit, start } = consultFixture((events) => {
+      setImmediate(() => {
+        events.error("No answer was returned. Ask again if you still need one.");
+      });
+    });
+
+    await start();
+
+    expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", {
+      error: "No answer was returned. Ask again if you still need one.",
+    });
   });
 
   describe("when agent.wait cuts a long reply", () => {

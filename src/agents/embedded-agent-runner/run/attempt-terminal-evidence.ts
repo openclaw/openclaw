@@ -1,3 +1,4 @@
+import { isRealtimeVoiceAgentConsultInputProvenance } from "../../../talk/agent-consult-tool.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
@@ -180,7 +181,9 @@ export function shouldContinueInteractiveAcceptedSessionSpawns(params: {
     run.replyOperation?.turnKind !== "visible" ||
     run.currentInboundEventKind === "room_event" ||
     run.silentExpected === true ||
-    (run.inputProvenance?.kind !== undefined && run.inputProvenance.kind !== "external_user")
+    (run.inputProvenance?.kind !== undefined &&
+      run.inputProvenance.kind !== "external_user" &&
+      !isRealtimeVoiceAgentConsultInputProvenance(run.inputProvenance))
   ) {
     return false;
   }
