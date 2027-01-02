@@ -193,8 +193,18 @@ export async function sendPreparedChatQueueItem(
       if (typeof prepared === "string") {
         return prepared;
       }
-      const sameSession = (host.currentSessionId ?? null) === (prepared.sessionId ?? null);
-      if (!settingsPrepared && (resetRetry ? sameSession : refreshTarget)) {
+      const commandTarget = options?.target;
+      const refused = resetRetry ? refusedResets.get(host) : undefined;
+      const staleReset =
+        resetRetry &&
+        (!refused ||
+          refused.target !== commandTarget ||
+          (host.currentSessionId ?? null) !== (refused.item.sessionId ?? null) ||
+          (resolveDisplayedLeafEntryId(host) ?? null) !==
+            (refused.item.expectedLeafEntryId ?? null));
+      const access = commandTarget && readChatCommandTargetAccess(host, commandTarget);
+      const canRepair = !staleReset && (!access || access.allowed);
+      if (!settingsPrepared && canRepair && (refreshTarget || resetRetry)) {
         const repair = prepareChatSendSettings(host, route, prepared.agentId, prepared.sessionId);
         settingsPrepared = true;
         if (repair) {
@@ -274,20 +284,12 @@ export async function sendPreparedChatQueueItem(
           routingSessionKey,
           presentationSessionKey,
         });
-      if (options?.target) {
-        const refused = refusedResets.get(host);
-        if (
-          resetRetry &&
-          (refused?.target !== options.target ||
-            (host.currentSessionId ?? null) !== (refused.item.sessionId ?? null) ||
-            (resolveDisplayedLeafEntryId(host) ?? null) !==
-              (refused.item.expectedLeafEntryId ?? null))
-        ) {
+      if (access) {
+        if (staleReset) {
           void (refused?.item.id === id && refusedResets.delete(host));
           const held = setState("held", t("chat.sendErrors.activeLeafChanged"));
           return held ? "pending" : storageFailed();
         }
-        const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
           if (!setState(queuedChatRejectionState(queued), access.reason)) {
             return storageFailed();

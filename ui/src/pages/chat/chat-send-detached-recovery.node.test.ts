@@ -36,6 +36,7 @@ const resetScenarios = [
   "new leaf",
   "new session",
   "branch switch to new leaf",
+  "branch switch before retry to new leaf",
   "branch switch to same leaf",
   "branch switch rejected during storage failure",
   "deferred",
@@ -75,8 +76,9 @@ it.each(resetScenarios)(
       await vi.advanceTimersByTimeAsync(16_000);
     }
     const changedSession = scenario === "new session";
+    const switchFirst = scenario === "branch switch before retry to new leaf";
     const repair =
-      scenario.startsWith("repair") || changedSession
+      scenario.startsWith("repair") || changedSession || switchFirst
         ? {
             key: host.sessionKey,
             kind: "direct" as const,
@@ -206,8 +208,10 @@ it.each(resetScenarios)(
           changedLeaf || rejectedSwitch ? "another-branch" : "confirmed-branch",
         );
       };
-      let history = refresh && !settings && !repair ? refreshHistory() : undefined;
-      requests.resumeOutboxOnSubscription?.();
+      let history = refresh && !settings && (!repair || switchFirst) ? refreshHistory() : undefined;
+      if (!switchFirst) {
+        requests.resumeOutboxOnSubscription?.();
+      }
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
       expect(sends()).toHaveLength(1);
@@ -220,7 +224,7 @@ it.each(resetScenarios)(
       await vi.advanceTimersByTimeAsync(0);
       if (changedSession) {
         expect(frames("sessions.patch")).toHaveLength(0);
-      } else if (repair) {
+      } else if (repair && !switchFirst) {
         const [patch] = frames("sessions.patch");
         expect(patch?.params).toMatchObject({
           key: host.sessionKey,
@@ -312,9 +316,14 @@ it.each(resetScenarios)(
         await vi.advanceTimersByTimeAsync(0);
         expect(host.chatDisplayedLeafEntryId).toBe(activeLeafEntryId);
       }
+      if (switchFirst) {
+        requests.resumeOutboxOnSubscription?.();
+        await vi.dynamicImportSettled();
+        await vi.advanceTimersByTimeAsync(0);
+      }
     }
     if (repair && !changedSession) {
-      expect(frames("sessions.patch")).toHaveLength(1);
+      expect(frames("sessions.patch")).toHaveLength(switchFirst ? 0 : 1);
     }
     const held = changedLeaf || changedSession || rejectedSettings || rejectedSwitch;
     if (held) {
