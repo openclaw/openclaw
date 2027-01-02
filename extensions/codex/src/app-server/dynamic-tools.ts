@@ -1,5 +1,6 @@
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import {
+  isAgentToolReplaySafe,
   createAgentToolResultMiddlewareRunner,
   extractMessagingToolSend,
   extractMessagingToolSendResult,
@@ -258,6 +259,9 @@ export function createCodexDynamicToolBridge(params: {
     }
     return getChannelAgentToolMeta(tool as never) === undefined;
   };
+  const isReplaySafeCall = (tool: AnyAgentTool, name: string, args: unknown): boolean =>
+    isReplaySafeToolInstance(tool) &&
+    (isReplaySafeToolCall(name, args) || isAgentToolReplaySafe(tool));
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
   const proposedSpecs =
@@ -645,9 +649,7 @@ export function createCodexDynamicToolBridge(params: {
           response.asyncStarted = asyncStarted || undefined;
           const replaySafe =
             executionBoundary.executionPrevented ||
-            (!asyncStarted &&
-              isReplaySafeToolInstance(toolEntry.tool) &&
-              isReplaySafeToolCall(toolName, executedArgs));
+            (!asyncStarted && isReplaySafeCall(toolEntry.tool, toolName, executedArgs));
           copyInternalToolResultState(rawResult, response);
           response.executedArguments = executedArgs;
           response.executionStarted = executionBoundary.executionStarted;
@@ -711,8 +713,7 @@ export function createCodexDynamicToolBridge(params: {
           const replaySafe =
             !executionBoundary.didStartExecution ||
             executionBoundary.executionPrevented ||
-            (isReplaySafeToolInstance(toolEntry.tool) &&
-              isReplaySafeToolCall(toolName, executedArgs));
+            isReplaySafeCall(toolEntry.tool, toolName, executedArgs);
           return {
             contentItems: [{ type: "inputText", text: errorMessage }],
             success: false,

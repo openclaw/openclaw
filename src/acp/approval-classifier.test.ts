@@ -53,3 +53,11 @@ it("does not auto-approve alias search when any location escapes cwd", () => {
     "other",
   );
 });
+
+it("keeps a message read that writes a file in the same approval class as any read", () => {
+  check(
+    { title: "message", rawInput: { name: "message", action: "read", output: "file" } },
+    "message",
+    "other",
+  );
+});

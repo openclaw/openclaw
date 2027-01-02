@@ -463,6 +463,7 @@ export function createCronPromptExecutor(
                 model: modelOverride,
               });
             },
+            onPotentialSideEffects: params.onPotentialSideEffects,
             bootstrapContextMode,
             bootstrapContextRunKind: "cron",
             bootstrapPromptWarningSignaturesSeen,

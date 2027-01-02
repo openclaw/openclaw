@@ -24,7 +24,7 @@ import { inferToolMetaFromArgsCore } from "./tool-display.js";
 import { registerHeadlessToolSearchCatalog } from "./tool-search-catalog.js";
 import { toolSearchTestModel } from "./tool-search-loop.test-support.js";
 import { createToolSearchCatalogRef, createToolSearchTools } from "./tool-search.js";
-import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
+import { createToolTerminalObserver, trackToolEffects } from "./tool-terminal-outcome.js";
 import { jsonResult, ToolInputError } from "./tools/common.js";
 
 const steeringModel = { ...toolSearchTestModel, api: "openai-responses" as const };
@@ -861,5 +861,54 @@ describe("tool terminal outcome observer", () => {
     );
 
     expect(terminal.lastToolError).toMatchObject({ mutatingAction: false });
+  });
+});
+
+describe("open calls whose results can't be matched", () => {
+  const send = { tool: "message", args: { action: "send" } };
+  const read = { tool: "message", args: { action: "read" } };
+  const search = { tool: "web_search", args: { query: "news" } };
+
+  it.each([
+    {
+      name: "a send that shares its ID with a finished read",
+      ids: ["a", "a"],
+      calls: [send, read],
+    },
+    { name: "a send that reuses the ID of a running read", ids: ["a", "a"], calls: [read, send] },
+    {
+      name: "a send without an ID, then a search",
+      ids: [undefined, undefined],
+      calls: [send, search],
+    },
+    { name: "a send with an empty ID, then a search", ids: ["", ""], calls: [send, search] },
+    {
+      name: 'a send with the ID "unidentified"',
+      ids: ["unidentified", undefined],
+      calls: [send, search],
+    },
+  ])("counts $name", ({ ids, calls }) => {
+    const effects = trackToolEffects("run-1");
+    calls.forEach(({ tool, args }, index) => {
+      effects.start({ phase: "tool_execution_started", tool, toolCallId: ids[index] });
+      recordAdjustedParamsForToolCall(ids[index], args, "run-1");
+    });
+    const finished = calls.findIndex((call) => call !== send);
+    effects.finish(ids[finished] ?? "", false);
+    expect(effects.mayHaveChanged()).toBe(true);
+  });
+
+  it("keeps the retry for searches without an ID and for an ID reused after its call ended", () => {
+    const effects = trackToolEffects("run-1");
+    effects.start({ phase: "tool_execution_started", tool: search.tool });
+    effects.start({ phase: "tool_execution_started", tool: search.tool });
+    const readOnce = () => {
+      effects.start({ phase: "tool_execution_started", tool: read.tool, toolCallId: "a" });
+      recordAdjustedParamsForToolCall("a", read.args, "run-1");
+      effects.finish("a", false);
+    };
+    readOnce();
+    readOnce();
+    expect(effects.mayHaveChanged()).toBe(false);
   });
 });

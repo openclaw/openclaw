@@ -56,6 +56,7 @@ import {
   reserveDeliveryAttempt,
 } from "./delivery-queue-storage.js";
 import { FINAL_TEXT_RECOVERY_MAX_ATTEMPTS } from "./delivery-queue-types.js";
+import { markMessageActing } from "./message-action-progress.js";
 import { createMessageSentEmitter } from "./message-sent-hook.js";
 import {
   emitOutboundAuditLifecycle,
@@ -454,6 +455,9 @@ async function runOutboundDeliveryWithQueue(
   const shouldPersistSuppressedIntent = Boolean(
     params.deliveryIntentId || params.deliveryCompletion || params.completionRetention,
   );
+  if (!params.skipQueue && preparedPayloads.length > 0) {
+    markMessageActing();
+  }
   const queued =
     params.skipQueue || (preparedPayloads.length === 0 && !shouldPersistSuppressedIntent)
       ? null

@@ -3,6 +3,7 @@ import {
   buildToolMutationState,
   isMutatingToolCall,
   isReplaySafeToolCall,
+  mayLeaveEffect,
 } from "./tool-mutation.js";
 
 const words = (value: string) => value.trim().split(/\s+/);
@@ -144,4 +145,36 @@ it("preserves declared side effects for a computer observation", () => {
   expect(
     buildToolMutationState("computer", { action: "list_windows" }, { ownerKey: "plugin-owner" }),
   ).toEqual({ mutatingAction: true, replaySafe: false });
+});
+
+it.each([
+  ["message", { action: "read" }, true],
+  ["message", { action: "read", output: "file" }, false],
+  ["message", { action: "channel-list", output: "file" }, false],
+  ["browser", { action: "snapshot" }, true],
+  ["browser", { action: "snapshot", labels: true }, false],
+  ["browser", { action: "status", labels: true }, true],
+  ["browser", { action: "tabs", labels: true }, true],
+  ["browser", { action: "profiles", labels: true }, true],
+  ["browser", { action: "console", labels: true }, true],
+  ["nodes", { action: "status", output: "file" }, true],
+  ["theme", { action: "list", output: "file" }, true],
+  ["skills_search", { query: "release" }, true],
+  ["skills_read", { name: "release" }, true],
+  ["pdf", { path: "report.pdf" }, true],
+])("tracks %s %o by what it leaves behind", (name, args, safe) => {
+  expect(mayLeaveEffect(name, args)).toBe(!safe);
+});
+
+it("keeps the shared answers for reads that write a file and for skill tools", () => {
+  for (const [name, args] of [
+    ["message", { action: "read", output: "file" }],
+    ["browser", { action: "snapshot", labels: true }],
+  ] as const) {
+    expect(buildToolMutationState(name, args)).toEqual({
+      mutatingAction: false,
+      replaySafe: true,
+    });
+  }
+  expect(isReplaySafeToolCall("skills_read", { name: "release" })).toBe(false);
 });

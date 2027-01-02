@@ -57,7 +57,7 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
     | Interrupted run                                                          | What happens                                                                                                  |
     | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
     | It had already finished                                                  | The result is restored. Nothing runs or sends again.                                                         |
-    | Detached agent run, graceful restart                                     | It resumes its session once, with its remaining time.                                                        |
+    | Detached agent run, graceful restart                                     | It resumes its session once, with its remaining time, unless it may have made changes.                       |
     | Scheduled agent turn, crash before delivery                              | It gets one automatic retry, one-shots included. Tool actions from the first attempt can happen twice.       |
     | Command, script, event, or process-exit job, or delivery may have started | It is not retried. History shows it as interrupted with delivery **Unknown**.                                |
     | Manual run                                                               | It is not retried. The job's next scheduled run is kept.                                                     |

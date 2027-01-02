@@ -193,6 +193,7 @@ export function createCliEventHandlers(params: {
       name: normalizeCliToolName(stripOpenClawMcpToolPrefix(event.name)),
       args: event.args,
     });
+    params.toolTracking.noteToolFrame(event);
     signalExecutionPhase("tool_execution_started");
     if (tracked) {
       params.toolTracking.handleCliToolUseStart(event);

@@ -243,6 +243,7 @@ export async function runEmbeddedFallbackCandidate(
         deferTerminalLifecycle: true,
         onAttemptStart: lifecycleBackstop.beginAttempt,
         onAttemptTerminalReplaced: lifecycleBackstop.replaceAttemptTerminal,
+        onPotentialSideEffects: turn.followupRun.run.scheduledAutomation?.onPotentialSideEffects,
         onCompactionAccounting: (fact) => {
           compactionAccounting = fact;
         },

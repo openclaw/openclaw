@@ -49,6 +49,7 @@ import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { readToolEffectReceipt } from "../tool-effect-receipt.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { jsonResult } from "./common.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -315,6 +316,9 @@ describe("registered message action source completion", () => {
           });
         }
         if (result) {
+          expect(readToolEffectReceipt(result)?.state).toBe(
+            mode === "dry run" ? "read_completed" : undefined,
+          );
           const deliveryFact = readEmbeddedMessageDeliveryFact(
             (result.details as { messageDelivery?: unknown }).messageDelivery,
           );

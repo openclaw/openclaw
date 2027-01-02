@@ -30,6 +30,10 @@ import {
   describeMessageActionPartialDelivery,
   projectGatewayQueuedDeliveryResult,
 } from "../../infra/outbound/message-action-execution.js";
+import {
+  markMessageActing,
+  messageActionProgress,
+} from "../../infra/outbound/message-action-progress.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
@@ -50,6 +54,10 @@ import { isMessageToolConversationCreateActionName } from "../embedded-agent-mes
 import { collectMessagingMediaUrlsFromRecord } from "../embedded-agent-tool-media.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
+import {
+  markToolCompletedWithoutEffect,
+  markToolExecutionNotStarted,
+} from "../tool-effect-receipt.js";
 import { isToolResultError, readToolResultDetails } from "../tool-result-error.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
@@ -416,6 +424,9 @@ function* createMessageToolSteps(
         const emoji = readToolStringParam(params, "emoji", { required: true });
         const remove = readBooleanParam(params, "remove") === true;
         const dryRun = readBooleanParam(params, "dryRun") === true;
+        if (!dryRun) {
+          markMessageActing();
+        }
         const result = await runWithAgentToolSourceExecutionScope(assertActionCurrent, () =>
           currentPromptReaction({
             emoji,
@@ -925,6 +936,16 @@ function* createMessageToolSteps(
         signal,
       );
     },
+  };
+  const execute = tool.execute;
+  tool.execute = async (...call) => {
+    const progress = { acting: false };
+    try {
+      const result = await messageActionProgress.run(progress, () => execute(...call));
+      return progress.acting ? result : markToolCompletedWithoutEffect(result);
+    } catch (error) {
+      throw progress.acting || call[2]?.aborted ? error : markToolExecutionNotStarted(error);
+    }
   };
   return bindAgentToolAvailability(tool, {
     prepare(_preparedTool, callableTools) {

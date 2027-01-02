@@ -475,6 +475,8 @@ export async function runCliFallbackCandidate(
             agentId: turn.followupRun.run.agentId,
             jobId: turn.followupRun.run.scheduledAutomation?.job.id,
             assertCurrent: turn.followupRun.run.scheduledAutomation?.assertCurrent,
+            onPotentialSideEffects:
+              turn.followupRun.run.scheduledAutomation?.onPotentialSideEffects,
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,

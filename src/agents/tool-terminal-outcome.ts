@@ -7,6 +7,7 @@ import {
   peekPreExecutionBlockedToolCall,
 } from "./agent-tools.before-tool-call.state.js";
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
+import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
 import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
@@ -27,7 +28,12 @@ import {
   resolveCronExecDenial,
   type ToolErrorSummary,
 } from "./tool-error-summary.js";
-import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
+import {
+  buildToolMutationState,
+  isReplaySafeToolCall,
+  mayLeaveEffect,
+  readWritesFile,
+} from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 import { TOOL_DESCRIBE_RAW_TOOL_NAME, TOOL_SEARCH_RAW_TOOL_NAME } from "./tool-search-protocol.js";
@@ -59,9 +65,47 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
+export function trackToolEffects(runId: string) {
+  const openCalls = new Map<string, EmbeddedAgentExecutionPhaseInfo>();
+  let changed = false;
+  const openCallMayChange = (
+    id: string,
+    { tool = "", toolCallId }: EmbeddedAgentExecutionPhaseInfo,
+  ) => {
+    if (isToolCallDispatcherName(tool) || peekPreExecutionBlockedToolCall(id, runId)) {
+      return false;
+    }
+    const args = peekAdjustedParamsForToolCall(id, runId) ?? (toolCallId ? undefined : {});
+    return args === undefined || mayLeaveEffect(tool, args);
+  };
+  return {
+    start(info: EmbeddedAgentExecutionPhaseInfo) {
+      if (info.phase !== "tool_execution_started") {
+        return;
+      }
+      const id = info.toolCallId || info.itemId;
+      const resultUnmatchable = id ? openCalls.has(id) : openCallMayChange("", info);
+      changed ||= resultUnmatchable;
+      if (id) {
+        openCalls.set(id, info);
+      }
+    },
+    finish: (toolCallId: string, sideEffectEvidence: boolean) => {
+      openCalls.delete(toolCallId);
+      changed ||= sideEffectEvidence;
+    },
+    recordAttempt: (sideEffectEvidence: boolean) => {
+      changed ||= sideEffectEvidence;
+    },
+    mayHaveChanged: () =>
+      changed || [...openCalls].some(([id, info]) => openCallMayChange(id, info)),
+  };
+}
+
 export function createToolTerminalObserver(
   runId: string,
   cronWork?: RunModelWorkState,
+  onFinished?: (toolCallId: string, sideEffectEvidence: boolean) => void,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
@@ -101,7 +145,8 @@ export function createToolTerminalObserver(
       executionStarted &&
       observation.outcome === "success" &&
       !mutation.mutatingAction;
-    const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
+    const certifiedRead = readCompleted || effectReceipt?.state === "read_completed";
+    const replaySafe = certifiedRead || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
     const preservesFailure =
       (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
@@ -203,6 +248,8 @@ export function createToolTerminalObserver(
       lastToolError = undefined;
     }
 
+    const wroteFile = !certifiedRead && readWritesFile(observation.toolName, executedArguments);
+    onFinished?.(observation.toolCallId ?? "", executionStarted && (!replaySafe || wroteFile));
     const unresolved =
       unresolvedPublications.values().next().value ?? lastToolError ?? pendingCatalogMiss;
     return {

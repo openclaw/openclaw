@@ -30,6 +30,7 @@ import {
   runFsSafeStoreOperation,
 } from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError, isPathInside, type OpenResult } from "../infra/fs-safe.js";
+import { markMessageActing } from "../infra/outbound/message-action-progress.js";
 import { writeSiblingTempFile } from "../infra/sibling-temp-file.js";
 import { createWorkerMutationAuthority } from "../infra/worker-mutation-authority.js";
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
@@ -536,6 +537,7 @@ export async function saveMediaBuffer(
   const readScope = captureChannelReadScope();
   readScope?.assertCurrent();
   const relativePath = resolveMediaRelativePath(id, subdir, "writeSavedMediaBuffer");
+  markMessageActing();
   if (readScope || (assertCommitAllowed && buffer.byteLength > DEFAULT_WORKER_PENDING_BYTES)) {
     const { writeReadScopeMediaBuffer } = await import("./store.read-scope.js");
     await writeReadScopeMediaBuffer({

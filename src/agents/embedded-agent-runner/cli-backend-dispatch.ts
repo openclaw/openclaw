@@ -344,6 +344,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       onBlockReply: params.onBlockReply,
       onPartialReply: params.onPartialReply,
       onExecutionPhase: params.onExecutionPhase,
+      onPotentialSideEffects: params.onPotentialSideEffects,
       onToolResultTaint: transcript?.noteToolResultTaint,
       ...toolSurface,
       disableCliLiveSession: true,

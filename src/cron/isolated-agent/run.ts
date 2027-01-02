@@ -497,6 +497,10 @@ async function runCronIsolatedAgentTurnInTrace(
                   },
                   onExecutionStarted: notifyExecutionStarted,
                   onExecutionPhase: notifyExecutionPhase,
+                  onPotentialSideEffects: () => {
+                    hadPotentialSideEffects = true;
+                    params.onPotentialSideEffects?.();
+                  },
                   onLaneWait: params.onLaneWait,
                   beforeCandidate: () => tokenBudget?.noteCandidateStarted(),
                   onFailedCandidateUsage: (failedUsage) =>

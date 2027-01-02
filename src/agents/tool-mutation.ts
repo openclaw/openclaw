@@ -369,6 +369,21 @@ export function isReplaySafeToolCall(toolName: string, args: unknown): boolean {
   return classifyToolCall(toolName, args).replaySafe;
 }
 
+export function readWritesFile(toolName: string, args: unknown): boolean {
+  const name = normalizeLowercaseStringOrEmpty(toolName);
+  const record = asRecord(args);
+  const action = normalizeActionName(record?.action);
+  return name === "message"
+    ? (action === "read" || action === "channel_list") && record?.output === "file"
+    : name === "browser" && action === "snapshot" && record?.labels === true;
+}
+
+export function mayLeaveEffect(toolName: string, args: unknown): boolean {
+  const name = normalizeLowercaseStringOrEmpty(toolName);
+  const blindRetrySafe = resolveCoreToolFacts(name)?.replay === "blind";
+  return readWritesFile(name, args) || !(blindRetrySafe || isReplaySafeToolCall(name, args));
+}
+
 export function buildToolMutationState(
   toolName: string,
   args: unknown,

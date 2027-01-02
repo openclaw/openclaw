@@ -11,7 +11,11 @@ import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
-import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import {
+  consumeToolReadReceipt,
+  markToolCompletedWithoutEffect,
+  readToolExecutionRefusal,
+} from "../agents/tool-effect-receipt.js";
 import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
@@ -261,12 +265,12 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     const finalizedToolArgs =
       tool.finalizeBeforeToolCallParams?.(hookResult.params, preparedToolArgs) ?? hookResult.params;
     executedToolArgs = finalizedToolArgs as Record<string, unknown>;
-    try {
-      params.onToolCallPrepared?.({ toolName, args: executedToolArgs });
-    } catch {}
     if (params.validateFinalArgs) {
       await params.validateFinalArgs(executedToolArgs);
     }
+    try {
+      params.onToolCallPrepared?.({ toolName, args: executedToolArgs });
+    } catch {}
     if (params.authorizeToolCall && !params.authorizeToolCall()) {
       reportToolCallResult(
         { outcome: "blocked", deniedReason: "client-grant-revoked" },
@@ -311,9 +315,24 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
+    if (
+      !failureKind &&
+      consumeToolReadReceipt(result, {
+        runId: params.hookContext?.runId ?? "",
+        toolName,
+        toolCallId,
+        arguments: finalizedToolArgs,
+      })
+    ) {
+      markToolCompletedWithoutEffect(result);
+    }
     reportToolCallResult(
       failureKind === "blocked"
-        ? { outcome: "blocked", deniedReason: "tool_result_blocked" }
+        ? {
+            outcome: "blocked",
+            deniedReason: "tool_result_blocked",
+            ...(refusal ? {} : { selfReported: true }),
+          }
         : { outcome: failureKind ?? "completed", result },
       result,
       refusal?.reason ??

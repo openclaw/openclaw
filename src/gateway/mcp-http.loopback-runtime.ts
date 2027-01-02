@@ -9,7 +9,7 @@ type McpLoopbackRuntime = {
 };
 
 export type McpLoopbackToolCallTerminalOutcome =
-  | { outcome: "blocked"; deniedReason: string }
+  | { outcome: "blocked"; deniedReason: string; selfReported?: true }
   | { outcome: "cancelled" | "failed" | "timed_out" | "unknown"; result?: unknown };
 
 export type McpLoopbackToolCallOutcome =
@@ -219,7 +219,11 @@ export function recordMcpLoopbackToolCallResult(
   observeCapture(() => {
     const outcome: McpLoopbackToolCallOutcome =
       params.outcome === "blocked"
-        ? { outcome: "blocked", deniedReason: params.deniedReason }
+        ? {
+            outcome: "blocked",
+            deniedReason: params.deniedReason,
+            ...(params.selfReported ? { selfReported: true } : {}),
+          }
         : { outcome: params.outcome, result: params.result };
     params.captureHandle.capture.onToolCallResult({
       toolName,

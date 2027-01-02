@@ -1580,3 +1580,18 @@ describe("Codex tool operator hints", () => {
     });
   });
 });
+
+it.each(["skills_read", "skills_search", "pdf"])(
+  "records no possible effect for %s",
+  async (name) => {
+    const tool = createTool(name, { execute: vi.fn(async () => textToolResult("read")) });
+    const result = await callTool(
+      createSingleToolBridge(tool),
+      name,
+      { name: "release" },
+      "call-1",
+    );
+    expect(result).toMatchObject({ success: true, executionStarted: true });
+    expect(result.sideEffectEvidence).toBeUndefined();
+  },
+);

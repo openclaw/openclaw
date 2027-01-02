@@ -42,6 +42,7 @@ import {
   type MessageActionResult,
   type ResolvedActionContext,
 } from "./message-action-contracts.js";
+import { markMessageActing } from "./message-action-progress.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import {
@@ -299,6 +300,7 @@ export async function executeGatewayAction(
         assertDirectAdapterHandoff,
         async () => {
           assertOutboundHandoffCurrent(assertDirectAdapterHandoff);
+          markMessageActing();
           return request<unknown>(call);
         },
         { checkAfter: false },

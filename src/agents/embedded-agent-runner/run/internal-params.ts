@@ -85,6 +85,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
   onAttemptTerminalReplaced?: () => void;
+  onPotentialSideEffects?: () => void;
   disableToolSearch?: true;
   sessionReadScopeKey?: string;
   requestedRouteResolution?: ModelFallbackRouteResolution;

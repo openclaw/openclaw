@@ -11,7 +11,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { createCliEventHandlers } from "./execute-events.js";
-import type { CliToolTracking } from "./execute-tool-tracking.js";
+import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -33,10 +33,9 @@ it("keeps a managed Claude MCP call alive through its enforced response timeout"
     timeoutMs: 5_000_000,
   });
   context.managedMcpToolTimeoutMs = 3_610_000;
-  const toolTracking = { handleCliToolUseStart: vi.fn() } as unknown as CliToolTracking;
   const handlers = createCliEventHandlers({
     context,
-    toolTracking,
+    toolTracking: createCliToolTracking(context),
     getRunState: () => ({ failed: false, error: undefined }),
   });
   handlers.emitParsedToolUseStart({

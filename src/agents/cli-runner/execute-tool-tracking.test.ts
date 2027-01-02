@@ -1,14 +1,29 @@
+import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { executeMcpLoopbackToolCall } from "../../gateway/mcp-http.handlers.js";
 import {
   markMcpLoopbackToolCallFinished,
   markMcpLoopbackToolCallStarted,
   recordMcpLoopbackToolCallResult,
   updateMcpLoopbackToolCallCapture,
 } from "../../gateway/mcp-http.loopback-runtime.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
+import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
+import {
+  captureToolReadReceipt,
+  markToolCompletedWithoutEffect,
+  markToolExecutionNotStarted,
+  markToolExecutionRefused,
+} from "../tool-effect-receipt.js";
+import type { AnyAgentTool } from "../tools/common.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
@@ -437,5 +452,256 @@ describe("CLI user message excerpt capture", () => {
     expect(quote?.("Attach the signed copy.")).toBe("Attach the signed copy.");
     expect(quote?.("Words nobody sent")).toBeUndefined();
     tracking.finalizeCapture(() => {});
+  });
+});
+
+describe("possible side effects", () => {
+  afterEach(resetGlobalHookRunner);
+
+  function createEffectTracking(capture: boolean, reporting = true) {
+    const context = buildPreparedCliRunContext();
+    const report = vi.fn();
+    if (reporting) {
+      context.params.onPotentialSideEffects = report;
+    }
+    const tracking = createCliToolTracking(context);
+    if (capture) {
+      tracking.beginGatewayCapture("effect-test", () => {});
+    }
+    return { tracking, report };
+  }
+
+  it.each([
+    { name: "Bash", args: { command: "echo done >> report.txt" }, capture: true, reports: 1 },
+    { name: "Read", args: { file_path: "report.txt" }, capture: true, reports: 0 },
+    { name: "mcp__other__lookup", args: {}, capture: true, reports: 1 },
+    { name: "mcp__openclaw__message", args: { action: "send" }, capture: false, reports: 1 },
+    { name: "mcp__openclaw__message", args: { action: "send" }, capture: true, reports: 0 },
+  ])(
+    "reports a $name frame $reports time(s) with Gateway capture $capture",
+    ({ name, args, capture, reports }) => {
+      const { tracking, report } = createEffectTracking(capture);
+      tracking.noteToolFrame({ toolCallId: "call-1", name, kind: "tool_use", args });
+      expect(report).toHaveBeenCalledTimes(reports);
+    },
+  );
+
+  type GatewayCall = Parameters<typeof executeMcpLoopbackToolCall>[0];
+  const send = { action: "send" };
+  const expired = new AbortController();
+  expired.abort(new Error("stopped"));
+  const fails = async () => {
+    throw new Error("tool failed");
+  };
+  const verifiedRead =
+    (certifiedCallId?: string): AnyAgentTool["execute"] =>
+    async (toolCallId, args) => {
+      const verify = captureToolReadReceipt({
+        runId: "run-1",
+        toolName: "browser",
+        toolCallId: certifiedCallId ?? toolCallId,
+        arguments: args,
+      });
+      const page = { content: [], details: {} };
+      return verify?.(page) ?? page;
+    };
+  it.each<{
+    state: string;
+    args: Record<string, unknown>;
+    execute?: AnyAgentTool["execute"];
+    call?: Partial<GatewayCall>;
+    signal?: AbortSignal;
+    toolName?: string;
+    open?: true;
+    refusedByHook?: true;
+    reports: number;
+  }>([
+    { state: "a finished read", args: { action: "read" }, reports: 0 },
+    { state: "a finished send", args: send, reports: 1 },
+    {
+      state: "a previewed send",
+      args: { ...send, dryRun: true },
+      execute: async () => markToolCompletedWithoutEffect({ content: [], details: {} }),
+      reports: 0,
+    },
+    { state: "a send that only asked for a preview", args: { ...send, dryRun: true }, reports: 1 },
+    { state: "a failed read", args: { action: "read" }, execute: fails, reports: 0 },
+    {
+      state: "a send the tool rejected before acting",
+      args: { ...send, output: "file" },
+      execute: async () => {
+        throw markToolExecutionNotStarted(new Error("invalid output"));
+      },
+      reports: 0,
+    },
+    { state: "a read that wrote a file", args: { action: "read", output: "file" }, reports: 1 },
+    { state: "a failed send", args: send, execute: fails, reports: 1 },
+    { state: "an open read", args: { action: "read" }, open: true, reports: 0 },
+    { state: "an open send", args: send, open: true, reports: 1 },
+    { state: "an open dispatcher", args: {}, toolName: "dispatch_action", open: true, reports: 0 },
+    {
+      state: "a send refused by Gateway policy",
+      args: send,
+      call: {
+        hookContext: {
+          config: {
+            tools: { gatewayPolicy: { allow: ["message"], actions: { message: ["read"] } } },
+          },
+        },
+      },
+      reports: 0,
+    },
+    {
+      state: "a send refused by a hook or approval",
+      args: send,
+      refusedByHook: true,
+      reports: 0,
+    },
+    {
+      state: "a send after its grant expired",
+      args: send,
+      call: { authorizeToolCall: () => false },
+      reports: 0,
+    },
+    {
+      state: "a send with rejected arguments",
+      args: send,
+      call: {
+        validateFinalArgs: async () => {
+          throw new Error("invalid arguments");
+        },
+      },
+      reports: 0,
+    },
+    {
+      state: "a page read that the browser verified",
+      toolName: "browser",
+      args: { action: "text" },
+      execute: verifiedRead(),
+      call: { hookContext: { runId: "run-1" } },
+      reports: 0,
+    },
+    {
+      state: "a page read that the browser did not verify",
+      toolName: "browser",
+      args: { action: "text" },
+      call: { hookContext: { runId: "run-1" } },
+      reports: 1,
+    },
+    {
+      state: "a page read verified for another call",
+      toolName: "browser",
+      args: { action: "text" },
+      execute: verifiedRead("another-call"),
+      call: { hookContext: { runId: "run-1" } },
+      reports: 1,
+    },
+    {
+      state: "a labeled snapshot",
+      toolName: "browser",
+      args: { action: "snapshot", labels: true },
+      call: { hookContext: { runId: "run-1" } },
+      reports: 1,
+    },
+    { state: "a send aborted before it started", args: send, signal: expired.signal, reports: 0 },
+    {
+      state: "a send whose tool says it was denied",
+      args: send,
+      execute: async () => ({ content: [], details: { status: "denied" } }),
+      reports: 1,
+    },
+    {
+      state: "a send its own tool refused",
+      args: send,
+      execute: async () =>
+        markToolExecutionRefused(
+          { content: [], details: {} },
+          { kind: "blocked", reason: "not allowed" },
+        ),
+      reports: 0,
+    },
+  ])(
+    "reports $reports after $state without a tool frame",
+    async ({ args, execute, call, signal, toolName = "message", open, refusedByHook, reports }) => {
+      if (refusedByHook) {
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            {
+              hookName: "before_tool_call",
+              handler: () => ({ block: true, blockReason: "refused" }),
+            },
+          ]),
+        );
+      }
+      const { tracking, report } = createEffectTracking(true);
+      const captureHandle = markMcpLoopbackToolCallStarted({
+        captureKey: "effect-test",
+        toolName,
+        args,
+      });
+      if (!captureHandle) {
+        throw new Error("expected a captured call");
+      }
+      const started = vi.fn();
+      const source: AnyAgentTool = {
+        name: toolName,
+        label: toolName,
+        description: toolName,
+        parameters: Type.Object({}),
+        execute: async (...params) => {
+          started();
+          if (open) {
+            return await new Promise<never>(() => {});
+          }
+          return (await execute?.(...params)) ?? { content: [], details: {} };
+        },
+      };
+      const execution = executeMcpLoopbackToolCall({
+        tool: signal ? wrapToolWithAbortSignal(source, signal) : source,
+        toolName,
+        toolArgs: args,
+        toolCallId: "mcp-1",
+        present: (result) => result,
+        onToolCallPrepared: (prepared) => updateMcpLoopbackToolCallCapture(captureHandle, prepared),
+        onToolCallResult: (result) => recordMcpLoopbackToolCallResult({ captureHandle, ...result }),
+        ...call,
+      });
+      if (open) {
+        await vi.waitFor(() => expect(started).toHaveBeenCalled());
+      } else {
+        await execution;
+        markMcpLoopbackToolCallFinished(captureHandle);
+      }
+      tracking.finalizeCapture(() => {});
+      expect(report).toHaveBeenCalledTimes(reports);
+    },
+  );
+
+  it.each([true, false])("holds no arguments of settled calls (reporting: %s)", (reporting) => {
+    const { tracking, report } = createEffectTracking(true, reporting);
+    const add = vi.spyOn(Set.prototype, "add");
+    const payloads = Array.from({ length: 100 }, (_, index) => ({ ...send, message: `${index}` }));
+    try {
+      for (const args of payloads) {
+        const captureHandle = markMcpLoopbackToolCallStarted({
+          captureKey: "effect-test",
+          toolName: "message",
+          args,
+        })!;
+        const call = { toolName: "message", args };
+        updateMcpLoopbackToolCallCapture(captureHandle, call);
+        recordMcpLoopbackToolCallResult({ captureHandle, ...call, outcome: "completed" });
+        markMcpLoopbackToolCallFinished(captureHandle);
+      }
+      const holders = add.mock.contexts.filter((_, index) =>
+        payloads.some((args) => args === add.mock.calls[index]?.[0]),
+      ) as Array<Set<unknown>>;
+      expect(holders).toHaveLength(reporting ? payloads.length : 0);
+      expect(holders.some((holder) => payloads.some((args) => holder.has(args)))).toBe(false);
+    } finally {
+      add.mockRestore();
+    }
+    tracking.finalizeCapture(() => {});
+    expect(report.mock.calls.length > 0).toBe(reporting);
   });
 });

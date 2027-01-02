@@ -35,7 +35,7 @@ function isCompletedReadResult(result: unknown): result is object {
   const status = details?.status;
   return (
     (result.isError === undefined || result.isError === false) &&
-    !readToolEffectReceipt(result) &&
+    readToolEffectReceipt(result)?.state !== "not_started" &&
     !isToolResultError(result) &&
     details?.async !== true &&
     (status === undefined || status === "ok" || status === "success" || status === "completed")
