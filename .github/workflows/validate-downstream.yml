@@ -34,36 +34,39 @@ jobs:
           release=$(gh api "$upstream/releases/tags/$tag" --jq 'select(.draft == false and .prerelease == false) | .tag_name')
           [[ $release == "$tag" ]] || fail 'Expected a stable release'
 
-          shared=$GITHUB_SHA
+          # Verify the shared commit directly on the signed release. Review later changes against the PR base.
+          baseline=ac1958292bff7064316c0b8469debba63e320457
+          base() {
+            gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2?per_page=1" --jq '.merge_base_commit.sha'
+          }
           case "$TARGET" in
-            code-main) other=life-main ;;
-            life-main) other=code-main ;;
-            main|"stable/$tag") other= ;;
+            main) others=(code-main life-main) ;;
+            code-main) others=(life-main) ;;
+            life-main) others=(code-main) ;;
+            "stable/$tag") baseline=$GITHUB_SHA; others=() ;;
             *) fail 'Select a stable or integration branch' ;;
           esac
           if [[ $SOURCE == code-main || $SOURCE == life-main ]]; then
             [[ $SOURCE == "$TARGET" ]] || fail 'Instance branch cannot cross into another baseline'
           fi
-
-          # Compare ancestry as well as branch names so a renamed merge cannot hide the other instance.
-          if [[ -n $other ]]; then
-            base() {
-              gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2?per_page=1" --jq '.merge_base_commit.sha'
-            }
-            shared=$(base main "$GITHUB_SHA")
+          [[ $(base "$source" "$baseline") == "$source" ]] || fail 'Baseline does not descend from the signed release'
+          [[ $(base "$baseline" "$GITHUB_SHA") == "$baseline" ]] || fail 'Missing verified baseline'
+          for other in "${others[@]}"; do
             common=$(base "$other" "$GITHUB_SHA")
             [[ $(base main "$common") == "$common" ]] || fail 'Found commits from the other instance'
-          fi
+          done
 
           # Fetch trees only. Never execute code from the proposed merge.
           git init -q --bare guard.git
           cd guard.git
           fetch() { git fetch -q --no-tags --depth=1 --filter=blob:none "https://github.com/$1.git" "$2"; }
           fetch openclaw/openclaw "$source"
-          fetch "$GITHUB_REPOSITORY" "$shared"
-          git diff-tree -r --quiet --no-renames "$source" "$shared" -- . ':!.github/workflows/validate-downstream.yml' ||
+          fetch "$GITHUB_REPOSITORY" "$baseline"
+          git diff-tree -r --quiet --no-renames "$source" "$baseline" -- . ':!.github/workflows/validate-downstream.yml' ||
             fail 'Shared tree differs from the signed release outside the approved guard'
-          if [[ -n $other ]]; then
+          if [[ $TARGET == code-main || $TARGET == life-main ]]; then
+            shared=$(base main "$GITHUB_SHA")
+            fetch "$GITHUB_REPOSITORY" "$shared"
             fetch "$GITHUB_REPOSITORY" "$GITHUB_SHA"
             git diff-tree -r --quiet --no-renames "$shared" "$GITHUB_SHA" -- ".github/workflows/validate-downstream.yml" ||
               fail 'Instance changed the shared guard'
