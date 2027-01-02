@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1199,6 +1200,10 @@ class ChatController internal constructor(
   private val outboxBranchReconcileRequested = AtomicBoolean(false)
   private val outboxBranchReconcileRetryScheduled = AtomicBoolean(false)
   private val queuedOutboxRechecks = ConcurrentHashMap.newKeySet<String>()
+
+  /** Claimed messages with attachments whose request has not been handed to the connection. */
+  private val stoppableUploadIdsState = MutableStateFlow<Set<String>>(emptySet())
+  internal val stoppableUploadIds: StateFlow<Set<String>> = stoppableUploadIdsState.asStateFlow()
 
   /** Chats whose next message waits for the reply in progress. */
   private val heldOutboxScopes = mutableSetOf<ChatOutboxScope>()
@@ -6821,8 +6826,11 @@ class ChatController internal constructor(
     return runCatching { commandOutbox.loadAttachmentBytes(attachment.id) }.getOrNull()?.takeIf { it.isNotEmpty() }
   }
 
-  /** Re-queues a failed outbox item and flushes immediately when the gateway is healthy. */
-  fun retryOutboxCommand(id: String) {
+  /** Re-queues a failed or stopped message, optionally with new words, and sends it as soon as its turn comes. */
+  fun retryOutboxCommand(
+    id: String,
+    text: String? = null,
+  ) {
     val outboxScope = currentCacheScope() ?: return
     val row = _outboxItems.value.firstOrNull { it.id == id && it.canRetry } ?: return
     val renameRetry = if (queuedRenameTitle(row.text) != null) QueuedRename(outboxScope.gatewayId, expected = null, explicitlyRetried = true) else null
@@ -6844,9 +6852,10 @@ class ChatController internal constructor(
                 expectedRetryCount = row.retryCount,
                 expectedLastError = row.lastError,
                 nowMs = System.currentTimeMillis(),
-                gatedEpoch = row.gatedEpoch?.let { outboxScope.connectionGeneration },
+                gatedEpoch = if ((text ?: row.text).startsWith("/")) outboxScope.connectionGeneration else null,
                 ownerAgentId = retryOwnerAgentId,
                 replacementId = replacementId,
+                text = text?.ifBlank { CHAT_ATTACHMENT_PLACEHOLDER_TEXT },
               ).also { changed ->
                 if (changed > 0 && renameRetry != null) {
                   synchronized(gatewayScopeApplyLock) {
@@ -6877,6 +6886,36 @@ class ChatController internal constructor(
       if (_healthOk.value) requestOutboxFlush()
     }
   }
+
+  /** Asks the Gateway about one unconfirmed message. Only proof changes it; an absent answer never resends it. */
+  internal suspend fun checkDelivery(id: String): ChatDeliveryCheck {
+    val outboxScope = currentCacheScope() ?: return ChatDeliveryCheck.Unavailable
+    val row = _outboxItems.value.firstOrNull { it.id == id } ?: return ChatDeliveryCheck.Delivered
+    val target = row.outboxScope() ?: return ChatDeliveryCheck.NotFound
+    val runId = acknowledgedRunIdByRowId[id] ?: id
+    val history =
+      runCatchingCancellable {
+        val response =
+          requestInputHistory(sessionRequestParams(target.sessionKey, target.ownerAgentId), setOf(runId)) { params ->
+            requestGatewayBound(outboxScope.gatewayId, "chat.history", params)
+          }
+        parseHistory(response, sessionKey = target.sessionKey, previousMessages = emptyList())
+      }.getOrNull() ?: return ChatDeliveryCheck.Unavailable
+    val inConversation = history.persistedOutboxAttempts(listOf(row)).isNotEmpty() || runId in history.consumedInputIds
+    val heldByGateway = runId in history.pendingInputIds || history.inFlightRun?.runId == runId
+    when {
+      inConversation -> confirmDeliveredOutboxAttempts(mapOf(row.id to row.attemptVersion))
+      heldByGateway -> updateOutboxStatusOrNull(row, ChatOutboxStatus.Accepted, null)
+      else -> return ChatDeliveryCheck.NotFound
+    }
+    publishOutbox()
+    refreshCurrentHistoryBestEffort()
+    kickFlushForRoutedBacklog()
+    return ChatDeliveryCheck.Delivered
+  }
+
+  /** Stops photos that are still being prepared. Once the request is out, the Gateway owns the message. */
+  internal fun stopUpload(id: String) = stoppableUploadIdsState.update { it - id }
 
   /** Rewrites one waiting message; false means it already left the queue. */
   internal suspend fun editQueuedMessage(
@@ -7550,6 +7589,8 @@ class ChatController internal constructor(
     ) : OutboxSendResult
 
     data object OwnerChanged : OutboxSendResult
+
+    data object UploadStopped : OutboxSendResult
   }
 
   /** One network and durable-settlement owner after either lane claims a command. */
@@ -7581,6 +7622,7 @@ class ChatController internal constructor(
     }
 
     suspend fun attempt(): OutboxSendResult {
+      if (attachments.isNotEmpty()) stoppableUploadIdsState.update { it + item.id }
       val sessionKey = if (direct == null) normalizeRequestedSessionKey(item.sessionKey) else item.sessionKey
       if (direct == null) {
         val canonicalAgentId = resolveAgentIdFromMainSessionKey(sessionKey)
@@ -7605,6 +7647,7 @@ class ChatController internal constructor(
       // A message for a reply that has already ended starts a turn of its own.
       val queueMode = item.delivery.queueMode?.takeIf { item.delivery.waitsForReply || replyAhead(ChatOutboxScope(sessionKey, ownerAgentId)) }
       val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments, item.mentions, queueMode, item.delivery.replyToId)
+      if (attachments.isNotEmpty() && item.id !in stoppableUploadIdsState.getAndUpdate { it - item.id }) return OutboxSendResult.UploadStopped
       val response =
         when {
           renameLease == null -> requestGatewayBound(gatewayId, "chat.send", params)
@@ -7618,11 +7661,18 @@ class ChatController internal constructor(
     }
 
     suspend fun settle(result: OutboxSendResult): OutboxSendOutcome {
+      stopUpload(item.id)
       when (result) {
         OutboxSendResult.OwnerChanged -> {
           if (persist(ChatOutboxStatus.Failed, OUTBOX_OWNER_CHANGED_ERROR) != null) return OutboxSendOutcome.Continue
           _healthOk.value = false
           return OutboxSendOutcome.Stop
+        }
+
+        OutboxSendResult.UploadStopped -> {
+          persist(ChatOutboxStatus.Stopped, null)
+          direct?.let { settleOutboxRun(item.id, it.projection.owner) }
+          return OutboxSendOutcome.Continue
         }
 
         is OutboxSendResult.NotDispatched -> {
@@ -7683,8 +7733,9 @@ class ChatController internal constructor(
       }
     }
 
-    suspend fun fail(err: Throwable): OutboxSendOutcome =
-      when {
+    suspend fun fail(err: Throwable): OutboxSendOutcome {
+      stopUpload(item.id)
+      return when {
         err is CancellationException -> {
           // Process teardown leaves the claim for startup recovery. The direct caller's
           // UI lifetime does not cancel the controller-owned dispatch.
@@ -7716,7 +7767,12 @@ class ChatController internal constructor(
           val persisted =
             when {
               stopped -> persist(ChatOutboxStatus.Stopped, null)
+
               err is GatewayRequestTooLarge -> persist(ChatOutboxStatus.Failed, OUTBOX_TOO_LARGE_ERROR)
+
+              // The Gateway refused the request itself, so the message is certainly not there.
+              err is GatewayRequestRejected && err.gatewayError.code == "INVALID_REQUEST" -> persist(ChatOutboxStatus.Failed, null)
+
               else -> persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
             }
           if (direct != null) {
@@ -7765,6 +7821,7 @@ class ChatController internal constructor(
           OutboxSendOutcome.Stop
         }
       }
+    }
 
     if (direct != null) {
       return try {

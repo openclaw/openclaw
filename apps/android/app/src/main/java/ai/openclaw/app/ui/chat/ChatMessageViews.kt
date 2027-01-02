@@ -354,9 +354,11 @@ internal fun ChatMessageAttachmentGroup(
   loadImage: suspend (String) -> GatewayLoadedImage?,
   loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   photoSlots: Semaphore,
+  modifier: Modifier = Modifier,
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
   Column(
+    modifier = modifier,
     horizontalAlignment = if (user) Alignment.End else Alignment.Start,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {

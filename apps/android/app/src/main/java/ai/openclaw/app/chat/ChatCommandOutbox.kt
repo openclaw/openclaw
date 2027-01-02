@@ -82,7 +82,7 @@ enum class ChatOutboxStatus(
 
   internal val isPending: Boolean get() = this != Failed && this != Stopped
 
-  internal fun canRetry(lastError: String?): Boolean = this == Failed && chatOutboxDisplayError(lastError) != OUTBOX_TOO_LARGE_ERROR
+  internal fun canRetry(lastError: String?): Boolean = this == Stopped || (this == Failed && chatOutboxDisplayError(lastError) != OUTBOX_TOO_LARGE_ERROR)
 
   internal companion object {
     // Schema bumps migrate explicitly, so unknown values should not occur; park anything
@@ -143,6 +143,9 @@ data class ChatOutboxItem(
 ) {
   internal val canRetry: Boolean get() = status.canRetry(lastError)
   internal val canResend: Boolean get() = sentSessionId != null && retryCount < OUTBOX_MAX_AUTOMATIC_RESENDS
+
+  /** The Gateway may already have this message, so it can be checked but not rewritten. */
+  internal val deliveryUncertain: Boolean get() = status == ChatOutboxStatus.Failed && chatOutboxDisplayError(lastError) == OUTBOX_DELIVERY_UNCONFIRMED_ERROR
 }
 
 // Gateway webchat normalizes the first line of /name, accepting whitespace or a colon before
@@ -309,7 +312,8 @@ interface ChatCommandOutbox {
   )
 
   /**
-   * User-driven retry of a failed row owned by [gatewayId]: back to 'queued' with reset attempts
+   * User-driven retry of a failed or stopped row owned by [gatewayId], with [text] replacing the
+   * original unless its delivery is uncertain: back to 'queued' with reset attempts
    * and a fresh createdAt, so an expired row is not immediately re-expired by the flush sweep.
    * Retries only the failure version displayed to the user and may mint a fresh client id.
    * Gated rows are re-stamped with the caller's current connection epoch, and queued successors
@@ -326,6 +330,7 @@ interface ChatCommandOutbox {
     gatedEpoch: Long?,
     ownerAgentId: String? = null,
     replacementId: String? = null,
+    text: String? = null,
   ): Int
 
   suspend fun delete(id: String)
@@ -569,12 +574,13 @@ internal interface ChatOutboxDao {
 
   @Query(
     "UPDATE outbox_commands SET id = :replacementId, status = 'queued', retryCount = 0, lastError = NULL, createdAtMs = :createdAtMs, " +
-      "gatedEpoch = :gatedEpoch, ownerAgentId = :ownerAgentId " +
-      "WHERE id = :id AND gatewayId = :gatewayId AND status = 'failed'",
+      "gatedEpoch = :gatedEpoch, ownerAgentId = :ownerAgentId, text = :text " +
+      "WHERE id = :id AND gatewayId = :gatewayId AND status IN ('failed', 'stopped')",
   )
   suspend fun requeueForRetry(
     id: String,
     replacementId: String,
+    text: String,
     gatewayId: String,
     createdAtMs: Long,
     gatedEpoch: Long?,
@@ -958,6 +964,7 @@ class RoomChatCommandOutbox internal constructor(
     gatedEpoch: Long?,
     ownerAgentId: String?,
     replacementId: String?,
+    text: String?,
   ): Int {
     val database = openDatabase()
     val gateway = scopedGatewayId(gatewayId) ?: return 0
@@ -972,6 +979,7 @@ class RoomChatCommandOutbox internal constructor(
       ) {
         return@withOutboxTransaction 0
       }
+      if (text != null && chatOutboxDisplayError(target.lastError) == OUTBOX_DELIVERY_UNCONFIRMED_ERROR) return@withOutboxTransaction 0
       val delivery = readDeliveryStateLocked(id) ?: return@withOutboxTransaction 0
       if (delivery.attemptVersion != expectedAttemptVersion) return@withOutboxTransaction 0
       val owner =
@@ -982,7 +990,9 @@ class RoomChatCommandOutbox internal constructor(
       ensureBranchScopeLocked(gateway, scope)
       val branchEpoch = checkNotNull(readBranchStateLocked(gateway, scope)).epoch
       val wasBranchParked = target.lastError?.contains(OUTBOX_BRANCH_PARK_MARKER) == true
-      val needsFreshIdentity = wasBranchParked && (delivery.parkedWasAccepted || delivery.hadUnacknowledgedSend)
+      // The Gateway remembers an ID it refused or stopped and would answer the retry the same way.
+      val wasRefused = target.lastError == null
+      val needsFreshIdentity = wasRefused || (wasBranchParked && (delivery.parkedWasAccepted || delivery.hadUnacknowledgedSend))
       val requestedReplacement = replacementId?.trim()?.takeIf { it.isNotEmpty() }
       val nextId = if (needsFreshIdentity) requestedReplacement ?: UUID.randomUUID().toString() else id
       val createdAt = maxOf(nowMs, (dao.maxCreatedAt(gateway) ?: Long.MIN_VALUE) + 1)
@@ -990,6 +1000,7 @@ class RoomChatCommandOutbox internal constructor(
         dao.requeueForRetry(
           id = id,
           replacementId = nextId,
+          text = text ?: target.text,
           gatewayId = gateway,
           createdAtMs = createdAt,
           gatedEpoch = gatedEpoch,
@@ -1012,7 +1023,7 @@ class RoomChatCommandOutbox internal constructor(
             branchEpoch = branchEpoch,
             parkedWasAccepted = false,
             hadUnacknowledgedSend = false,
-            mentions = delivery.mentions,
+            mentions = delivery.mentions.afterEdit(target.text, text ?: target.text),
           ),
       )
       1
