@@ -59,7 +59,7 @@ const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 const INLINE_WIDGETS_CLIENT_CAPABILITY: &str = "inline-widgets";
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 pub enum GatewayOwnership {
     Local,
     Remote,
@@ -85,7 +85,7 @@ impl ConfirmedTerminalReply {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub(crate) struct GatewayIdentity {
     endpoint: String,
     ownership: GatewayOwnership,

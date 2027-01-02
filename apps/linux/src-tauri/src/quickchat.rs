@@ -45,6 +45,30 @@ pub struct QuickChatAgent {
     is_default: bool,
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickChatRecipient {
+    agent_id: String,
+    gateway: GatewayIdentity,
+}
+
+#[derive(Serialize)]
+pub struct QuickChatIdentity {
+    #[serde(flatten)]
+    agent: QuickChatAgent,
+    recipient: QuickChatRecipient,
+}
+
+impl QuickChatIdentity {
+    fn new(agent: QuickChatAgent, gateway: GatewayIdentity) -> Self {
+        let recipient = QuickChatRecipient {
+            agent_id: agent.id.clone(),
+            gateway,
+        };
+        Self { agent, recipient }
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickChatShortcutStatus {
@@ -58,11 +82,6 @@ struct ActiveShortcut {
     accelerator: String,
     shortcut: Shortcut,
     registered: bool,
-}
-
-struct AgentSelection {
-    gateway: GatewayIdentity,
-    agent_id: String,
 }
 
 #[derive(Clone)]
@@ -104,7 +123,7 @@ pub(crate) struct QuickChatShortcutPreference {
 
 #[derive(Clone)]
 pub struct QuickChatState {
-    selected_agent: Arc<Mutex<Option<AgentSelection>>>,
+    selected_agent: Arc<Mutex<Option<QuickChatRecipient>>>,
     active_shortcut: Arc<Mutex<ActiveShortcut>>,
     shortcuts_supported: bool,
     hide_requested: Arc<AtomicBool>,
@@ -208,7 +227,7 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         message: String,
-        displayed_agent_id: Option<&str>,
+        displayed_recipient: Option<&QuickChatRecipient>,
         expected_reply: Option<ExpectedReply>,
     ) -> Result<QuickChatReply, String> {
         let message = message.trim().to_string();
@@ -244,8 +263,17 @@ impl QuickChatState {
             let (agent, catalog) = self
                 .selected_agent(gateway, MissingSelection::Fail, expected_reply.is_some())
                 .await?;
-            let agent = agent.ok_or("Choose an agent before sending.")?;
-            if displayed_agent_id != Some(agent.id.as_str()) {
+            let identity = agent.ok_or("Choose an agent before sending.")?;
+            if displayed_recipient
+                .is_some_and(|displayed| displayed.gateway != identity.recipient.gateway)
+            {
+                return Err(
+                    "Draft not sent. Your connection changed. Check the recipient and send again."
+                        .into(),
+                );
+            }
+            let agent = identity.agent;
+            if displayed_recipient != Some(&identity.recipient) {
                 return Err(format!(
                     "Draft not sent. The selected agent is now {}. Check the recipient and send again.",
                     agent.name
@@ -565,7 +593,9 @@ impl QuickChatState {
         Ok((catalog, agents))
     }
 
-    fn agent_selection(&self) -> Result<std::sync::MutexGuard<'_, Option<AgentSelection>>, String> {
+    fn agent_selection(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<QuickChatRecipient>>, String> {
         self.selected_agent
             .lock()
             .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())
@@ -576,7 +606,7 @@ impl QuickChatState {
         gateway: &GatewayClient,
         on_missing: MissingSelection,
         refresh: bool,
-    ) -> Result<(Option<QuickChatAgent>, AgentsListResult), String> {
+    ) -> Result<(Option<QuickChatIdentity>, AgentsListResult), String> {
         // Snapshot the pin before refreshing the catalog: a refresh clears a
         // stale pin, and the send path must see that the pin existed so it can fail
         // instead of silently rerouting the message to the default agent.
@@ -589,8 +619,12 @@ impl QuickChatState {
             .map(|selected| selected.agent_id.clone());
         let (catalog, agents) = self.agent_catalog(gateway, refresh).await?;
         gateway.with_generation(generation, || {
-            resolve_selected_agent(pinned.as_deref(), &agents, on_missing)
-                .map(|agent| (agent, catalog))
+            resolve_selected_agent(pinned.as_deref(), &agents, on_missing).map(|agent| {
+                (
+                    agent.map(|agent| QuickChatIdentity::new(agent, identity)),
+                    catalog,
+                )
+            })
         })
     }
 
@@ -598,7 +632,7 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         agent_id: &str,
-    ) -> Result<QuickChatAgent, String> {
+    ) -> Result<QuickChatIdentity, String> {
         let agent_id = agent_id.trim();
         let generation = gateway.generation();
         let identity = gateway.configuration(generation)?.identity();
@@ -622,13 +656,13 @@ impl QuickChatState {
             {
                 *retry = None;
             }
-            *selection = (!selected.is_default).then(|| AgentSelection {
-                gateway: identity,
+            *selection = (!selected.is_default).then(|| QuickChatRecipient {
+                gateway: identity.clone(),
                 agent_id: selected.id.clone(),
             });
             Ok(())
         })?;
-        Ok(selected)
+        Ok(QuickChatIdentity::new(selected, identity))
     }
 
     fn shortcut_status(&self) -> Result<QuickChatShortcutStatus, String> {
@@ -1534,7 +1568,7 @@ pub async fn quickchat_identity(
     webview: Webview,
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
-) -> Result<Option<QuickChatAgent>, String> {
+) -> Result<Option<QuickChatIdentity>, String> {
     require_quickchat_webview(&webview)?;
     state
         .selected_agent(gateway.inner(), MissingSelection::FallBackToDefault, false)
@@ -1548,7 +1582,7 @@ pub async fn quickchat_select_agent(
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
     agent_id: String,
-) -> Result<QuickChatAgent, String> {
+) -> Result<QuickChatIdentity, String> {
     require_quickchat_webview(&webview)?;
     state.select_agent(gateway.inner(), &agent_id).await
 }
@@ -1559,7 +1593,7 @@ pub async fn quickchat_send(
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
     message: String,
-    displayed_agent_id: Option<String>,
+    displayed_recipient: Option<QuickChatRecipient>,
     expected_reply: Option<ExpectedReply>,
 ) -> Result<QuickChatReply, String> {
     require_quickchat_webview(&webview)?;
@@ -1567,7 +1601,7 @@ pub async fn quickchat_send(
         .send(
             gateway.inner(),
             message,
-            displayed_agent_id.as_deref(),
+            displayed_recipient.as_ref(),
             expected_reply,
         )
         .await
@@ -1816,9 +1850,24 @@ mod tests {
         let message = message.to_string();
         tokio::spawn(async move {
             state
-                .send(&gateway, message, Some(displayed_agent_id), None)
+                .send(
+                    &gateway,
+                    message,
+                    Some(&recipient(&gateway, displayed_agent_id)),
+                    None,
+                )
                 .await
         })
+    }
+
+    fn recipient(gateway: &GatewayClient, agent_id: &str) -> QuickChatRecipient {
+        QuickChatRecipient {
+            agent_id: agent_id.into(),
+            gateway: gateway
+                .configuration(gateway.generation())
+                .unwrap()
+                .identity(),
+        }
     }
 
     async fn answer_catalog(fixture: &mut RpcFixture) {
@@ -1874,7 +1923,12 @@ mod tests {
             };
             let sending = tokio::spawn(async move {
                 state
-                    .send(&gateway, "/stop".into(), Some(displayed), Some(expected))
+                    .send(
+                        &gateway,
+                        "/stop".into(),
+                        Some(&recipient(&gateway, displayed)),
+                        Some(expected),
+                    )
                     .await
             });
             fixture
@@ -2485,7 +2539,12 @@ mod tests {
         };
         let sending = tokio::spawn(async move {
             QuickChatState::new(true)
-                .send(&gateway, "/stop".into(), Some("work"), Some(expected))
+                .send(
+                    &gateway,
+                    "/stop".into(),
+                    Some(&recipient(&gateway, "work")),
+                    Some(expected),
+                )
                 .await
         });
         answer_catalog(&mut fixture).await;
@@ -2739,7 +2798,7 @@ mod tests {
         };
         let (_, reply) = fixture.request("agents.list").await;
         reply.send(Ok(catalog.clone())).unwrap();
-        assert_eq!(selecting.await.unwrap().unwrap().id, "research");
+        assert_eq!(selecting.await.unwrap().unwrap().agent.id, "research");
 
         fixture.restart().await;
         let sending = start_send_to(&state, &fixture, "same Gateway", "research");
@@ -2773,7 +2832,7 @@ mod tests {
                 state
                     .selected_agent(&gateway, MissingSelection::FallBackToDefault, false)
                     .await
-                    .map(|(agent, _)| agent.map(|agent| agent.id))
+                    .map(|(agent, _)| agent.map(|agent| agent.agent.id))
             })
         };
         let (_, reply) = fixture.request("agents.list").await;
@@ -2824,7 +2883,7 @@ mod tests {
                     "agents": [{"id": "work", "name": "Research"}, {"id": "personal"}],
                 })))
                 .unwrap();
-            assert_eq!(selecting.await.unwrap().unwrap().id, "work");
+            assert_eq!(selecting.await.unwrap().unwrap().agent.id, "work");
 
             let mut first = Some(start_send(&state, &fixture, "hello"));
             let (request, reply) = fixture.request("chat.send").await;
@@ -2871,6 +2930,7 @@ mod tests {
                             .select_agent(&fixture.client, "work")
                             .await
                             .unwrap()
+                            .agent
                             .id,
                         "work"
                     );
@@ -2905,7 +2965,7 @@ mod tests {
                     assert!(refreshing.await.unwrap().is_ok());
                     if matches!(selection, Selection::SameAgentBecomesDefault) {
                         let selected = state.select_agent(&fixture.client, "work").await.unwrap();
-                        assert!(selected.is_default);
+                        assert!(selected.agent.is_default);
                     }
                 }
                 _ => {
@@ -2914,6 +2974,7 @@ mod tests {
                             .select_agent(&fixture.client, "personal")
                             .await
                             .unwrap()
+                            .agent
                             .id,
                         "personal"
                     );

@@ -54,6 +54,7 @@ class QuickChatFixture(GatewayFixture):
         self.requests = []
         self.sends = []
         self.hold_next_ack = False
+        self.selection_required = False
         self.quickchat_window = None
         self.checks = []
         self.canvas_surface = f"http://127.0.0.1:{self.server_port}/__openclaw__/cap/quickchat-fixture"
@@ -83,6 +84,7 @@ class QuickChatFixture(GatewayFixture):
             if method == "agents.list":
                 return {
                     "defaultId": "main", "mainKey": "main", "scope": "per-sender",
+                    "selectionRequired": self.selection_required,
                     "agents": [
                         {"id": "main", "kind": "agent", "name": "Claw"},
                         {"id": "writer", "kind": "agent", "name": "Research"},
@@ -165,7 +167,7 @@ class QuickChatFixture(GatewayFixture):
         self.chrome.until(painted, "a painted native Quick Chat frame")
         print(f"Screenshot: {destination}", flush=True)
 
-    def activate(self, app):
+    def activate(self, app, previous_route=None):
         from gi.repository import Gio, GLib
 
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -189,10 +191,11 @@ class QuickChatFixture(GatewayFixture):
                 "ai.openclaw.Desktop", "/ai/openclaw/Desktop", "ai.openclaw.Desktop1", "GetState",
                 None, None, Gio.DBusCallFlags.NONE, 1000, None,
             ).unpack()[0])
-            return value if value["ready"] else None
+            return value if value["ready"] and value["routeId"] != previous_route else None
 
-        self.chrome.until(state, "the isolated native Gateway connection")
+        ready = self.chrome.until(state, "the isolated native Gateway connection")
         self.chrome.command("xdotool", "key", "--clearmodifiers", "ctrl+shift+space")
+        return ready["routeId"]
 
     def exercise(self, app, _binary, wait, Atspi):
         self.activate(app)
@@ -459,6 +462,84 @@ class QuickChatFixture(GatewayFixture):
             "Quick Chat to dismiss on a later dashboard click",
         )
         self.record("clicking the dashboard dismisses Quick Chat after a side question")
+
+        def reopen(previous_route=None):
+            route = self.activate(app, previous_route)
+            wait("Quick Chat message", ("entry", "text", "text entry"), predicate=lambda node:
+                 node.get_state_set().contains(Atspi.StateType.SHOWING)
+                 and node.get_state_set().contains(Atspi.StateType.FOCUSED))
+            return route
+
+        route = reopen()
+        click("Choose agent", AGENT_BUTTON_ROLES)
+        click("Claw", ("radio menu item", "menu item", "button", "push button"))
+        fill("Keep this draft on the same connection.")
+        self.chrome.command("xdotool", "key", "--clearmodifiers", "Escape")
+        self.chrome.until(
+            lambda: "IsUnMapped" in self.chrome.command("xwininfo", "-id", self.quickchat_window),
+            "Quick Chat to dismiss with its draft",
+        )
+        reopen()
+        if value() != "Keep this draft on the same connection.":
+            raise RuntimeError("Dismissing Quick Chat discarded the draft")
+        self.chrome.command("xdotool", "key", "--clearmodifiers", "Return")
+        same_gateway = self.wait_for_send(8)
+        if same_gateway["sessionKey"] != "agent:main:main":
+            raise RuntimeError("Reopening on the same Gateway changed the recipient")
+        self.reply(same_gateway, "The same connection kept the draft.", "final")
+        self.record("an unchanged connection sends its retained draft without confirmation")
+
+        def switch_to(gateway, previous_route):
+            self.chrome.command("xdotool", "key", "--clearmodifiers", "Escape")
+            self.open_native_menu(app, "Connection Settings")
+            wait("Connection Settings", "heading")
+            control = wait("Gateway URL", "entry")
+            point_at(control.get_component_iface().get_extents(Atspi.CoordType.SCREEN))
+            self.chrome.command("xdotool", "click", "1")
+            self.chrome.command("xdotool", "key", "--clearmodifiers", "ctrl+a")
+            self.chrome.command("xdotool", "type", "--clearmodifiers", "--delay", "10",
+                                f"http://127.0.0.1:{gateway.server_port}/fixture/")
+            click("Connect to Gateway")
+            return reopen(previous_route)
+
+        other = QuickChatFixture(None)
+        other.server_thread.start()
+        try:
+            fill("This draft belongs to the first connection.")
+            route = switch_to(other, route)
+            self.chrome.command("xdotool", "key", "--clearmodifiers", "Return")
+            try:
+                wait("Draft not sent.", prefix=True)
+            finally:
+                print(f"Gateway-switch send counts: original={len(self.sends)}, replacement={len(other.sends)}", flush=True)
+            if other.sends or len(self.sends) != 8 or value() != "This draft belongs to the first connection.":
+                raise RuntimeError("A changed connection sent or discarded the unconfirmed draft")
+            self.capture("connection-change-confirmation")
+            self.chrome.command("xdotool", "key", "--clearmodifiers", "Return")
+            confirmed = other.wait_for_send(1)
+            if confirmed["sessionKey"] != "agent:main:main":
+                raise RuntimeError("Confirming sent to the wrong agent")
+            other.reply(confirmed, "The new connection received the confirmed draft.", "final")
+            self.record("a changed connection retains the draft until a second send confirms it")
+
+            click("Choose agent", AGENT_BUTTON_ROLES)
+            click("Research", ("radio menu item", "menu item", "button", "push button"))
+            fill("Choose the recipient on the original connection.")
+            self.selection_required = True
+            switch_to(self, route)
+            self.chrome.command("xdotool", "key", "--clearmodifiers", "Return")
+            wait("Research", ("radio menu item", "menu item", "button", "push button"))
+            if len(self.sends) != 8 or value() != "Choose the recipient on the original connection.":
+                raise RuntimeError("Switching connections reused an earlier agent choice")
+            click("Research", ("radio menu item", "menu item", "button", "push button"))
+            self.chrome.command("xdotool", "key", "--clearmodifiers", "Return")
+            selected = self.wait_for_send(9)
+            if selected["sessionKey"] != "agent:writer:main" or len(other.sends) != 1:
+                raise RuntimeError("Explicit selection sent to the wrong recipient")
+            self.reply(selected, "The chosen recipient received the draft.", "final")
+            self.record("a connection requiring agent selection keeps the draft until a choice")
+        finally:
+            other.close()
         if self.failure:
             raise RuntimeError(self.failure)
         self.passed = True
