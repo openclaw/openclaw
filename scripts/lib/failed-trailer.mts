@@ -8,6 +8,27 @@ export function writeFailedTrailer(
   }
 }
 
+function normalizeExitCode(exitCode: number | string | null | undefined): number {
+  if (typeof exitCode === "number") {
+    return exitCode;
+  }
+  if (exitCode === null || exitCode === undefined || exitCode === "") {
+    return 0;
+  }
+  const parsed = Number(exitCode);
+  return Number.isFinite(parsed) ? parsed : 1;
+}
+
+function writeExitTrailer(
+  tool: string,
+  exitCode: number | string | null | undefined,
+  log: (value: unknown) => void = console.error,
+): void {
+  const code = normalizeExitCode(exitCode);
+  log(`[${tool}] EXIT ${code}`);
+  writeFailedTrailer(tool, code, log);
+}
+
 export async function runWithFailedTrailer(
   tool: string,
   run: () => void | Promise<void>,
@@ -19,5 +40,5 @@ export async function runWithFailedTrailer(
     log(error);
     process.exitCode = 1;
   }
-  writeFailedTrailer(tool, process.exitCode, log);
+  writeExitTrailer(tool, process.exitCode, log);
 }

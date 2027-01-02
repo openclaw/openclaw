@@ -14,7 +14,14 @@ try {
     failureTool: "test",
     failureExitCode: 2,
     terminationOwner: "implementation",
+    deferExitTrailer: true,
   });
 } finally {
-  await workerRun?.dispose({ interrupted: Boolean(shim?.interrupted) });
+  try {
+    await workerRun?.dispose({ interrupted: Boolean(shim?.interrupted) });
+  } catch (error) {
+    console.error(error);
+    process.exitCode ||= 2;
+  }
+  shim?.reportExit();
 }

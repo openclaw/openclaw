@@ -46,10 +46,41 @@ function signalExitCode(signal) {
   return typeof signalNumber === "number" ? 128 + signalNumber : 1;
 }
 
-function writeFailureTrailer(tool, exitCode) {
-  if (tool && exitCode !== 0) {
+function writeExitTrailer(tool, exitCode) {
+  if (!tool) {
+    return;
+  }
+  console.error(`[${tool}] EXIT ${exitCode}`);
+  if (exitCode !== 0) {
     console.error(`[${tool}] FAILED (exit ${exitCode})`);
   }
+}
+
+function createExitTrailer(options) {
+  const write = (exitCode) => writeExitTrailer(options.failureTool, exitCode);
+  if (!options.deferExitTrailer) {
+    return { record: write, write, reportExit: () => {} };
+  }
+  let recorded;
+  let reported = false;
+  const reportExit = () => {
+    if (reported) {
+      return;
+    }
+    reported = true;
+    write(process.exitCode ?? recorded ?? 0);
+  };
+  process.once("exit", reportExit);
+  return {
+    record: (exitCode) => {
+      recorded = exitCode;
+    },
+    write: (exitCode) => {
+      reported = true;
+      write(exitCode);
+    },
+    reportExit,
+  };
 }
 
 function signalChild(child, signal, detached) {
@@ -69,7 +100,7 @@ function signalChild(child, signal, detached) {
   }
 }
 
-async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
+async function runCliShimProcess(moduleUrl, options, nodeArgs, trailer, onReady) {
   if (nodeArgs.length === 0) {
     const modulesDir = resolveConfiguredModulesDir(SHIM_CHECKOUT_ROOT);
     if (modulesDir) {
@@ -123,11 +154,12 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
         });
       },
     });
-    writeFailureTrailer(options.failureTool, exitCode);
     if (childSignal && !interrupted) {
+      trailer.write(exitCode);
       process.kill(process.pid, childSignal);
       return { interrupted };
     }
+    trailer.record(exitCode);
     process.exitCode = exitCode;
     return { interrupted };
   }
@@ -183,12 +215,12 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     cleanup();
 
     if (result.signal) {
-      writeFailureTrailer(options.failureTool, signalExitCode(result.signal));
+      trailer.write(signalExitCode(result.signal));
       process.kill(process.pid, result.signal);
       return { interrupted };
     }
     const exitCode = result.code ?? options.failureExitCode ?? 1;
-    writeFailureTrailer(options.failureTool, exitCode);
+    trailer.record(exitCode);
     process.exitCode = exitCode;
     return { interrupted };
   } catch (error) {
@@ -198,30 +230,32 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     }
     console.error(error);
     const exitCode = options.failureExitCode ?? 1;
-    writeFailureTrailer(options.failureTool, exitCode);
+    trailer.record(exitCode);
     process.exitCode = exitCode;
     return { interrupted };
   }
 }
 
-async function runCliShimInner(moduleUrl, options, nodeArgs) {
+async function runCliShimInner(moduleUrl, options, nodeArgs, trailer) {
   if (!options.workerRun) {
-    return runCliShimProcess(moduleUrl, options, nodeArgs);
+    return runCliShimProcess(moduleUrl, options, nodeArgs, trailer);
   }
   return options.workerRun.withBorrower((onReady) =>
-    runCliShimProcess(moduleUrl, options, nodeArgs, onReady),
+    runCliShimProcess(moduleUrl, options, nodeArgs, trailer, onReady),
   );
 }
 
 async function runCliShim(moduleUrl, options, nodeArgs) {
+  const trailer = createExitTrailer(options);
+  const reportExit = trailer.reportExit;
   try {
-    return await runCliShimInner(moduleUrl, options, nodeArgs);
+    return { ...(await runCliShimInner(moduleUrl, options, nodeArgs, trailer)), reportExit };
   } catch (error) {
     console.error(error);
     const exitCode = options.failureExitCode ?? 1;
-    writeFailureTrailer(options.failureTool, exitCode);
+    trailer.record(exitCode);
     process.exitCode = exitCode;
-    return { interrupted: false };
+    return { interrupted: false, reportExit };
   }
 }
 
@@ -242,7 +276,7 @@ export async function runTsxCliShim(moduleUrl, options = {}) {
       }
     } catch (error) {
       console.error(error);
-      writeFailureTrailer(options.failureTool, 1);
+      writeExitTrailer(options.failureTool, 1);
       process.exitCode = 1;
       return { interrupted: false };
     }
