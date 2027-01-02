@@ -174,10 +174,14 @@ export function createChatMetadataHarness(
   let authStore: AuthProfileStore | undefined = { version: 1, profiles: {} };
   let authStoreRevision = 1;
   const invalidProjections = new WeakSet<object>();
+  const getPreparedAuthStore = vi
+    .spyOn(auth, "getPreparedRuntimeAuthProfileStoreSnapshot")
+    .mockImplementation(() => authStore);
   const deps = {
-    getPreparedAuthStore: vi
-      .spyOn(auth, "getPreparedRuntimeAuthProfileStoreSnapshot")
-      .mockImplementation(() => authStore),
+    getPreparedAuthStore,
+    prepareAuthStoreReader: vi
+      .spyOn(authRevisionRuntime, "prepareRuntimeAuthProfileStoreSnapshotReader")
+      .mockReturnValue(getPreparedAuthStore),
     getSkillsVersion: vi
       .spyOn(skills, "getSkillsSnapshotVersion")
       .mockImplementation(() => skillsVersion),

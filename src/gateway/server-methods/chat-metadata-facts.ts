@@ -1,9 +1,9 @@
 import { withAgentRosterFactsBatch } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import { getPreparedRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles.js";
 import {
   getRuntimeAuthProfileStoreCatalogRevision,
   getRuntimeAuthProfileStoreMetadataRevision,
+  prepareRuntimeAuthProfileStoreSnapshotReader,
 } from "../../agents/auth-profiles/runtime-snapshots.js";
 import {
   withPreparedModelRuntimeReadBatch,
@@ -31,6 +31,14 @@ export type PreparedGenerationFacts = {
   configKey: string;
   pluginRegistryVersion: number;
   agents: PreparedAgentFacts[];
+};
+
+type CapturedAgentFacts = PreparedAgentFacts & {
+  readAuthStore: () => ChatMetadataProjectionFacts["authStore"] | undefined;
+};
+
+export type CapturedGenerationFacts = Omit<PreparedGenerationFacts, "agents"> & {
+  agents: CapturedAgentFacts[];
 };
 
 export class ChatMetadataStartingError extends PreparedModelRuntimeOwnerNotPublishedError {}
@@ -65,18 +73,23 @@ export function authStoresCurrent(facts: PreparedGenerationFacts) {
   );
 }
 
-export function captureGenerationFacts(config: OpenClawConfig): PreparedGenerationFacts {
+export function captureGenerationFacts(config: OpenClawConfig): CapturedGenerationFacts {
   const agents = withPreparedModelRuntimeReadBatch(() =>
     withAgentRosterFactsBatch(config, () =>
       listAgentIds(config)
         .filter((agentId) => !readAgentDatabaseReadAdmissionRefusal(agentId))
-        .flatMap((rawAgentId): PreparedAgentFacts[] => {
+        .flatMap((rawAgentId): CapturedAgentFacts[] => {
           const agentId = normalizeAgentId(rawAgentId);
           const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config });
           if (!owner) {
             return [];
           }
           const workspaceDir = owner.workspaceDir ?? resolveAgentWorkspaceDir(config, agentId);
+          const readAuthStore = prepareRuntimeAuthProfileStoreSnapshotReader(
+            owner.agentDir,
+            () => owner.inheritedAuthDir,
+            process.env,
+          );
           const fullModelCatalog = owner.readFullModelCatalog?.();
           const fullCatalogAuth = fullModelCatalog
             ? getPreparedModelFullCatalogAuth(fullModelCatalog)
@@ -89,14 +102,9 @@ export function captureGenerationFacts(config: OpenClawConfig): PreparedGenerati
             {
               agentId,
               owner,
+              readAuthStore,
               authStore: fullCatalogAuth?.authStore ??
-                getPreparedRuntimeAuthProfileStoreSnapshot(
-                  owner.agentDir,
-                  owner.inheritedAuthDir,
-                ) ?? {
-                  version: 1,
-                  profiles: {},
-                },
+                readAuthStore() ?? { version: 1, profiles: {} },
               authModes: fullCatalogAuth?.authModes ?? owner.authModes,
               authStoreRevision: `${getRuntimeAuthProfileStoreMetadataRevision(owner.agentDir)}:${getRuntimeAuthProfileStoreMetadataRevision(owner.inheritedAuthDir)}`,
               authCatalogRevision: `${getRuntimeAuthProfileStoreCatalogRevision(owner.agentDir)}:${getRuntimeAuthProfileStoreCatalogRevision(owner.inheritedAuthDir)}`,
