@@ -204,7 +204,13 @@ it("falls back to the SSH hint and manual timeout when the browser opener reject
   sharedMocks.openUrlPrivately.mockRejectedValue(new Error("browser command failed"));
   sharedMocks.callGateway.mockReset().mockResolvedValue([]);
   vi.stubEnv("SSH_CONNECTION", "192.0.2.1 12345 192.0.2.2 22");
-  expect(await runHandoff({}, 300_000)).toBe(false);
+  const result = runBrowserHatchHandoff({ config: {}, prompter, continuesInTerminal: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(displayedNotes()).toContain(
+    "Waiting up to 5 minutes for the dashboard, then setup continues in this terminal.",
+  );
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(await result).toBe(false);
   expect(Date.now()).toBe(300_000);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl);
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");

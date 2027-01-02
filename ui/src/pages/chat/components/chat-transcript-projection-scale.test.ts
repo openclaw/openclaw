@@ -26,9 +26,11 @@ import { render, renderChatThread } from "../test-helpers/chat-transcript-native
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import { getTranscriptState, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
+import { ChatTranscriptHost } from "./chat-transcript-host.ts";
+import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import * as transcriptIndex from "./chat-transcript-message-index.ts";
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
-import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
+import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -531,40 +533,53 @@ describe("transcript projection", () => {
     expect(liveLabels()).toEqual([]);
   });
 
-  it("does not adopt conversation footprints for a matching search row", () => {
-    const props = threadProps("search-footprint", "agent:main:search-footprint", [
-      msg("assistant", "needle", 1_000, { __openclaw: { id: "matching-row" } }),
-    ]);
-    props.chatBubbleMode = true;
-    const heights = new Proxy<Record<string, number>>({}, { get: () => 700 });
-    const read = vi.fn(() => heights);
-    props.widgetLayout = {
-      read: (key) => heights[key],
-      readRows: read,
-      write: vi.fn(),
-      writeRows: vi.fn(),
-      invalidateRow: vi.fn(),
-    };
-    const session = new ChatSessionVirtualizerHost(() => {});
+  it.each([
+    ["more of its replies", 301, []],
+    ["more of its replies", 300, []],
+    [
+      "the question it answers",
+      301,
+      [
+        msg("user", "please start", 1_000, {
+          idempotencyKey: "long-turn:user",
+          __openclaw: { id: "question", recordTimestampMs: 1_000 },
+        }),
+      ],
+    ],
+  ])("keeps a long turn's rows when a page adds %s to %i replies", (_added, loaded, question) => {
+    const total = loaded + 39;
+    const replies = Array.from({ length: total }, (_reply, index) =>
+      msg("assistant", `step ${index}`, 2_000 + index, {
+        runId: "long-turn",
+        ...(index === total - 1 ? { stopReason: "stop" } : {}),
+        __openclaw: { id: `step-${index}`, recordTimestampMs: 2_000 + index },
+      }),
+    );
+    const props = threadProps("long-turn", "agent:main:long-turn", replies.slice(39));
+    const session = new ChatTranscriptHost(() => {});
     cleanups.push(() => session.dispose());
-    session.layout.rowWidth = 768;
-    session.layout.paneWidth = 1100;
-    session.layout.rowGutter = 166;
-    const project = () => projectChatTranscript(props, session).renderRows();
-    project();
-    const row = session.layout.rows[0];
-    expect(session.layout.rowMinimum(0)).toBe(700);
-    const search = getTranscriptState(props.paneId).search;
-    search.toggle();
-    search.setQuery(compileTranscriptSearch("needle"));
-    read.mockClear();
-    project();
-    expect(session.layout.rows[0]).toMatchObject({ key: row?.key, revision: row?.revision });
-    expect(session.layout.rowMinimum(0)).toBe(0);
-    expect(read).not.toHaveBeenCalled();
-    search.close();
-    project();
-    expect(session.layout.rowMinimum(0)).toBe(700);
+    const renderSpy = vi.spyOn(session, "render");
+    const project = () => {
+      projectChatTranscript(props, session).renderRows();
+      const [rows, renderRow] = renderSpy.mock.lastCall!;
+      expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+      return new Map(
+        rows.map((row) => {
+          const content = renderRow(row);
+          return [row.key, content instanceof GuardedTranscriptItem ? content.dependencies : []];
+        }),
+      );
+    };
+    const before = project();
+    props.messages = [...question, ...replies];
+    const after = project();
+
+    const kept = [...before.keys()].filter((key) => after.has(key));
+    const redrawn = kept
+      .slice(1, -1)
+      .filter((key) => !transcriptArraysEqual(before.get(key)!, after.get(key)!));
+    expect(kept.length).toBeGreaterThan(100);
+    expect(redrawn).toEqual([]);
   });
 
   it("keeps search and gallery caches warm while refreshing streamed and replaced messages", () => {

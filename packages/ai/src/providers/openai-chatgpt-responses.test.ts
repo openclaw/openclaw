@@ -753,6 +753,31 @@ describe("streamOpenAICodexResponses transport", () => {
   });
 
   it.each([
+    { type: "error", message: "Request timed out." },
+    {
+      type: "response.failed",
+      response: {
+        id: "resp_failed",
+        error: { code: "server_error", message: "Request timed out." },
+      },
+    },
+  ])("keeps only the requested pause from a stream that ends with $type", async (event) => {
+    const response = sseResponse(event);
+    response.headers.set("retry-after-ms", "8500");
+    response.headers.set("x-private", "PRIVATE-HEADER");
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(response));
+    const result = await streamOpenAICodexResponses(model, context, {
+      apiKey,
+      transport: "sse",
+    }).result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringMatching(/Request timed out\.; Retry-After: 8\.5 seconds$/),
+    });
+    expect(JSON.stringify(result)).not.toContain("PRIVATE-HEADER");
+  });
+
+  it.each([
     [
       429,
       JSON.stringify({ error: { message: "Too many requests" } }),
@@ -993,6 +1018,36 @@ describe("streamOpenAICodexResponses transport", () => {
       ]),
     );
   });
+
+  it.each([{ reasoning: false }, { reasoning: true, supportsDeveloperRole: false }])(
+    "keeps the prompt out of system input on ChatGPT with %o",
+    async ({ reasoning, supportsDeveloperRole }) => {
+      const requestModel = {
+        ...model,
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        reasoning,
+        compat: { cachesInstructions: false, supportsDeveloperRole },
+      };
+      const requestContext: Context = {
+        systemPrompt: "Use the project guide.",
+        messages: [{ role: "user", content: "hello", timestamp: 1 }],
+      };
+      for (const baseUrl of [requestModel.baseUrl, ""]) {
+        const native = await capturePayload(requestContext, {}, { ...requestModel, baseUrl });
+        expect(native).toMatchObject({
+          instructions: requestContext.systemPrompt,
+          input: [{ role: "user" }],
+        });
+      }
+      const relay = await capturePayload(
+        requestContext,
+        {},
+        { ...requestModel, baseUrl: "https://relay.example.test/backend-api/codex" },
+      );
+      expect(relay).not.toHaveProperty("instructions");
+      expect(relay.input).toMatchObject([{ role: "system" }, { role: "user" }]);
+    },
+  );
 
   it("reuses websocket continuation across turns when cachesInstructions is false", async () => {
     const payloads: Array<Record<string, unknown>> = [];

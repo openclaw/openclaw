@@ -68,6 +68,7 @@ import {
 } from "./dispatch-from-config.test-support.js";
 import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { withDispatchProcessedOutcomeSink } from "./dispatch-processed-outcome.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import { usesFullReplyRuntime } from "./reply-config-runtime-mode.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -2179,8 +2180,9 @@ describe("dispatchReplyFromConfig", () => {
     const ctx = buildTestCtx({ Provider: "telegram", Surface: "telegram" });
     const replyResolver = async (
       _ctx: MsgContext,
-      opts?: GetReplyOptions,
+      opts?: InternalGetReplyOptions,
     ): Promise<ReplyPayload | undefined> => {
+      expect(opts?.questionPromptsHidden).toBe(true);
       await opts?.onBlockReply?.({ text: "Hello from block streaming." });
       return undefined;
     };
@@ -2878,6 +2880,34 @@ describe("dispatchReplyFromConfig", () => {
       });
     },
   );
+
+  it("speaks the streamed answer instead of the timeout notice in final TTS mode", async () => {
+    setNoAbort();
+    ttsMocks.state.synthesizeFinalAudio = true;
+    const dispatcher = createDispatcher();
+    const notice = setReplyPayloadMetadata(
+      { text: "Delivery timed out.", isStatusNotice: true },
+      { blockReplyTimeout: true },
+    );
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "matrix", Surface: "matrix" }),
+      { tts: { auto: "always", mode: "final" } },
+      dispatcher,
+      async (_ctx, opts) => {
+        await opts?.onBlockReply?.({ text: "Actual answer." });
+        return notice;
+      },
+    );
+    expect(vi.mocked(dispatcher.sendFinalReply).mock.calls).toEqual([
+      [notice],
+      [
+        expect.objectContaining({
+          mediaUrl: "https://example.com/tts-synth.opus",
+          spokenText: "Actual answer.",
+        }),
+      ],
+    ]);
+  });
 
   it("delivers deferred Telegram text after an unrelated final status notice", async () => {
     setNoAbort();

@@ -65,11 +65,10 @@ beforeEach(() => {
   runPluginUpdateCommandMock.mockReset();
 });
 
-async function runHooksReport(statusReport: HookStatusReport, args: string[]): Promise<string> {
+async function runHooksReport(statusReport: unknown, args: string[], output: string[] = []) {
   const fixtureConfig: OpenClawConfig = {
-    agents: hookAgent(statusReport.workspaceDir),
+    agents: hookAgent("/tmp/workspace"),
   };
-  const output: string[] = [];
   const reader = Object.assign(async () => fixtureConfig, { assertCurrent() {} });
   const spies = [
     vi.spyOn(config, "captureRuntimeConfigAsyncReader").mockReturnValue(reader),
@@ -228,10 +227,25 @@ describe("hooks cli formatting", () => {
       hooks: { notEligible: [{ name: "session-memory", blockedReason: "no events defined" }] },
     });
   });
+  it.each(["list", "info demo", "check --json"])("rejects malformed %s replies", async (args) => {
+    const message =
+      "Gateway hooks.status reply did not include a hooks array. Try again, or contact the Gateway admin if the problem persists.";
+    const failure = { humanOutput: `Error: ${message}`, machineOutput: message };
+    const output: string[] = [];
+    const replies = [null, undefined, 0, [], {}, { hooks: null }, { hooks: "none" }, { hooks: {} }];
+    for (const reply of replies) {
+      await expect(runHooksReport(reply, args.split(" "), output)).rejects.toMatchObject(failure);
+    }
+    expect(output).toEqual([]);
+  });
+  it("accepts an empty hooks array", async () => {
+    expect(await runHooksReport({ hooks: [] }, ["list"])).toBe("No hooks found.");
+  });
   it.each(["list", "info session-memory", "check --json"])("drops interrupted %s", async (args) => {
     const work = new AsyncWorkScope();
     work.beginClose();
     expect(await work.run(() => runHooksReport(withHook(), args.split(" ")))).toBe("");
+    expect(await work.run(() => runHooksReport(null, args.split(" ")))).toBe("");
   });
 
   it.each([

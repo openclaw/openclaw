@@ -19,7 +19,9 @@ import { registerBrowserEnglish } from "../../ui/src/i18n/locales/en-browser.ts"
 import { registerChatCameraEnglish } from "../../ui/src/i18n/locales/en-chat-camera.ts";
 import { registerChatCiEnglish } from "../../ui/src/i18n/locales/en-chat-ci.ts";
 import { registerChatCommandResultsEnglish } from "../../ui/src/i18n/locales/en-chat-command-results.ts";
+import { registerChatComposerContextEnglish } from "../../ui/src/i18n/locales/en-chat-composer-context.ts";
 import { registerChatComposerMenuEnglish } from "../../ui/src/i18n/locales/en-chat-composer-menu.ts";
+import { registerChatComposerOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-composer-optional.ts";
 import { registerChatComposerEnglish } from "../../ui/src/i18n/locales/en-chat-composer.ts";
 import { registerChatDetailsEnglish } from "../../ui/src/i18n/locales/en-chat-details.ts";
 import { registerChatDictationEnglish } from "../../ui/src/i18n/locales/en-chat-dictation.ts";
@@ -58,7 +60,7 @@ import { registerDebugEnglish } from "../../ui/src/i18n/locales/en-debug.ts";
 import { registerDesktopEnglish } from "../../ui/src/i18n/locales/en-desktop.ts";
 import { registerDevicePairSecureAccessEnglish } from "../../ui/src/i18n/locales/en-device-pair-secure-access.ts";
 import { registerDevicesEnglish } from "../../ui/src/i18n/locales/en-devices.ts";
-import { registerFilePreviewEnglish } from "../../ui/src/i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../ui/src/i18n/locales/en-file-preview-optional.ts";
 import { registerGitHubConnectionsEnglish } from "../../ui/src/i18n/locales/en-github-connections.ts";
 import { registerGitHubEnglish } from "../../ui/src/i18n/locales/en-github.ts";
 import { registerLabsEnglish } from "../../ui/src/i18n/locales/en-labs.ts";
@@ -98,6 +100,7 @@ import { registerProviderUsageEnglish } from "../../ui/src/i18n/locales/en-provi
 import { registerRolesEnglish } from "../../ui/src/i18n/locales/en-roles.ts";
 import { registerRouteSubtitlesEnglish } from "../../ui/src/i18n/locales/en-route-subtitles.ts";
 import { registerSecretsStoreEnglish } from "../../ui/src/i18n/locales/en-secrets-store.ts";
+import { registerSessionAutomationEnglish } from "../../ui/src/i18n/locales/en-session-automation.ts";
 import { registerSessionDeletionEnglish } from "../../ui/src/i18n/locales/en-session-deletion.ts";
 import { registerSessionMachineDetailsEnglish } from "../../ui/src/i18n/locales/en-session-machine-details.ts";
 import { registerSessionMachineEnglish } from "../../ui/src/i18n/locales/en-session-machine.ts";
@@ -138,7 +141,9 @@ const localesDir = path.resolve(
 );
 const sourceFiles = [
   "en-chat-permissions.ts",
+  "en-chat-composer-context.ts",
   "en-chat-composer-menu.ts",
+  "en-chat-composer-optional.ts",
   "en-chat-session-optional.ts",
   "en-chat-session-sharing.ts",
   "en-session-progress.ts",
@@ -211,6 +216,7 @@ const sourceFiles = [
   "en-device-pair-secure-access.ts",
   "en-memory-wiki-panel.ts",
   "en-file-preview.ts",
+  "en-file-preview-optional.ts",
   "en-processes.ts",
   "en-labs.ts",
   "en-login.ts",
@@ -242,6 +248,7 @@ const sourceFiles = [
   "en-session-not-found.ts",
   "en-session-organization-shared.ts",
   "en-session-organization.ts",
+  "en-session-automation.ts",
   "en-session-deletion.ts",
   "en-session-recovery.ts",
   "en-session-people.ts",
@@ -366,6 +373,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       });
     }
   }
+  Object.assign(sessionsView, registerSessionAutomationEnglish.catalog.sessionsView);
   const sessionDetails: TranslationMap = {};
   const optionalSessionDetails = registerChatSessionOptionalEnglish.catalog.chat.sessionDetails;
   for (const [key, value] of Object.entries(
@@ -399,7 +407,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                 "contextDeferredEstimate",
               ]
             : name === "contextOffline"
-              ? ["contextUnavailable", "contextReserve"]
+              ? ["contextUnavailable", "contextUsageUnavailable", "contextReserve"]
               : name === "contextExactCount"
                 ? [
                     "contextFreeShort",
@@ -420,7 +428,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       }
     }
   }
-  const mentions: TranslationMap = {};
+  const mentions: TranslationMap = { ...registerChatComposerOptionalEnglish.catalog.chat.mentions };
   for (const [key, value] of Object.entries(registerChatComposerEnglish.catalog.chat.mentions)) {
     mentions[key] = value;
     if (key === "inviteNew") {
@@ -744,7 +752,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         imageLightbox: registerChatMediaEnglish.catalog.chat.imageLightbox,
         mediaPlayer: registerChatMediaEnglish.catalog.chat.mediaPlayer,
         attachments: registerChatComposerEnglish.catalog.chat.attachments,
-        privateDraftReload: registerChatComposerEnglish.catalog.chat.privateDraftReload,
+        privateDraftReload: registerChatComposerOptionalEnglish.catalog.chat.privateDraftReload,
         pullRequests,
       },
       sessionHovercard: registerGitHubEnglish.catalog.sessionHovercard,
@@ -795,8 +803,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
+          ...registerChatComposerOptionalEnglish.catalog.chat.composer,
           ...registerChatRecallEnglish.catalog.chat.composer,
           ...registerChatTalkRelayEnglish.catalog.chat.composer,
+          contextUsage: registerChatComposerContextEnglish.catalog.chat.composer.contextUsage,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,
         },
         permissions: registerChatPermissionsEnglish.catalog.chat.permissions,
@@ -815,7 +825,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerDevicesEnglish.catalog,
     registerDevicePairSecureAccessEnglish.catalog,
     registerMemoryWikiPanelEnglish.catalog,
-    registerFilePreviewEnglish.catalog,
+    registerFilePreviewOptionalEnglish.catalog,
     registerProcessesEnglish.catalog,
     registerPreferencesEnglish.catalog,
     registerLabsEnglish.catalog,

@@ -127,6 +127,44 @@ it.each(["held", "acquired during the pass", "held with graph updates disabled"]
   },
 );
 
+it.each([
+  { name: "recent lock", hours: 23, auto: "1", updated: false, deferred: 0 },
+  { name: "persistent lock", hours: 25, auto: "1", updated: true, deferred: 0 },
+  { name: "threshold not reached", hours: 25, auto: "100", updated: false, deferred: 0 },
+  { name: "updates disabled", hours: 25, auto: "0", updated: false, deferred: 0 },
+  { name: "second lock held", hours: 25, auto: "1", updated: false, deferred: 1 },
+])(
+  "keeps the chain lock and updates the commit-graph only when due: $name",
+  async ({ name, hours, auto, updated, deferred }) => {
+    const repo = await initRepo(tempDirs.make("worktree-persistent-graph-lock-"));
+    await insertRegistryWorktree(env, makeWorktreeRecord(repo, "persistent-graph-lock"));
+    await git(repo, "config", "maintenance.commit-graph.auto", auto);
+    await git(repo, "config", "maintenance.loose-objects.auto", "1");
+    const info = path.join(repo, ".git/objects/info");
+    await fs.mkdir(path.join(info, "commit-graphs"), { recursive: true });
+    const lock = path.join(info, "commit-graphs/commit-graph-chain.lock");
+    await fs.writeFile(lock, "", { mode: 0o444 });
+    const lockedAt = new Date(Date.now() - hours * 60 * 60_000);
+    await fs.utimes(lock, lockedAt, lockedAt);
+    const { ino, mtimeMs } = await fs.stat(lock);
+    if (name === "second lock held") {
+      await fs.writeFile(path.join(info, "commit-graph.lock"), "");
+    }
+
+    const progress = new WorktreeGcProgress();
+    await createWorktreeGitMaintenance(env)({ automatic: true, progress });
+
+    expect(progress.result).toMatchObject({ deferredCount: deferred, failedCount: 0 });
+    expect(await fs.stat(lock)).toMatchObject({ ino, mtimeMs });
+    expect((await fs.readdir(info)).includes("commit-graph")).toBe(updated);
+    const packs = await fs.readdir(path.join(repo, ".git/objects/pack"));
+    expect(packs.some((file) => file.endsWith(".pack"))).toBe(true);
+    if (updated) {
+      await git(repo, "commit-graph", "verify");
+    }
+  },
+);
+
 it("keeps a directory blocking the commit-graph lock visible as a failure", async () => {
   const repo = await initRepo(tempDirs.make("worktree-invalid-graph-lock-"));
   await insertRegistryWorktree(env, makeWorktreeRecord(repo, "invalid-graph-lock"));

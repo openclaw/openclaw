@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { receiveMessageOnPort, threadId } from "node:worker_threads";
+import { receiveMessageOnPort, threadId, workerData } from "node:worker_threads";
 import { assertEngineStoreExecutionAllowed } from "../database-engine/admission-scope.js";
 import { observeDatabaseOperation } from "../database-engine/observation.js";
 import {
+  POSTGRES_BUSY_SERVER_GRACE_MS,
   POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
   POSTGRES_STATEMENT_TIMEOUT_MS,
 } from "../database-engine/policy.js";
@@ -45,6 +46,8 @@ import {
 } from "./protocol.js";
 import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
 
+const carrier: { dedicatedPostgresWriter?: boolean } | null = workerData;
+const dedicatedWriter = carrier?.dedicatedPostgresWriter === true;
 const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;
 
 function tracePostgresOperation() {
@@ -235,6 +238,8 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
       };
     }
+    Atomics.store(bridge.control, 1, 0);
+    const postedAt = postgres && request.operation === "query" ? performance.now() : undefined;
     bridge.port.postMessage(
       {
         ...request,
@@ -242,6 +247,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,
         deadlineMs,
+        ...(this.mainThread ? {} : { busyServerGraceMs: POSTGRES_BUSY_SERVER_GRACE_MS }),
       },
       [],
     );
@@ -254,7 +260,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       if (Atomics.load(bridge.service, 1)) {
         throw this.loseConnection();
       }
-      const remaining = deadline - performance.now();
+      const remaining = deadline + Atomics.load(bridge.control, 1) - performance.now();
       if (remaining <= 0) {
         Atomics.store(bridge.service, 1, 1);
         Atomics.notify(bridge.service, 1);
@@ -263,6 +269,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       Atomics.wait(bridge.control, 0, observed, Math.min(remaining, 50));
     }
     const reply: BridgeReply | undefined = receiveMessageOnPort(bridge.port)?.message;
+    if (postgres && postedAt !== undefined && reply?.id === id) {
+      const { batch } = postgres;
+      batch.bridgeMs = (batch.bridgeMs ?? 0) + (performance.now() - postedAt);
+      batch.roundTrips = (batch.roundTrips ?? 0) + 1;
+      batch.statementMs = (batch.statementMs ?? 0) + (reply.batch?.statementMs ?? 0);
+    }
     if (reply) {
       recordWorkerMessage("sqlite_reply", "from_worker");
     }
@@ -381,14 +393,16 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
 
   releaseIdleTransport(): void {
     const bridge = this.bridge;
-    if (!this.isOpen || !bridge || !this.reuseKey || this.isTransaction) {
+    if (!this.isOpen || !bridge || (!this.reuseKey && !dedicatedWriter) || this.isTransaction) {
       return;
     }
     let retained = false;
     try {
       if (bridge.inTransaction === false || this.request({ operation: "release" })) {
-        retainIdlePostgresBridge(this.reuseKey, bridge);
-        retained = true;
+        if (this.reuseKey && !dedicatedWriter) {
+          retainIdlePostgresBridge(this.reuseKey, bridge);
+          retained = true;
+        }
       } else {
         this.isOpen = false;
         this.finishWrite();

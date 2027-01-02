@@ -227,6 +227,17 @@ export async function startTelegramTestApiProxy({
   const holdEvents = [];
   const rejectionEvents = [];
   const requestLog = [];
+  const polls = {
+    empty: 0,
+    nonempty: 0,
+    updates: 0,
+    http409: 0,
+    rateLimited: 0,
+    other4xx: 0,
+    http5xx: 0,
+    invalid: 0,
+    fetchFailed: 0,
+  };
   const methodOrdinals = new Map();
   const heldWaiters = new Set();
   const sockets = new Set();
@@ -496,14 +507,41 @@ export async function startTelegramTestApiProxy({
       failurePhase = "response-stream";
       const hold = method ? claimResponseHold(method, ordinal) : undefined;
       if (method === "getUpdates") {
-        try {
-          const payload = await result.clone().json();
-          if (Array.isArray(payload?.result) && payload.result.length > 0) {
-            logged.updates = payload.result.length;
-            requestLog.push(logged);
+        const pollText = await result
+          .clone()
+          .text()
+          .catch(() => undefined);
+        let payload;
+        if (pollText !== undefined) {
+          try {
+            payload = JSON.parse(pollText);
+          } catch {
+            payload = undefined;
           }
-        } catch {
-          // Preserve malformed responses; only valid update counts are logged.
+        }
+        if (Array.isArray(payload?.result) && payload.result.length > 0) {
+          logged.updates = payload.result.length;
+          requestLog.push(logged);
+        }
+        if (pollText === undefined) {
+          if (!upstreamController.signal.aborted) {
+            polls.fetchFailed++;
+          }
+        } else if (result.status === 409) {
+          polls.http409++;
+        } else if (result.status === 429) {
+          polls.rateLimited++;
+        } else if (result.status >= 500) {
+          polls.http5xx++;
+        } else if (result.status >= 400) {
+          polls.other4xx++;
+        } else if (!result.ok || payload?.ok !== true || !Array.isArray(payload.result)) {
+          polls.invalid++;
+        } else if (payload.result.length === 0) {
+          polls.empty++;
+        } else {
+          polls.nonempty++;
+          polls.updates += payload.result.length;
         }
       }
       if (hold) {
@@ -560,6 +598,13 @@ export async function startTelegramTestApiProxy({
       });
     } catch (error) {
       recordDoneAt();
+      if (
+        method === "getUpdates" &&
+        failurePhase === "upstream-fetch" &&
+        !upstreamController.signal.aborted
+      ) {
+        polls.fetchFailed++;
+      }
       // Teardown and downstream disconnects cancel polls; they are not upstream failures.
       const code = upstreamController.signal.aborted
         ? undefined
@@ -610,6 +655,7 @@ export async function startTelegramTestApiProxy({
   const apiRoot = `http://${dualStackLoopback ? "localhost" : host}:${address.port}`;
   return {
     apiRoot,
+    getPollingCounts: () => ({ ...polls }),
     drainUpdates: (token) =>
       drainTelegramTestUpdates(apiRoot, token, {
         sleep,

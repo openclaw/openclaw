@@ -11,6 +11,7 @@ export type RunToolUsageRecorder = {
   record: (toolId: string) => void;
   bindTranscript: (database?: Readonly<OpenClawAgentDatabaseOptions>) => Promise<void> | void;
   takeAppend: () => AgentToolUsageAppend | undefined;
+  rolledBack: (append: AgentToolUsageAppend | undefined) => void;
   committed: (generation: number) => void;
   settle: () => Promise<void>;
 };
@@ -54,6 +55,7 @@ export function createRunToolUsageRecorder(params: {
   const startedAt = now();
   const pending = new Map<string, ToolUsageRow>();
   let generation: number | undefined;
+  let takenAppends = new WeakSet<AgentToolUsageAppend>();
   let coCommit = false;
   let closed = false;
   let unavailable = false;
@@ -67,6 +69,7 @@ export function createRunToolUsageRecorder(params: {
     discard(nextGeneration) {
       generation = nextGeneration;
       pending.clear();
+      takenAppends = new WeakSet();
     },
   };
   recorders.add(active);
@@ -118,7 +121,18 @@ export function createRunToolUsageRecorder(params: {
       }
       const rows = [...pending.values()];
       pending.clear();
-      return { kind: "flush", runId: params.runId, generation, rows, now: now() };
+      const append = { kind: "flush", runId: params.runId, generation, rows, now: now() } as const;
+      takenAppends.add(append);
+      return append;
+    },
+    rolledBack(append) {
+      if (closed || append?.kind !== "flush" || !takenAppends.delete(append)) {
+        return;
+      }
+      for (const row of append.rows) {
+        const newer = pending.get(row.toolId);
+        pending.set(row.toolId, newer ? mergeToolUsage(row, newer) : row);
+      }
     },
     committed(committedGeneration) {
       generation ??= committedGeneration;
@@ -145,6 +159,7 @@ export function createRunToolUsageRecorder(params: {
           storage ??= await import("../config/sessions/tool-usage.js");
           await storage.flushAgentToolUsage({
             agentId,
+            sessionKey: params.sessionKey,
             runId: params.runId,
             config: params.config,
             rows,

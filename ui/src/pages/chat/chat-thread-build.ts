@@ -1,3 +1,4 @@
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
@@ -22,6 +23,7 @@ import {
   normalizeRoleForGrouping,
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
+import { sentSessionMessages } from "../../lib/chat/sent-session-messages.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
@@ -64,7 +66,8 @@ import {
   isHiddenChatCommentary,
   type ChatItemsFacts,
 } from "./chat-thread-facts.ts";
-import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
+import { placeChatInputs } from "./chat-thread-inputs.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import {
   appendCanvasBlockToAssistantMessage,
   appendActiveRunItem,
@@ -97,20 +100,24 @@ import {
   createRecordedToolKeyLookup,
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
-import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import {
+  chatItemStartsDisplayTurn,
+  readProjectedContinuation,
+  safeNormalizeMessage,
+} from "./chat-turn-boundary.ts";
+import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 
 export function buildChatItems(
   props: BuildChatItemsProps,
-  inputOrder: ChatInputOrderState = { keys: [] },
   mode: "transcript" | "history" = "transcript",
   facts?: ChatItemsFacts,
 ): Array<ChatItem | MessageGroup> {
   const items: ChatItem[] = [];
   const inlineInvocations = new Set<string>();
+  const sentMessages = sentSessionMessages(chatItemStartsDisplayTurn);
   const tools =
     mode === "history"
       ? []
@@ -132,6 +139,7 @@ export function buildChatItems(
       handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
       props.initialTurnId ?? null,
+      props.liveContinuation?.runId === props.soleActiveRunId ? props.soleActiveRunId : undefined,
     );
     return progress;
   };
@@ -506,7 +514,10 @@ export function buildChatItems(
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-    for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
+    for (const inline of [
+      ...pluginInlineViewItems(item, inlineInvocations),
+      ...sentMessages(item),
+    ]) {
       facts?.firsts.set(inline.key, msg);
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
@@ -552,11 +563,10 @@ export function buildChatItems(
       ? resolveProgress().runId
       : null);
   const historyTurnBounds = findCurrentTurnBounds(items);
-  const { pendingKeys, historicalKeys, activeInputKey, steersCurrentRun } = placeChatInputs(
+  const { pendingKeys, historicalKeys, activeInputKey } = placeChatInputs(
     items,
     history,
     props,
-    inputOrder,
     currentRunId,
     hideSearchMiss,
   );
@@ -794,7 +804,10 @@ export function buildChatItems(
     toolItems.map((tool) => tool.projection),
   );
   for (const { projection, runId, afterSend } of toolItems) {
-    const views = pluginInlineViewItems(projection.item, inlineInvocations);
+    const views = [
+      ...pluginInlineViewItems(projection.item, inlineInvocations),
+      ...sentMessages(projection.item),
+    ];
     let index =
       props.showToolCalls && views.length
         ? projections.indexOf(projection) + 1
@@ -888,10 +901,17 @@ export function buildChatItems(
       ...optionalRunIdentity(workingRunId),
     };
     const contentEnd = insertionIndexesForBounds(items, activeTurnBounds).maximum;
-    let progressIndex = contentEnd;
-    while (progressIndex < items.length && steersCurrentRun(items[progressIndex]!)) {
-      progressIndex++;
-    }
+    const isInput = (item: ChatItem) =>
+      item.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user";
+    const following = items.slice(contentEnd);
+    const answered = following.findIndex((item) => !isInput(item));
+    const isRead = (item: ChatItem) =>
+      isInput(item) &&
+      item.kind === "message" &&
+      (steerTargetRunId(item.message) === currentRunId ||
+        (answered < 0 && persistedMessageEntryId(item.message) !== null));
+    const unread = following.findIndex((item) => !isRead(item));
+    const progressIndex = unread < 0 ? items.length : contentEnd + unread;
     if (
       facts &&
       !activeReasoning &&

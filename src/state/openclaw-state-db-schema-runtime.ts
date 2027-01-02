@@ -11,10 +11,14 @@ import {
 } from "../infra/sqlite-strict.js";
 import { getSqliteWorkerStateIntegrityAdmission } from "../infra/sqlite-worker-state-context.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
-import { withStateDatabaseSchemaMaintenance } from "../infra/state-database-maintenance.js";
+import {
+  StateSchemaMutationConflictError,
+  withStateDatabaseSchemaMaintenance,
+} from "../infra/state-database-maintenance.js";
 import { migrateLegacyCronRunLogsToTaskRuns } from "../infra/state-migrations.cron-run-logs.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasPreJournalStateSchema } from "./agent-deletion-journal-history.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { publishStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { captureOpenClawStateIntegrityAdmission } from "./openclaw-state-db-cache.js";
 import {
@@ -92,6 +96,22 @@ export function ensureOpenClawStateRuntimeSchema(
     getSqliteWorkerStateIntegrityAdmission() ??
     (isMainThread ? captureOpenClawStateIntegrityAdmission(pathname) : undefined);
   if (isExistingOpenClawStateSchema(pathname, db)) {
+    if (isMainThread && readStateSchemaContentVersion(db) === WITHDRAWN_STATE_SCHEMA_VERSION) {
+      try {
+        withStateDatabaseSchemaMaintenance({ databasePath: pathname, busyTimeoutMs }, () =>
+          runStateSchemaMigrationTransaction(
+            db,
+            pathname,
+            () => assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env }),
+            { busyTimeoutMs, databaseLabel: pathname, operationLabel: "state.schema.withdraw" },
+          ),
+        );
+      } catch (error) {
+        if (!(error instanceof StateSchemaMutationConflictError)) {
+          throw error;
+        }
+      }
+    }
     assertExistingOpenClawStateRuntimeSchema(db, pathname, integrity);
     assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
     return [];

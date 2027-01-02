@@ -32,14 +32,19 @@ export type SplitPaneRestore = {
   dictate?: boolean;
 };
 export type PendingSplitPane = {
+  id: string;
+  hasPane: (paneId: string) => boolean;
   visible: () => boolean;
   activate: () => void;
   selected: () => boolean;
   isOpen: () => boolean;
   open: (draft: string, foreground?: boolean, restore?: SplitPaneRestore) => void;
   close: () => void;
+  select: (sessionKey: string) => void;
 };
 export type SplitPanePage = {
+  forget: (paneId: string, sessionKey: string) => void;
+  focus: (paneId: string, sessionKey: string) => void;
   context: () => ApplicationContext;
   paneId: string;
   sourceSessionKey: string;
@@ -52,11 +57,19 @@ export type SplitPanePage = {
   routeSessionKey: () => string;
   persist: (layout: ChatSplitLayout) => void;
   navigate: (sessionKey: string) => void;
-  close: (layout: ChatSplitLayout, paneId: string, provisional: boolean) => void;
+  /** `keepStaged` hands the pane's attachments over, for when the same chat returns to it. */
+  close: (
+    layout: ChatSplitLayout,
+    paneId: string,
+    provisional: boolean,
+    keepStaged?: boolean,
+  ) => void;
 };
 export type PaneSessionChangeOptions = {
   replace?: boolean;
   splitRight?: (page: SplitPanePage) => boolean;
+  /** Take over this pane instead of opening one beside it. */
+  takeOver?: (page: SplitPanePage) => boolean;
 };
 const PANE_SESSION_HANDOFF_LIMIT = 4;
 
@@ -157,7 +170,8 @@ export type ResolvedBoardView = {
   activeTabId: string;
 };
 
-export const CHAT_HISTORY_PREFETCH_EDGE_PX = 1200;
+export const CHAT_HISTORY_FIRST_EDGE_PX = 1200;
+export const CHAT_HISTORY_PREFETCH_SCREENS = 6;
 export const CHAT_HISTORY_INTENT_IDLE_MS = 200;
 
 export type ChatPaneConnectionScope = {

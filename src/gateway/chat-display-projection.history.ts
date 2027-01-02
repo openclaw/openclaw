@@ -9,8 +9,10 @@ import type { PendingTurnBoundary } from "../config/sessions/session-history-typ
 import {
   isSubagentCoordinationInputProvenance,
   normalizeInputProvenance,
+  readHiddenWakeSource,
   stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
+import { readReplyRecipient } from "../sessions/reply-recipient.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
@@ -361,11 +363,14 @@ export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBound
   if (!record || isForwardedUserMessage(record) || asRoleContentMessage(record)?.role !== "user") {
     return false;
   }
-  const { kind, sourceTool } = normalizeInputProvenance(record.provenance) ?? {};
-  if (kind === "internal_system" && (sourceTool === "exec" || sourceTool === "restart")) {
-    return sourceTool;
+  const provenance = normalizeInputProvenance(record.provenance);
+  const wake = readHiddenWakeSource(provenance);
+  if (wake) {
+    return wake;
   }
-  return kind === "inter_session" && sourceTool === "subagent_settle" ? "subagent" : false;
+  return provenance?.kind === "inter_session" && provenance.sourceTool === "subagent_settle"
+    ? "subagent"
+    : false;
 }
 
 function canCarryProjectedTurnBoundary(message: RoleContentMessage | null): boolean {
@@ -540,14 +545,15 @@ function stripPromptPrefixFromContent(content: unknown, strip: (text: string) =>
   });
 }
 
+function readCronRunJobId(sessionKey: string | undefined) {
+  return parseAgentSessionKey(sessionKey)?.rest.match(/^cron:([^:]+):run:[^:]+$/u)?.[1];
+}
+
 function readForwardedSender(message: Record<string, unknown>) {
   const provenance = normalizeInputProvenance(message.provenance);
   const sourceSessionKey = provenance?.sourceSessionKey;
-  const parsed = parseAgentSessionKey(sourceSessionKey);
-  const agentId = parsed?.agentId;
-  const jobId = isCronRunMessage(message)
-    ? provenance?.jobId
-    : parsed?.rest.match(/^cron:([^:]+):run:[^:]+$/u)?.[1];
+  const agentId = parseAgentSessionKey(sourceSessionKey)?.agentId;
+  const jobId = isCronRunMessage(message) ? provenance?.jobId : readCronRunJobId(sourceSessionKey);
   return { sourceSessionKey, agentId, jobId };
 }
 
@@ -565,10 +571,13 @@ function resolveForwardedSenderSession(
 export function readForwardedCronJobIds(messages: readonly unknown[]) {
   return messages.flatMap((value) => {
     const message = readRecord(value);
-    if (!message || (!isForwardedUserMessage(message) && !isProjectedForwardedMessage(message))) {
+    if (!message) {
       return [];
     }
-    const jobId = readForwardedSender(message).jobId;
+    const jobId =
+      isForwardedUserMessage(message) || isProjectedForwardedMessage(message)
+        ? readForwardedSender(message).jobId
+        : readCronRunJobId(readReplyRecipient(message)?.sessionKey);
     return jobId ? [jobId] : [];
   });
 }
@@ -591,7 +600,16 @@ export function projectForwardedMessages(
   };
   return mapChatDisplayMessages(messages, (message) => {
     if (!isForwardedUserMessage(message) && !isProjectedForwardedMessage(message)) {
-      return message;
+      const recipient = resolveCronJobName && readReplyRecipient(message);
+      const jobId = readCronRunJobId(recipient?.sessionKey);
+      if (!jobId) {
+        return message;
+      }
+      const label = resolveName(jobId) ?? "Automation";
+      const metadata = readRecord(message["__openclaw"]);
+      return readRecord(metadata?.replyRecipient)?.label === label
+        ? message
+        : { ...message, __openclaw: { ...metadata, replyRecipient: { ...recipient, label } } };
     }
     const senderSession = resolveForwardedSenderSession(message, resolveName);
     if (message.role === "assistant") {

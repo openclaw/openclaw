@@ -15,8 +15,9 @@ import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import {
-  assertOperatorModelAllowed,
+  assertRunModelAllowed,
   readPreparedRunOperatorAuthority,
+  readRunAccessProgramPolicy,
 } from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
@@ -78,6 +79,7 @@ import {
   canAdvanceContextEngineTurn,
   mergeRunEntryExecutionTrace,
   preserveFollowupResultForDelivery,
+  resolveRunEntryFallbackClassification,
   resolveRunEntryTerminalOutcome,
 } from "./run-entry-terminal.js";
 import { releaseRunEntryTurnState } from "./run-entry-turn-state.js";
@@ -135,6 +137,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   params: EmbeddedAgentRunEntryParams<T>,
 ): Promise<EmbeddedAgentRunEntryResult<T>> {
   const operatorAuthority = readPreparedRunOperatorAuthority(params.preparedRunAdmission);
+  const runAdmission = { preparedRunAdmission: params.preparedRunAdmission };
+  const modelPolicy = readRunAccessProgramPolicy(runAdmission)?.modelPolicy;
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(params.identity.runId);
   const runContext = getAgentRunContext(params.identity.runId);
   const modelWorkState: RunModelWorkState = { hasModelWork: false };
@@ -378,6 +382,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...selection,
         ...params.identity,
         operatorAuthority,
+        modelPolicy,
         stickyRefusalFallback: cyberFailover.mode === "auto",
         stickySessionFallback,
         abortSignal: params.abortSignal,
@@ -452,11 +457,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           ? {}
           : {
               classifyResult: ({ result }: { result: RunEntryCandidate<T> }) =>
-                result.result.meta.modelFallbackStopReason
-                  ? { stopReason: result.result.meta.modelFallbackStopReason }
-                  : canFallback?.() === false
-                    ? undefined
-                    : result.classification,
+                resolveRunEntryFallbackClassification(
+                  result.result,
+                  result.classification,
+                  canFallback,
+                ),
               mergeExhaustedResult: ({
                 latestResult,
                 preferredResult,
@@ -606,7 +611,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 fallbacksOverride: [],
                 manifestPlugins: selection.manifestPlugins,
               });
-              assertOperatorModelAllowed(operatorAuthority, redirected);
+              assertRunModelAllowed(runAdmission, redirected);
               if (!redirected) {
                 throw new Error(
                   "The model hook did not select a usable model. Check its provider and model overrides.",
@@ -801,8 +806,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       capturedCyberRefusal &&
       target &&
       params.selection.cyberAccessProgram === undefined &&
-      (!operatorAuthority?.modelPolicy || operatorAuthority.modelPolicy.allows(target)) &&
-      isOperatorAccessProgramAllowed(operatorAuthority, "daybreak_blue") &&
+      modelPolicy?.allows(target) !== false &&
+      isOperatorAccessProgramAllowed(readRunAccessProgramPolicy(runAdmission), "daybreak_blue") &&
       !isFallbackCandidateSkipped({
         sessionId: params.identity.sessionId,
         provider: target.provider,

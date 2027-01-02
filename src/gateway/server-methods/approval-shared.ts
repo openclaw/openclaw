@@ -22,6 +22,7 @@ import {
   canResolveParticipationExecApproval,
   participationApprovalTurnActor,
 } from "../exec-approval-participation.js";
+import { bindRemoteApprovalRequester } from "../operator-approval-requester.js";
 import type { OperatorApprovalTerminalReason } from "../operator-approval-store.js";
 import type { OperatorApprovalStoreGuard } from "../operator-approval-store.types.js";
 import {
@@ -109,6 +110,7 @@ export function bindApprovalRequesterMetadata<TPayload>(params: {
     caller?.gatewayUiCommandTarget?.profileId ??
     (!runtime ? params.client?.authenticatedUserProfile?.profileId : undefined) ??
     null;
+  bindRemoteApprovalRequester(params.record, authority);
   params.record.requestedByConnId = params.client?.connId ?? null;
   params.record.requestedByDeviceId = params.client?.connect?.device?.id ?? null;
   params.record.requestedByClientId = params.client?.connect?.client?.id ?? null;
@@ -362,6 +364,7 @@ export async function handlePendingApprovalRequest<
 }): Promise<void> {
   const deliveryReady = createDeferredCore<boolean>();
   let noRouteWon = false;
+  let deliveryRoute: ApprovalRequestDeliveryRoute | undefined;
   const handoff = params.manager.registerDecisionHandoff(params.record.id, async (decision) => {
     if (!(await deliveryReady.promise)) {
       return;
@@ -384,6 +387,8 @@ export async function handlePendingApprovalRequest<
       {
         id: params.record.id,
         decision: projectedDecision,
+        terminalReason: params.record.terminalReason,
+        deliveryRoute,
         createdAtMs: params.record.createdAtMs,
         expiresAtMs: params.record.expiresAtMs,
       },
@@ -470,7 +475,7 @@ export async function handlePendingApprovalRequest<
       await handoff.observation;
       return;
     }
-    const deliveryRoute: ApprovalRequestDeliveryRoute = delivered
+    deliveryRoute = delivered
       ? "forwarder"
       : hasApprovalClients
         ? "approval-client"

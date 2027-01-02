@@ -6,6 +6,8 @@ import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { UsageCreatorFilter, UsageCreators } from "./view-creators.tsx";
 import { mountView, texts } from "./view-render.test-support.ts";
 
+const allModels = { models: [], modelScope: null, onModelChange: vi.fn() };
+
 function human(id: string, label: string, profile = false): SessionUsageCreator {
   const identity = profile ? { type: "profile" as const, id } : undefined;
   return { key: `profile:opaque-${id}`, actor: { type: "human", id, label, identity } };
@@ -25,6 +27,7 @@ function mountCreators(creator: SessionUsageCreator, onSelect = (_key: string | 
   const companion = group({ key: "unattributed:companion" });
   return mountView(() =>
     UsageCreators({
+      ...allModels,
       groups: [group(creator), companion],
       selectedKey: null,
       mode: "cost",
@@ -35,6 +38,7 @@ function mountCreators(creator: SessionUsageCreator, onSelect = (_key: string | 
 
 function mountLiveCreators(groups: ReturnType<typeof group>[]) {
   const [props, update] = createSignal<Parameters<typeof UsageCreators>[0]>({
+    ...allModels,
     groups,
     mode: "tokens",
     selectedKey: null,
@@ -51,10 +55,39 @@ const rankedCreators = () =>
 it("hides a single unselected identity, which only repeats the header totals", () => {
   for (const groups of [[], [group(human("solo", "Solo"))], [group({ key: "unattributed:old" })]]) {
     const { container } = mountView(() =>
-      UsageCreators({ groups, selectedKey: null, mode: "cost", onSelect: vi.fn() }),
+      UsageCreators({ ...allModels, groups, selectedKey: null, mode: "cost", onSelect: vi.fn() }),
     );
     expect(container.querySelector(".usage-creators")).toBeNull();
   }
+});
+
+it("sorts retained groups by the current metric while a breakdown is suspended", () => {
+  const avery = group(human("a", "Avery"), 100, 1);
+  const jordan = group(human("b", "Jordan"), 60, 2);
+  const { container, update } = mountLiveCreators([avery, jordan]);
+  const order = () => texts(container, ".usage-creator-name > span:last-child");
+  const selection = { key: avery.key, rows: undefined, retry: vi.fn() };
+  update((props) => ({
+    ...props,
+    onToggleBreakdown: vi.fn(),
+    breakdown: { ...selection, status: "loading" },
+  }));
+  flush();
+  expect(order()).toEqual(["Avery", "Jordan"]);
+  update((props) => ({
+    ...props,
+    groups: [avery],
+    onToggleBreakdown: undefined,
+    breakdown: { ...selection, status: "suspended" },
+  }));
+  flush();
+  update((props) => ({ ...props, mode: "cost" }));
+  flush();
+  expect(order()).toEqual(["Jordan", "Avery"]);
+  expect(texts(container, ".usage-creator-primary")).toEqual(["$2.00", "$1.00"]);
+  update((props) => ({ ...props, mode: "tokens" }));
+  flush();
+  expect(order()).toEqual(["Avery", "Jordan"]);
 });
 
 it("retains creator tables, rows, focus and the expanded disclosure when the metric changes", () => {
@@ -178,6 +211,7 @@ it("keeps creator choices and opaque identities through row, picker, and search 
       onSelect,
     }),
     UsageCreators({
+      ...allModels,
       groups: [group(alex, 1200, 2.5, 3)],
       selectedKey: alex.key,
       mode: "tokens",

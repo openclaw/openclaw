@@ -3,7 +3,7 @@ import {
   reduceSessionProjectionRunEvent,
 } from "../../packages/gateway-client/src/session-projection.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import type { ChatLogOperations } from "./components/chat-log.js";
+import type { ChatLog, ChatLogOperations } from "./components/chat-log.js";
 import {
   extractTextFromMessage,
   extractTuiAbortedText,
@@ -51,7 +51,7 @@ type EventHandlerContext = Omit<
   Parameters<typeof createTuiRunLifecycle>[0],
   "runCoordinator" | "chatLog" | "btw"
 > & {
-  chatLog: ChatLogOperations;
+  chatLog: ChatLogOperations & Partial<Pick<ChatLog, "showFailureHint">>;
   btw: {
     showResult: (params: Pick<BtwEvent, "question" | "text" | "isError" | "runId">) => void;
     clear: () => void;
@@ -84,6 +84,7 @@ export function createEventHandlers(context: EventHandlerContext) {
   const runCoordinator = new TuiSessionRunCoordinator({
     state,
     loadHistory,
+    hasDisplayedFailure: (runId) => chatLog.showFailureHint?.(runId) ?? false,
     restoreTerminalError: (message) => chatLog.addSystem(message),
     requestRender: (force) => tui.requestRender(force),
     finalizeHistoryOwnedRun: ({ runId, result, previouslyDisplayed }) => {
@@ -326,7 +327,9 @@ export function createEventHandlers(context: EventHandlerContext) {
           chatLog.finalizeAssistant(abortedText, evt.runId);
         }
         const diagnostic = formatTuiAbortDiagnostic(evt.errorMessage);
-        chatLog.addSystem(diagnostic ? `run aborted: ${diagnostic}` : "run aborted");
+        if (evt.stopReason !== "superseded") {
+          chatLog.addSystem(diagnostic ? `run aborted: ${diagnostic}` : "run aborted");
+        }
         terminateRun({
           runId: evt.runId,
           wasActiveRun,
@@ -534,9 +537,14 @@ export function createEventHandlers(context: EventHandlerContext) {
             ? "Waiting for a free model slot"
             : "Waiting for the local model to respond",
         );
-      } else if (phase === "retrying" && data?.reason === "offline") {
+      } else if (
+        phase === "retrying" &&
+        (data?.reason === "offline" || data?.reason === "silent")
+      ) {
         pauseStreamingWatchdog();
-        setActivityStatus("Waiting for network");
+        setActivityStatus(
+          data.reason === "offline" ? "Waiting for network" : "Waiting for the AI service",
+        );
       } else if (phase === "starting_model") {
         armStreamingWatchdog(runId);
         setActivityStatus("running");

@@ -52,6 +52,7 @@ import org.bouncycastle.asn1.x509.V3TBSCertificateGenerator
 import org.bouncycastle.asn1.x509.Validity
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -97,30 +98,6 @@ class FixtureGatewayTls {
   }
 }
 
-private class NoopDeviceAuthStore : DeviceAuthTokenStore {
-  override fun loadEntry(
-    gatewayId: String,
-    deviceId: String,
-    role: String,
-  ): DeviceAuthEntry? = null
-
-  override fun saveToken(
-    gatewayId: String,
-    deviceId: String,
-    role: String,
-    token: String,
-    scopes: List<String>,
-    replacesStoredToken: String?,
-  ) = true
-
-  override fun clearToken(
-    gatewayId: String,
-    deviceId: String,
-    role: String,
-    onlyIfToken: String?,
-  ) = Unit
-}
-
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GatewaySessionCustomHeadersTest {
@@ -128,12 +105,12 @@ class GatewaySessionCustomHeadersTest {
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun browserLoginRequiresPlatformTrustAndHostnameEvenWhenThePinMatches() =
     runBlocking {
-      val trusted = sourceFaviconTls()
+      val trusted = selfSignedGatewayTls()
       for (scenario in listOf("untrusted", "wrong-host", "wrong-pin", "trusted")) {
         val served =
           when (scenario) {
-            "untrusted" -> sourceFaviconTls()
-            "wrong-host" -> sourceFaviconTls("127.0.0.2")
+            "untrusted" -> selfSignedGatewayTls()
+            "wrong-host" -> selfSignedGatewayTls("127.0.0.2")
             else -> trusted
           }
         FixtureGatewayTls.defaultTrust = if (scenario == "wrong-host") served.third else trusted.third
@@ -194,9 +171,9 @@ class GatewaySessionCustomHeadersTest {
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun basicProxyKeepsGatewayAuthSeparateAndEnforcesTlsAndRedirectBoundaries() =
     runBlocking {
-      val trusted = sourceFaviconTls()
-      val wrongHost = sourceFaviconTls("127.0.0.2")
-      val untrusted = sourceFaviconTls()
+      val trusted = selfSignedGatewayTls()
+      val wrongHost = selfSignedGatewayTls("127.0.0.2")
+      val untrusted = selfSignedGatewayTls()
       val foreign = MockWebServer().apply { start() }
       try {
         for ((scenario, expected) in listOf(
@@ -263,17 +240,17 @@ class GatewaySessionCustomHeadersTest {
               val auth = params.getValue("auth").jsonObject
               assertEquals("gateway-token", auth.getValue("token").jsonPrimitive.content)
               assertEquals("node", params.getValue("role").jsonPrimitive.content)
-              val config = requireNotNull(resolveGatewaySourcePreviewConfig(JsonObject(emptyMap()), server.url("/").toString(), 1))
+              val basePath = requireNotNull(resolveGatewayMediaBasePath(JsonObject(emptyMap()), server.url("/").toString()))
               val image = byteArrayOf(1, 2, 3, 4)
               server.dispatcher =
                 QueueDispatcher().apply {
                   enqueueResponse(MockResponse().setResponseCode(401))
                   enqueueResponse(MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(image)))
                 }
-              assertNull(session.loadSourceFavicon(endpoint.stableId, config, "example.com") { it() })
+              assertNull(session.loadInboundImage(endpoint.stableId, basePath, "main", null, "media://inbound/rejected.png"))
               assertEquals("Basic YWxpY2U6c2VjcmV0", server.takeRequest().getHeader("Authorization"))
               assertEquals("A rejected image must not retry with Gateway Bearer", 2, server.requestCount)
-              assertArrayEquals(image, session.loadSourceFavicon(endpoint.stableId, config, "allowed.example") { it() }?.bytes)
+              assertArrayEquals(image, session.loadInboundImage(endpoint.stableId, basePath, "main", null, "media://inbound/allowed.png")?.bytes)
               assertEquals("Basic YWxpY2U6c2VjcmV0", server.takeRequest().getHeader("Authorization"))
               assertEquals(3, server.requestCount)
             }
@@ -294,7 +271,7 @@ class GatewaySessionCustomHeadersTest {
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun basicProxyGatewayUnavailableKeepsAutomaticReconnect() =
     runBlocking {
-      val tls = sourceFaviconTls()
+      val tls = selfSignedGatewayTls()
       FixtureGatewayTls.defaultTrust = tls.third
       val server = startCapturingGatewayServer(tls = tls.first) {}
       val gateway = server.dispatcher
@@ -330,13 +307,13 @@ class GatewaySessionCustomHeadersTest {
     }
 
   @Test
-  fun sourceFaviconsUseReadAuthContextPathBoundsAndCurrentConnection() =
+  fun inboundPhotosUseReadAuthContextPathAndCurrentConnection() =
     runBlocking {
-      assertSourceFavicons(contextPath = "/socket", basePath = "/ui")
+      assertInboundPhotos(contextPath = "/socket", basePath = "/ui")
     }
 
   @Test
-  fun sourceFaviconsPreserveNativeProxyMountsWithoutDuplicatingExplicitUiPaths() =
+  fun inboundPhotosPreserveNativeProxyMountsWithoutDuplicatingExplicitUiPaths() =
     runBlocking {
       for ((contextPath, basePath, encodedPath) in listOf(
         Triple("/openclaw", "", "/openclaw"),
@@ -346,44 +323,44 @@ class GatewaySessionCustomHeadersTest {
         Triple("/socket", "/知识", "/%E7%9F%A5%E8%AF%86"),
         Triple("/socket", "/team%20space", "/team%20space"),
       )) {
-        assertSourceFavicons(contextPath, basePath, expectedBasePath = encodedPath)
+        assertInboundPhotos(contextPath, basePath, expectedBasePath = encodedPath)
       }
     }
 
   @Test
-  fun sourceFaviconsPreserveTlsProxyAuthorizationAndCanFallBackToGatewayCredentials() =
+  fun inboundPhotosPreserveTlsProxyAuthorizationAndCanFallBackToGatewayCredentials() =
     runBlocking {
       for (proxyAcceptsRead in listOf(true, false)) {
-        assertSourceFavicons(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = proxyAcceptsRead)
+        assertInboundPhotos(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = proxyAcceptsRead)
       }
     }
 
   @Test
-  fun sourceFaviconsUseSeparateGatewayCredentialsWhenTheAcceptedHelloAdvertisesThem() =
-    runBlocking {
-      assertSourceFavicons(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = false, dualAuth = true)
-    }
+  fun embedPlaybackNeedsAPolicyTheOperatorCanSee() {
+    fun config(mode: String?) = Json.parseToJsonElement(if (mode == null) "{}" else """{"gateway":{"controlUi":{"embedSandbox":"$mode"}}}""").jsonObject
 
-  @Test
-  fun sourceFaviconsRecoverAfterTransientHttpFailureWithoutReconnecting() {
-    runBlocking {
-      assertSourceFavicons(contextPath = "/socket", basePath = "/ui", recoverFailedFavicon = true)
-    }
+    assertTrue(resolveGatewayAllowsEmbedScripts(config(null), adminView = true))
+    assertFalse(resolveGatewayAllowsEmbedScripts(config("strict"), adminView = true))
+    assertFalse(resolveGatewayAllowsEmbedScripts(config(null), adminView = false))
   }
 
-  private suspend fun assertSourceFavicons(
+  @Test
+  fun inboundPhotosUseSeparateGatewayCredentialsWhenTheAcceptedHelloAdvertisesThem() =
+    runBlocking {
+      assertInboundPhotos(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = false, dualAuth = true)
+    }
+
+  private suspend fun assertInboundPhotos(
     contextPath: String,
     basePath: String,
     proxyAcceptsRead: Boolean? = null,
     expectedBasePath: String = basePath.ifEmpty { contextPath },
-    recoverFailedFavicon: Boolean = false,
     dualAuth: Boolean = false,
   ) = coroutineScope {
     val connected = CompletableDeferred<Unit>()
     val slowStarted = CompletableDeferred<Unit>()
     val releaseSlow = java.util.concurrent.CountDownLatch(1)
-    val iconRequests = ConcurrentLinkedQueue<RecordedRequest>()
-    val failFirstRecoveryRequest = AtomicBoolean(true)
+    val photoRequests = ConcurrentLinkedQueue<RecordedRequest>()
     val imageBytes = byteArrayOf(1, 2, 3, 4)
     val tls = if (proxyAcceptsRead != null) gatewayTlsTestFixture() else null
     val proxyAuthorization = "Basic c3ludGhldGljOnByb3h5"
@@ -404,53 +381,34 @@ class GatewaySessionCustomHeadersTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
               if (request.path == contextPath) {
                 if (tls != null && request.getHeader("Authorization") != proxyAuthorization) return MockResponse().setResponseCode(401)
-                return MockResponse().withWebSocketUpgrade(
-                  object : WebSocketListener() {
-                    override fun onOpen(
-                      webSocket: WebSocket,
-                      response: Response,
-                    ) {
-                      webSocket.send(CONNECT_CHALLENGE_FRAME)
-                    }
-
-                    override fun onMessage(
-                      webSocket: WebSocket,
-                      text: String,
-                    ) {
-                      val frame = Json.parseToJsonElement(text).jsonObject
-                      if (frame["method"]?.jsonPrimitive?.content == "connect") {
-                        val id = frame.getValue("id").jsonPrimitive.content
-                        val features = if (dualAuth) """"features":{"capabilities":["gateway-http-authorization-v1"]},""" else ""
-                        webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{$features"auth":{"deviceToken":"issued-device-token","role":"operator","scopes":["operator.read"]}}}""")
-                      }
-                    }
-                  },
-                )
+                return gatewayWebSocketUpgrade({ CONNECT_CHALLENGE_FRAME }) { webSocket, text ->
+                  val frame = Json.parseToJsonElement(text).jsonObject
+                  if (frame["method"]?.jsonPrimitive?.content == "connect") {
+                    val id = frame.getValue("id").jsonPrimitive.content
+                    val features = if (dualAuth) """"features":{"capabilities":["gateway-http-authorization-v1"]},""" else ""
+                    webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{$features"auth":{"deviceToken":"issued-device-token","role":"operator","scopes":["operator.read"]}}}""")
+                  }
+                }
               }
-              iconRequests.add(request)
-              if (request.path?.startsWith("$expectedBasePath/__openclaw__/link-favicon/") != true) return MockResponse().setResponseCode(404)
+              photoRequests.add(request)
+              if (request.requestUrl?.encodedPath != "$expectedBasePath/__openclaw__/assistant-media") return MockResponse().setResponseCode(404)
               val authorization = request.getHeader("Authorization")
               if (dualAuth && (authorization != proxyAuthorization || request.getHeader("X-OpenClaw-Gateway-Authorization") != "Bearer shared-token")) return MockResponse().setResponseCode(401)
               if (proxyAcceptsRead == true && authorization != proxyAuthorization) return MockResponse().setResponseCode(401)
               if (!dualAuth && proxyAcceptsRead != true && authorization != "Bearer shared-token") return MockResponse().setResponseCode(401)
-              if (request.path?.endsWith("recover.example") == true && failFirstRecoveryRequest.getAndSet(false)) {
-                return MockResponse().setResponseCode(503)
-              }
-              return when {
-                request.path?.endsWith("redirect.example") == true -> {
+              return when (request.requestUrl?.queryParameter("source")) {
+                "media://inbound/redirect.png" -> {
                   MockResponse().setResponseCode(302).setHeader("Location", trap.url("/must-not-load"))
                 }
 
-                request.path?.endsWith("large.example") == true -> {
-                  MockResponse().setHeader("Content-Type", "image/png").setChunkedBody(Buffer().write(ByteArray(65_537)), 4_096)
+                "media://inbound/slow.png" -> {
+                  slowStarted.complete(Unit)
+                  releaseSlow.await(8, java.util.concurrent.TimeUnit.SECONDS)
+                  MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(imageBytes))
                 }
 
                 else -> {
-                  if (request.path?.endsWith("slow.example") == true) {
-                    slowStarted.complete(Unit)
-                    releaseSlow.await(8, java.util.concurrent.TimeUnit.SECONDS)
-                  }
-                  MockResponse().setHeader("Content-Type", "image/x-icon").setBody(Buffer().write(imageBytes))
+                  MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(imageBytes))
                 }
               }
             }
@@ -463,21 +421,20 @@ class GatewaySessionCustomHeadersTest {
       GatewaySession(
         scope = sessionScope,
         identityStore = testDeviceIdentityStore(RuntimeEnvironment.getApplication()),
-        deviceAuthStore = NoopDeviceAuthStore(),
+        deviceAuthStore = EmptyGatewayTestAuthStore(),
         onConnected = { connected.complete(Unit) },
         onDisconnected = {},
         onEvent = { _, _ -> },
         customHeadersProvider = {
-          check(tls != null) { "Cleartext favicon reads must not access proxy credentials" }
-          mapOf("authorization" to proxyAuthorization, "X-Proxy-Route" to "source-proof")
+          check(tls != null) { "Cleartext photo reads must not access proxy credentials" }
+          mapOf("authorization" to proxyAuthorization, "X-Proxy-Route" to "photo-proof")
         },
       )
-    val config =
-      resolveGatewaySourcePreviewConfig(
-        Json.parseToJsonElement("""{"gateway":{"controlUi":{"basePath":"$basePath","automaticallyFetchFavicons":true}}}""").jsonObject,
+    val mediaBasePath =
+      resolveGatewayMediaBasePath(
+        Json.parseToJsonElement("""{"gateway":{"controlUi":{"basePath":"$basePath"}}}""").jsonObject,
         server.url(contextPath).toString(),
-        1L,
-      )!!
+      )
     try {
       session.connect(
         endpoint = endpoint,
@@ -486,48 +443,28 @@ class GatewaySessionCustomHeadersTest {
         password = null,
         tls = tls?.let { GatewayTlsParams(expectedFingerprint = it.fingerprint) },
         options =
-          GatewayConnectOptions(
+          gatewayTestConnectOptions(
             role = "operator",
             scopes = listOf("operator.read"),
-            caps = emptyList(),
-            commands = emptyList(),
-            permissions = emptyMap(),
-            client = GatewayClientInfo("openclaw-android-test", "Android Test", "1.0.0-test", "android", "ui", "source-test", "android", "test"),
+            client = GatewayClientInfo("openclaw-android-test", "Android Test", "1.0.0-test", "android", "ui", "photo-test", "android", "test"),
           ),
       )
       withTimeout(TEST_TIMEOUT_MS) { connected.await() }
 
-      suspend fun load(
-        host: String,
-        current: GatewaySourcePreviewConfig = config,
-      ) = session.loadSourceFavicon(endpoint.stableId, current, host) { it() }
-      assertNull(load("disabled.example", config.copy(automaticallyFetchFavicons = false)))
-      assertTrue(iconRequests.isEmpty())
-      assertArrayEquals(imageBytes, load("example.com")?.bytes)
-      assertEquals(expectedAuthorization, iconRequests.map { it.getHeader("Authorization") })
-      if (dualAuth) assertEquals(listOf("Bearer issued-device-token", "Bearer shared-token"), iconRequests.map { it.getHeader("X-OpenClaw-Gateway-Authorization") })
-      assertTrue(iconRequests.all { it.path == "$expectedBasePath/__openclaw__/link-favicon/example.com" })
-      if (tls != null) assertTrue(iconRequests.all { it.getHeader("X-Proxy-Route") == "source-proof" })
-      assertArrayEquals(imageBytes, load("example.com")?.bytes)
-      assertEquals(expectedAuthorization.size, iconRequests.size)
-      if (recoverFailedFavicon) {
-        assertNull(load("recover.example"))
-        val recovered = load("recover.example")
-        assertArrayEquals("A transient HTTP failure must not poison the connection cache", imageBytes, recovered?.bytes)
-        val requestsAfterRecovery = iconRequests.size
-        val cached = load("recover.example")
-        assertArrayEquals(imageBytes, cached?.bytes)
-        assertEquals(requestsAfterRecovery, iconRequests.size)
-      }
-      assertNull(load("redirect.example"))
+      suspend fun load(name: String) = session.loadInboundImage(endpoint.stableId, mediaBasePath, "main", null, "media://inbound/$name")
+      assertArrayEquals(imageBytes, load("photo.png")?.bytes)
+      assertEquals(expectedAuthorization, photoRequests.map { it.getHeader("Authorization") })
+      if (dualAuth) assertEquals(listOf("Bearer issued-device-token", "Bearer shared-token"), photoRequests.map { it.getHeader("X-OpenClaw-Gateway-Authorization") })
+      assertTrue(photoRequests.all { it.requestUrl?.encodedPath == "$expectedBasePath/__openclaw__/assistant-media" })
+      if (tls != null) assertTrue(photoRequests.all { it.getHeader("X-Proxy-Route") == "photo-proof" })
+      assertNull(load("redirect.png"))
       assertEquals(0, trap.requestCount)
-      assertNull(load("large.example"))
-      val stale = async { load("slow.example") }
+      val stale = async { load("slow.png") }
       withTimeout(TEST_TIMEOUT_MS) { slowStarted.await() }
       session.disconnect()
       releaseSlow.countDown()
       assertNull(withTimeout(TEST_TIMEOUT_MS) { stale.await() })
-      assertNull(load("example.com"))
+      assertNull(load("photo.png"))
     } finally {
       releaseSlow.countDown()
       session.disconnect()
@@ -552,27 +489,13 @@ class GatewaySessionCustomHeadersTest {
             object : Dispatcher() {
               override fun dispatch(request: RecordedRequest): MockResponse {
                 if (request.path == "/socket") {
-                  return MockResponse().withWebSocketUpgrade(
-                    object : WebSocketListener() {
-                      override fun onOpen(
-                        webSocket: WebSocket,
-                        response: Response,
-                      ) {
-                        webSocket.send(CONNECT_CHALLENGE_FRAME)
-                      }
-
-                      override fun onMessage(
-                        webSocket: WebSocket,
-                        text: String,
-                      ) {
-                        val frame = Json.parseToJsonElement(text).jsonObject
-                        if (frame["method"]?.jsonPrimitive?.content == "connect") {
-                          val id = frame.getValue("id").jsonPrimitive.content
-                          webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"auth":{"deviceToken":"issued-device-token","role":"operator","scopes":["operator.read"]}}}""")
-                        }
-                      }
-                    },
-                  )
+                  return gatewayWebSocketUpgrade({ CONNECT_CHALLENGE_FRAME }) { webSocket, text ->
+                    val frame = Json.parseToJsonElement(text).jsonObject
+                    if (frame["method"]?.jsonPrimitive?.content == "connect") {
+                      val id = frame.getValue("id").jsonPrimitive.content
+                      webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"auth":{"deviceToken":"issued-device-token","role":"operator","scopes":["operator.read"]}}}""")
+                    }
+                  }
                 }
                 requests.add(request)
                 if (request.requestUrl?.queryParameter("source") == "media://inbound/retired.jpg") {
@@ -596,7 +519,7 @@ class GatewaySessionCustomHeadersTest {
         GatewaySession(
           scope = sessionScope,
           identityStore = testDeviceIdentityStore(RuntimeEnvironment.getApplication()),
-          deviceAuthStore = NoopDeviceAuthStore(),
+          deviceAuthStore = EmptyGatewayTestAuthStore(),
           onConnected = { connected.complete(Unit) },
           onDisconnected = {},
           onEvent = { _, _ -> },
@@ -610,12 +533,9 @@ class GatewaySessionCustomHeadersTest {
           password = null,
           tls = null,
           options =
-            GatewayConnectOptions(
+            gatewayTestConnectOptions(
               role = "operator",
               scopes = listOf("operator.read"),
-              caps = emptyList(),
-              commands = emptyList(),
-              permissions = emptyMap(),
               client = GatewayClientInfo("openclaw-android-test", "Android Test", "1.0.0-test", "android", "ui", "sent-image-test", "android", "test"),
             ),
         )
@@ -759,6 +679,12 @@ class GatewaySessionCustomHeadersTest {
                     .setHeader("Content-Type", "video/mp4")
                     .setBody(Buffer().write(videoBytes))
                 }
+                if (request.path == "$contextPath$audioPath") {
+                  mediaRequests.add(request)
+                  return MockResponse()
+                    .setHeader("Content-Type", "audio/mp4")
+                    .setBody(Buffer().write(audioBytes))
+                }
                 if (request.path == "$contextPath$audioPlaybackPath") {
                   mediaRequests.add(request)
                   if (audioRequestCount.incrementAndGet() == 1) {
@@ -771,77 +697,63 @@ class GatewaySessionCustomHeadersTest {
                 if (request.path != contextPath.ifEmpty { "/" }) {
                   return MockResponse().setResponseCode(404)
                 }
-                return MockResponse().withWebSocketUpgrade(
-                  object : WebSocketListener() {
-                    override fun onOpen(
-                      webSocket: WebSocket,
-                      response: Response,
-                    ) {
-                      webSocket.send(CONNECT_CHALLENGE_FRAME)
+                return gatewayWebSocketUpgrade({ CONNECT_CHALLENGE_FRAME }) { webSocket, text ->
+                  val frame = json.parseToJsonElement(text).jsonObject
+                  if (frame["type"]?.jsonPrimitive?.content != "req") return@gatewayWebSocketUpgrade
+                  val id = frame["id"]?.jsonPrimitive?.content ?: return@gatewayWebSocketUpgrade
+                  when (frame["method"]?.jsonPrimitive?.content) {
+                    "connect" -> {
+                      webSocket.send(
+                        """{"type":"res","id":"$id","ok":true,"payload":{"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}}""",
+                      )
                     }
 
-                    override fun onMessage(
-                      webSocket: WebSocket,
-                      text: String,
-                    ) {
-                      val frame = json.parseToJsonElement(text).jsonObject
-                      if (frame["type"]?.jsonPrimitive?.content != "req") return
-                      val id = frame["id"]?.jsonPrimitive?.content ?: return
-                      when (frame["method"]?.jsonPrimitive?.content) {
-                        "connect" -> {
-                          webSocket.send(
-                            """{"type":"res","id":"$id","ok":true,"payload":{"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}}""",
-                          )
-                        }
-
-                        "artifacts.download" -> {
-                          artifactRequests.add(frame.getValue("params").jsonObject)
-                          val requestedArtifactId =
-                            frame["params"]
-                              ?.jsonObject
-                              ?.get("artifactId")
-                              ?.jsonPrimitive
-                              ?.content
-                          val invalidFilePath = requestedArtifactId?.removePrefix("file-")?.let(invalidMediaPaths::get)
-                          val invalidMediaPath = invalidMediaPaths[requestedArtifactId]
-                          if (requestedArtifactId == "inline-csv") {
-                            webSocket.send(
-                              """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"inline-csv","type":"file","mimeType":"text/csv","download":{"mode":"bytes"}},"encoding":"base64","data":"$csvData"}}""",
-                            )
-                          } else if (requestedArtifactId == fileArtifactId || requestedArtifactId?.startsWith("file-") == true) {
-                            val path =
-                              invalidFilePath ?: when (requestedArtifactId) {
-                                "file-redirect" -> "$filePath&test=redirect"
-                                "file-stalled" -> "$filePath&test=stalled"
-                                "file-oversized" -> "$filePath&test=oversized"
-                                "file-missing-mime" -> "$filePath&test=missing-mime"
-                                else -> filePath
-                              }
-                            webSocket.send(
-                              """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"$requestedArtifactId","type":"file","mimeType":"application/pdf","download":{"mode":"url"}},"url":"$path"}}""",
-                            )
-                          } else if (invalidMediaPath != null) {
-                            webSocket.send(
-                              """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"$requestedArtifactId","type":"video","mimeType":"video/mp4","download":{"mode":"url"}},"url":"$invalidMediaPath"}}""",
-                            )
-                          } else if (requestedArtifactId == videoArtifactId) {
-                            webSocket.send(
-                              """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"$videoArtifactId","type":"video","mimeType":"video/mp4","download":{"mode":"url"}},"url":"$videoPath"}}""",
-                            )
-                          } else if (requestedArtifactId == audioArtifactId) {
-                            webSocket.send(
-                              """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"$audioArtifactId","type":"audio","mimeType":"audio/mp4","download":{"mode":"url"}},"url":"$audioPath"}}""",
-                            )
-                          } else {
-                            webSocket.send(
-                              """{"type":"res","id":"$id","ok":true,"payload":{"url":"$imagePath"}}""",
-                            )
+                    "artifacts.download" -> {
+                      artifactRequests.add(frame.getValue("params").jsonObject)
+                      val requestedArtifactId =
+                        frame["params"]
+                          ?.jsonObject
+                          ?.get("artifactId")
+                          ?.jsonPrimitive
+                          ?.content
+                      val invalidFilePath = requestedArtifactId?.removePrefix("file-")?.let(invalidMediaPaths::get)
+                      val invalidMediaPath = invalidMediaPaths[requestedArtifactId]
+                      if (requestedArtifactId == "inline-csv") {
+                        webSocket.send(
+                          """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"inline-csv","type":"file","mimeType":"text/csv","download":{"mode":"bytes"}},"encoding":"base64","data":"$csvData"}}""",
+                        )
+                      } else if (requestedArtifactId == fileArtifactId || requestedArtifactId?.startsWith("file-") == true) {
+                        val path =
+                          invalidFilePath ?: when (requestedArtifactId) {
+                            "file-redirect" -> "$filePath&test=redirect"
+                            "file-stalled" -> "$filePath&test=stalled"
+                            "file-oversized" -> "$filePath&test=oversized"
+                            "file-missing-mime" -> "$filePath&test=missing-mime"
+                            else -> filePath
                           }
-                        }
+                        webSocket.send(
+                          """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"$requestedArtifactId","type":"file","mimeType":"application/pdf","download":{"mode":"url"}},"url":"$path"}}""",
+                        )
+                      } else if (invalidMediaPath != null) {
+                        webSocket.send(
+                          """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"$requestedArtifactId","type":"video","mimeType":"video/mp4","download":{"mode":"url"}},"url":"$invalidMediaPath"}}""",
+                        )
+                      } else if (requestedArtifactId == videoArtifactId) {
+                        webSocket.send(
+                          """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"$videoArtifactId","type":"video","mimeType":"video/mp4","download":{"mode":"url"}},"url":"$videoPath"}}""",
+                        )
+                      } else if (requestedArtifactId == audioArtifactId) {
+                        webSocket.send(
+                          """{"type":"res","id":"$id","ok":true,"payload":{"artifact":{"id":"$audioArtifactId","type":"audio","mimeType":"audio/mp4","download":{"mode":"url"}},"url":"$audioPath"}}""",
+                        )
+                      } else {
+                        webSocket.send(
+                          """{"type":"res","id":"$id","ok":true,"payload":{"url":"$imagePath"}}""",
+                        )
                       }
                     }
-                  },
-                )
+                  }
+                }
               }
             }
           start()
@@ -852,7 +764,7 @@ class GatewaySessionCustomHeadersTest {
         GatewaySession(
           scope = scope,
           identityStore = testDeviceIdentityStore(app),
-          deviceAuthStore = NoopDeviceAuthStore(),
+          deviceAuthStore = EmptyGatewayTestAuthStore(),
           onConnected = { if (!connected.isCompleted) connected.complete(Unit) },
           onDisconnected = {},
           onEvent = { _, _ -> },
@@ -870,12 +782,9 @@ class GatewaySessionCustomHeadersTest {
           bootstrapToken = null,
           password = null,
           options =
-            GatewayConnectOptions(
+            gatewayTestConnectOptions(
               role = "operator",
               scopes = listOf("operator.read"),
-              caps = emptyList(),
-              commands = emptyList(),
-              permissions = emptyMap(),
               client =
                 GatewayClientInfo(
                   id = "openclaw-android-test",
@@ -983,6 +892,34 @@ class GatewaySessionCustomHeadersTest {
           val afterCancellation =
             session.loadMediaArtifact(stableId, "main", "main", fileArtifactId, GatewayMediaKind.File) as? GatewayLoadedMedia.Buffered
           assertArrayEquals(fileBytes, afterCancellation?.bytes)
+        }
+        // Exports reuse the same artifact route and ticketed path as playback, streamed for every media type.
+        val exports =
+          listOf(
+            Triple(videoArtifactId to GatewayMediaKind.Video, videoBytes, "video/mp4"),
+            Triple(audioArtifactId to GatewayMediaKind.Audio, audioBytes, "audio/mp4"),
+            Triple(fileArtifactId to GatewayMediaKind.File, fileBytes, "application/pdf"),
+          )
+        for ((media, bytes, mimeType) in exports) {
+          val (id, kind) = media
+          val export = session.loadMediaArtifact(stableId, "main", "main", id, kind, download = true) as GatewayLoadedMedia.Streaming
+          assertEquals(kind.acceptHeader, export.headers["Accept"])
+          val sink = java.io.ByteArrayOutputStream()
+          var openedWith: String? = null
+          val progress = mutableListOf<Long>()
+          val result = export.copyTo({ served -> sink.also { openedWith = served } }, GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES) { written, _ -> progress += written }
+          assertArrayEquals(bytes, sink.toByteArray())
+          assertEquals(mimeType, openedWith)
+          assertEquals(bytes.size.toLong(), result.bytes)
+          assertEquals(bytes.size.toLong(), progress.last())
+          assertEquals(export.url.substringAfter("127.0.0.1:${server.port}"), mediaRequests.last().path)
+        }
+        val inlineCsv =
+          session.loadMediaArtifact(stableId, "main", "main", "inline-csv", GatewayMediaKind.File, download = true) as GatewayLoadedMedia.Buffered
+        assertArrayEquals(csvBytes, inlineCsv.bytes)
+        assertNull(session.loadMediaArtifact(stableId, "main", "main", fileArtifactId, GatewayMediaKind.Video, download = true))
+        for (artifactId in invalidMediaPaths.keys) {
+          assertNull(session.loadMediaArtifact(stableId, "main", "main", "file-$artifactId", GatewayMediaKind.File, download = true))
         }
         assertTrue(
           artifactRequests.all {
@@ -1120,7 +1057,7 @@ class GatewaySessionCustomHeadersTest {
         GatewaySession(
           scope = scope,
           identityStore = testDeviceIdentityStore(app),
-          deviceAuthStore = NoopDeviceAuthStore(),
+          deviceAuthStore = EmptyGatewayTestAuthStore(),
           onConnected = { if (!connected.isCompleted) connected.complete(Unit) },
           onDisconnected = {},
           onEvent = { _, _ -> },
@@ -1145,12 +1082,9 @@ class GatewaySessionCustomHeadersTest {
           bootstrapToken = null,
           password = null,
           options =
-            GatewayConnectOptions(
+            gatewayTestConnectOptions(
               role = "node",
               scopes = emptyList(),
-              caps = emptyList(),
-              commands = emptyList(),
-              permissions = emptyMap(),
               client =
                 GatewayClientInfo(
                   id = "openclaw-android-test",
@@ -1179,10 +1113,10 @@ class GatewaySessionCustomHeadersTest {
       }
     }
 
-  private fun sourceFaviconTls(sanIp: String = "127.0.0.1"): Triple<SSLSocketFactory, String, X509TrustManager> {
+  private fun selfSignedGatewayTls(sanIp: String = "127.0.0.1"): Triple<SSLSocketFactory, String, X509TrustManager> {
     val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     val algorithm = AlgorithmIdentifier(PKCSObjectIdentifiers.sha256WithRSAEncryption, DERNull.INSTANCE)
-    val subject = X500Name("CN=source-favicon-test")
+    val subject = X500Name("CN=gateway-test")
     val now = System.currentTimeMillis()
     val tbs =
       V3TBSCertificateGenerator()
@@ -1797,7 +1731,7 @@ class GatewaySessionCustomHeadersTest {
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun pinMismatchNamesTheSetupCodeOnlyForSetupCodePins() =
     runBlocking {
-      val served = sourceFaviconTls()
+      val served = selfSignedGatewayTls()
       FixtureGatewayTls.defaultTrust = served.third
       for (fromSetupCode in listOf(true, false)) {
         val server = startCapturingGatewayServer(tls = served.first) {}
@@ -1838,7 +1772,7 @@ class GatewaySessionCustomHeadersTest {
   ) = GatewaySession(
     scope = scope,
     identityStore = testDeviceIdentityStore(RuntimeEnvironment.getApplication()),
-    deviceAuthStore = NoopDeviceAuthStore(),
+    deviceAuthStore = EmptyGatewayTestAuthStore(),
     onConnected = onConnected,
     onDisconnected = onDisconnected,
     onEvent = { _, _ -> },
@@ -1859,12 +1793,9 @@ class GatewaySessionCustomHeadersTest {
       bootstrapToken = null,
       password = null,
       options =
-        GatewayConnectOptions(
+        gatewayTestConnectOptions(
           role = "node",
           scopes = emptyList(),
-          caps = emptyList(),
-          commands = emptyList(),
-          permissions = emptyMap(),
           client = GatewayClientInfo("openclaw-android-test", "Android Test", "test", "android", "node", "test", "android", "test"),
         ),
       tls = tls,
@@ -1883,30 +1814,16 @@ class GatewaySessionCustomHeadersTest {
         object : Dispatcher() {
           override fun dispatch(request: RecordedRequest): MockResponse {
             onHandshake(request)
-            return MockResponse().withWebSocketUpgrade(
-              object : WebSocketListener() {
-                override fun onOpen(
-                  webSocket: WebSocket,
-                  response: Response,
-                ) {
-                  webSocket.send(CONNECT_CHALLENGE_FRAME)
-                }
-
-                override fun onMessage(
-                  webSocket: WebSocket,
-                  text: String,
-                ) {
-                  val frame = json.parseToJsonElement(text).jsonObject
-                  if (frame["type"]?.jsonPrimitive?.content != "req") return
-                  val id = frame["id"]?.jsonPrimitive?.content ?: return
-                  if (frame["method"]?.jsonPrimitive?.content != "connect") return
-                  onConnect(frame)
-                  webSocket.send(
-                    """{"type":"res","id":"$id","ok":true,"payload":{"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}}""",
-                  )
-                }
-              },
-            )
+            return gatewayWebSocketUpgrade({ CONNECT_CHALLENGE_FRAME }) { webSocket, text ->
+              val frame = json.parseToJsonElement(text).jsonObject
+              if (frame["type"]?.jsonPrimitive?.content != "req") return@gatewayWebSocketUpgrade
+              val id = frame["id"]?.jsonPrimitive?.content ?: return@gatewayWebSocketUpgrade
+              if (frame["method"]?.jsonPrimitive?.content != "connect") return@gatewayWebSocketUpgrade
+              onConnect(frame)
+              webSocket.send(
+                """{"type":"res","id":"$id","ok":true,"payload":{"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}}""",
+              )
+            }
           }
         }
       start()

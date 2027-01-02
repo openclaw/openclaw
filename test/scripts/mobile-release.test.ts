@@ -689,6 +689,15 @@ describe("mobile release CLI", () => {
     expect(exists(f.recovery, "source")).toBe(false);
   });
 
+  it("uploads a new TestFlight build while an older build awaits review", () => {
+    const pending = build({ externalState: "WAITING_FOR_BETA_REVIEW", configured: true });
+    const f = fixture("ios", testflightPlan([pending], pending));
+    expectResult(f.invoke("run", ["--destination", "testflight"]), 0);
+    expect(fs.existsSync(f.uploadAudit), "TestFlight upload attempted").toBe(true);
+    expect(f.audit()).toMatchObject([{ destination: "testflight", stageOnly: false }]);
+    expect(f.ref(uploadRef)).toBe(f.base);
+  });
+
   it.each(["unchanged", "deferred-review", "recovery-required"])(
     "does not upload or regenerate notes for TestFlight %s",
     (outcome) => {
@@ -699,7 +708,7 @@ describe("mobile release CLI", () => {
             : outcome === "recovery-required"
               ? "READY_FOR_BETA_SUBMISSION"
               : "IN_BETA_TESTING",
-        configured: outcome !== "recovery-required",
+        configured: outcome === "unchanged",
         selectedForAppStore: outcome === "recovery-required",
         hasBetaNotes: true,
       });
@@ -708,9 +717,7 @@ describe("mobile release CLI", () => {
         testflightPlan([candidate], outcome === "deferred-review" ? candidate : null),
         true,
       );
-      if (outcome !== "deferred-review") {
-        git(f.root, "push", "origin", `${f.base}:refs/openclaw/mobile-releases/ios/2026.9.20-7`);
-      }
+      git(f.root, "push", "origin", `${f.base}:refs/openclaw/mobile-releases/ios/2026.9.20-7`);
       const result = f.invoke("run", ["--destination", "testflight"], { OPENAI_API_KEY: "" });
       expect(fs.existsSync(f.uploadAudit)).toBe(false);
       expect(exists(f.recovery, "release-notes.json")).toBe(false);

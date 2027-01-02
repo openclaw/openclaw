@@ -28,6 +28,10 @@ When a turn ends, waiting messages from people run before background results, su
 subagent and command output. They keep the order they were sent in. After five messages
 from people in a row, the oldest waiting entry that can start gets the next turn.
 
+In the Control UI and native apps, the turn also counts as running while the agent waits
+for its subagents or for a command result it promised to report. With `followup` or
+`collect`, your message waits for that answer. With `steer` or `interrupt`, it does not.
+
 A `/followup` message keeps its place in the queue, so a normal message you send later
 can run before it.
 
@@ -72,7 +76,7 @@ that no installed channel uses; install the plugin or correct the key.
 
 ## Queue options
 
-- `debounce`: wait time before queued follow-ups or a collect batch run. In `steer` mode it applies only to Codex. Bare numbers are milliseconds; `ms`, `s`, `m`, `h`, and `d` also work.
+- `debounce`: wait time before queued follow-ups or a collect batch run. In `steer` mode it applies only to Codex. Bare numbers are milliseconds; `ms`, `s`, `m`, `h`, and `d` also work. Use `debounce:0` to skip the wait.
 - `cap`: most queued messages per session that run as their own turns. Values below `1` are ignored.
 - `drop: "summarize"` (default): above the cap, run the oldest queued messages together as one turn, under the header `[Queued messages while agent was busy]`. Each message keeps its full text and sender.
 - `drop: "old"`: discard the oldest queued messages. The agent never reads their text; its next turn gets a notice such as `Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Ana".` A Gateway restart before that turn loses the notice.
@@ -144,9 +148,15 @@ A canceled or expired queued message never ends the active turn.
 
 ## Input durability
 
-Messages sent with `chat.send` to an existing session are saved before the Gateway
-acknowledges them. This covers the Control UI, TUI, CLI, native apps, and RPC
-clients. An accepted turn continues if your client disconnects, but it loses any access
+The Gateway saves messages sent with `chat.send` to an existing session before
+acknowledging them. This covers the Control UI, TUI, CLI, native apps, and RPC
+clients. During [compaction](/concepts/compaction), messages are saved in order
+and wait to run until compaction finishes.
+
+If the Control UI is still waiting for confirmation, leave the message in place.
+It retries automatically with the same ID. Sending a new copy can create a second turn.
+
+An accepted turn continues if your client disconnects, but it loses any access
 that is revoked. Channels with durable intake keep their own record of messages until a turn
 takes them.
 
@@ -184,6 +194,7 @@ The chat shows where a message came from when it was not the Web UI, for example
 | [Swarm](/tools/swarm) collectors | `tools.swarm.maxConcurrent`               | `32` per group                          |
 
 - `maxChildrenPerAgent`, `maxChildrenPerGroup`, and `maxTotalPerGroup` limit how many children can exist. They are separate from these limits.
+- Spoken requests from phone calls, meetings and most Talk sessions share their own pool, also sized by `agents.defaults.maxConcurrent`, so they don't wait for text turns in other chats. Requests in one chat still run one at a time. Text and speech together can run up to twice the limit. Requests on a [CLI backend](/gateway/cli-backends) use that backend's own queue.
 - Cron jobs and heartbeats use their own capacity, so slow background work does not block replies.
 - [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler.
 - Foreground work can overtake normal work by up to 15 seconds and background work by up to 30 seconds. Running turns are never interrupted for priority.
