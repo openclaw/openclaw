@@ -417,24 +417,54 @@ describe("session list subagent metadata", () => {
     });
   });
 
-  test("keeps follow-up turn timing instead of the finished spawn run", async () => {
+  test.each([
+    ["Gateway stopped", "subagent-error", "interrupted"],
+    ["Gateway stopped", "subagent-killed", "killed"],
+    ["Model unavailable", "subagent-error", "failed"],
+  ] as const)(
+    "lists a helper that ended with %j (%s) as %s",
+    async (error, endedReason, status) => {
+      const now = Date.now();
+      const childSessionKey = "agent:main:subagent:shutdown";
+      await registerRun("run-shutdown", childSessionKey, now - 5_000, now - 4_000, {
+        endedAt: now - 1_000,
+        endedReason,
+        outcome: { status: "error", error },
+      });
+      const { sessions } = await listSubagentSessions({
+        [childSessionKey]: childEntry("sess-shutdown", now),
+      });
+      expect(sessions).toMatchObject([{ key: childSessionKey, status }]);
+    },
+  );
+
+  test("keeps follow-up status and timing instead of the failed spawn run", async () => {
     const now = Date.now();
     const childSessionKey = "agent:main:subagent:follow-up";
     await registerRun("run-spawn", childSessionKey, now - 60_000, now - 59_000, {
       endedAt: now - 55_787,
-      outcome: { status: "ok" },
+      outcome: { status: "error" },
     });
     const list = (entry: Partial<SessionEntry>) =>
       listSubagentSessions({
         [childSessionKey]: childEntry("sess-follow-up", now, entry),
       }).then((result) => result.sessions.find((session) => session.key === childSessionKey));
 
+    const beforeFollowUp = await list({ startedAt: now - 59_000 });
+    expect([beforeFollowUp?.status, beforeFollowUp?.endedAt, beforeFollowUp?.runtimeMs]).toEqual([
+      "failed",
+      now - 55_787,
+      3_213,
+    ]);
+
     for (const fields of [
       { endedAt: undefined, runtimeMs: undefined },
+      { endedAt: now - 1_000, runtimeMs: 29_000 },
       { endedAt: now - 1_000, runtimeMs: 29_000, status: "done" as const },
     ]) {
       const row = await list({ startedAt: now - 30_000, ...fields });
-      expect([row?.startedAt, row?.endedAt, row?.runtimeMs]).toEqual([
+      expect([row?.status, row?.startedAt, row?.endedAt, row?.runtimeMs]).toEqual([
+        fields.status,
         now - 30_000,
         fields.endedAt,
         fields.runtimeMs,

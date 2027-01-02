@@ -10,9 +10,11 @@ import {
 import { prepareAgentRunReplyText } from "../agents/agent-run-terminal-reply.js";
 import { decodeRequesterOrigin } from "../agents/requester-origin.js";
 import { normalizeContextUsage, normalizeUsage } from "../agents/usage.js";
+import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
+import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
@@ -22,7 +24,7 @@ import {
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
-import { readSubagentCompletions } from "../shared/subagent-completion.js";
+import { isWaitingSubagentNotice, readSubagentCompletions } from "../shared/subagent-completion.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
 import {
   isToolHistoryBlockType,
@@ -409,6 +411,27 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
   };
 }
 
+function recoverSteeredImageCaption(content: unknown[], metadata: Record<string, unknown>) {
+  const first = readRecord(content[0]);
+  const projection = readRecord(metadata.modelPromptProjection);
+  if (
+    first?.type !== "text" ||
+    typeof first.text !== "string" ||
+    !first.text.startsWith("[media attached") ||
+    projection?.version !== 1 ||
+    projection.text !== first.text ||
+    !content.some((block) => readRecord(block)?.type === "image")
+  ) {
+    return undefined;
+  }
+  const media = readPersistedMediaFacts({ __openclaw: metadata });
+  const note = buildInboundMediaNoteProjection({ media }).text;
+  if (!note || (first.text !== note && !first.text.startsWith(`${note}\n`))) {
+    return undefined;
+  }
+  return { ...first, text: first.text.slice(note.length + 1) };
+}
+
 export function sanitizeChatHistoryMessage(
   message: unknown,
   maxChars: number = DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
@@ -446,6 +469,12 @@ export function sanitizeChatHistoryMessage(
       "media" in openClawMeta)
   ) {
     const projectedMeta = { ...openClawMeta };
+    if (entry.role === "user" && openClawMeta.steerTargetRunId && Array.isArray(entry.content)) {
+      const caption = recoverSteeredImageCaption(entry.content, openClawMeta);
+      if (caption !== undefined) {
+        entry.content = entry.content.with(0, caption);
+      }
+    }
     delete projectedMeta.upstreamUserText;
     delete projectedMeta.modelPromptProjection;
     delete projectedMeta.sessionSendDelivery;
@@ -515,7 +544,7 @@ export function sanitizeChatHistoryMessage(
         : undefined;
     const task =
       entry.role === "custom" && entry.customType === "subagent-completion-notice"
-        ? readRecord(entry.details)
+        ? readRecord({ ...readRecord(entry.details), waiting: isWaitingSubagentNotice(entry) })
         : undefined;
     const taskCompletions = readSubagentCompletions(task?.completions);
     const taskDetails =
@@ -723,6 +752,19 @@ function isUndeliveredSendNotice(message: unknown): boolean {
   );
 }
 
+function isNamelessSubagentNotice(message: unknown): boolean {
+  const entry = readObjectRecord(message);
+  if (entry?.role !== "custom" || entry.customType !== "subagent-completion-notice") {
+    return false;
+  }
+  return (
+    !isWaitingSubagentNotice(entry) &&
+    !readSubagentCompletions(readRecord(entry.details)?.completions).some(
+      ({ label, outcome }) => label || outcome !== "update",
+    )
+  );
+}
+
 type ChatHistorySanitizeOptions = {
   includeCommentaryFallbacks?: boolean;
   includeCommentaryLineRanges?: boolean;
@@ -770,7 +812,11 @@ export function sanitizeChatHistoryMessages(
         next.push(projected.message);
       }
     }
-    if (shouldDropAssistantHistoryMessage(message) || isUndeliveredSendNotice(message)) {
+    if (
+      shouldDropAssistantHistoryMessage(message) ||
+      isUndeliveredSendNotice(message) ||
+      isNamelessSubagentNotice(message)
+    ) {
       changed = true;
       continue;
     }

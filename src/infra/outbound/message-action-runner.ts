@@ -25,7 +25,7 @@ import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/t
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
-import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
+import { resolveAgentScopedOutboundMediaAccessAsync } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { hasPollCreationParams } from "../../poll-params.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
@@ -368,7 +368,7 @@ async function handleInternalSourceReplySendAction(
   });
   const mediaAccess =
     input.mediaAccess ??
-    resolveAgentScopedOutboundMediaAccess({
+    (await resolveAgentScopedOutboundMediaAccessAsync({
       cfg: input.cfg,
       agentId,
       workspaceDir: input.workspaceDir,
@@ -376,7 +376,7 @@ async function handleInternalSourceReplySendAction(
       ...messageActionRequesterMediaContext(input),
       messageProvider: input.sessionKey ? undefined : INTERNAL_MESSAGE_CHANNEL,
       accountId: input.sessionKey ? input.requesterAccountId : undefined,
-    });
+    }));
   const sandboxMediaReadFile = input.workspaceMediaAccess?.readFile
     ? mediaAccess.readFile
     : undefined;
@@ -660,14 +660,14 @@ async function executeMessageRoute(
 
           const mediaAccess =
             input.mediaAccess ??
-            resolveAgentScopedOutboundMediaAccess({
+            (await resolveAgentScopedOutboundMediaAccessAsync({
               cfg,
               agentId: resolvedAgentId,
               mediaSources,
               ...messageActionRequesterMediaContext(input),
               messageProvider: input.sessionKey ? undefined : channel,
               accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
-            });
+            }));
           const sandboxMediaReadFile = input.workspaceMediaAccess?.readFile
             ? mediaAccess.readFile
             : undefined;

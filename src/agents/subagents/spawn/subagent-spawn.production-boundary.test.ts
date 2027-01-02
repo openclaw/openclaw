@@ -2,6 +2,7 @@
 import { installSpawnBoundaryFixture } from "./subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
+import { keepSqliteWorkersWarm } from "../../../../test/setup-removed-databases.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -78,6 +79,8 @@ async function collectFailures(failures: unknown[], ...actions: (() => unknown)[
 }
 
 registerNativePluginListCases();
+
+keepSqliteWorkersWarm({ sharedState: true });
 
 describe("recursive spawn production boundary", () => {
   const boundSpawnFixture = installSpawnBoundaryFixture();
@@ -236,6 +239,7 @@ describe("recursive spawn production boundary", () => {
       const request = {
         context: "isolated" as const,
         thinking: "low",
+        runTimeoutSeconds: 90,
         senderIsOwner: false,
         spawnedBySenderIsOwner: false,
       };
@@ -259,6 +263,7 @@ describe("recursive spawn production boundary", () => {
         sessionKey: details.childSessionKey,
         provider: "custom",
         model: "child-model",
+        prompt: expect.stringContaining("Run budget: at most 90 seconds"),
       });
       const source = expectDefined(getRpcSource(details.runId), "accepted child source");
       expect(getRpcSourceIdentity(source)).toMatchObject({

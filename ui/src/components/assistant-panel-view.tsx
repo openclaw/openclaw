@@ -1,15 +1,12 @@
-import { createMemo, Errored, For, lazy, Loading, onSettled, Show, type Accessor } from "solid-js";
+import { createMemo, Errored, For, lazy, Loading, Show, type Accessor } from "solid-js";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
-import {
-  cancelStaleChunkRecovery,
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "../app/stale-chunk-reload.ts";
+import { isStaleChunkImportError } from "../app/stale-chunk-reload.ts";
 import { resolveAgentIdentity } from "../lib/agents/display.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { projectAgentRowContext } from "../lib/reactive/agent-row-context.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../lib/reactive/platform.ts";
+import { createLazyPanelRetry } from "../pages/lazy-panel-retry.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
 import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
@@ -192,41 +189,20 @@ export function AssistantPanelView(props: {
           return (
             <Errored
               fallback={(error, reset) => {
-                let active = true;
-                const canRetry = () => active && state().shouldLoadContent();
-                async function retry() {
-                  if (!canRetry()) {
-                    return;
-                  }
-                  if (
-                    isStaleChunkImportError(error()) &&
-                    (await retryStaleChunkReloadWhenReachable({ canReload: canRetry }))
-                  ) {
-                    return;
-                  }
-                  if (canRetry()) {
-                    reset();
-                  }
-                }
-                onSettled(() => {
-                  const stale = isStaleChunkImportError(error());
-                  return () => {
-                    active = false;
-                    if (stale) {
-                      cancelStaleChunkRecovery();
-                    }
-                  };
+                const isStale = () => isStaleChunkImportError(error());
+                const onRetry = createLazyPanelRetry({
+                  shouldLoad: () => state().shouldLoadContent(),
+                  isStale,
+                  reset,
                 });
                 return (
                   <LazyViewError
                     actionLabel={t("common.retry")}
                     error={error()}
-                    stale={isStaleChunkImportError(error())}
+                    stale={isStale()}
                     subtitle={t("assistantPanel.title")}
                     onClose={() => state().setOpen(false)}
-                    onRetry={() => {
-                      void retry();
-                    }}
+                    onRetry={onRetry}
                   />
                 );
               }}

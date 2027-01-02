@@ -111,7 +111,7 @@ export class MessageInjectionPolicyMismatchError extends Error {
 }
 
 export type ReplyMessageInjectionOutcome =
-  | { status: "indeterminate"; errorMessage: string }
+  | { status: "indeterminate"; errorMessage: string; diskFull?: boolean }
   | { status: "accepted" }
   | { status: "failed"; error: Error }
   | {

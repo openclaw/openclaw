@@ -29,10 +29,20 @@ export async function prepareReplySubagentContinuation(
     provenance?.kind === "internal_system" &&
     (provenance.sourceTool === "tool_handoff" || provenance.sourceTool === "exec");
   const restart = provenance?.kind === "internal_system" && provenance.sourceTool === "restart";
+  const resent =
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    provenance.runId !== undefined;
   if (
     !turn.sessionKey ||
-    (provenance && provenance.kind !== "external_user" && !handoff && !restart) ||
-    !(entry?.spawnedBy || entry?.subagentRole || (entry?.spawnDepth ?? 0) > 0)
+    (provenance && provenance.kind !== "external_user" && !handoff && !restart && !resent) ||
+    !(
+      resent ||
+      entry?.spawnedBy ||
+      entry?.subagentRole ||
+      (entry?.spawnDepth ?? 0) > 0 ||
+      (restart && provenance.runId)
+    )
   ) {
     return;
   }
@@ -45,7 +55,7 @@ export async function prepareReplySubagentContinuation(
   const gatewayContextResolver =
     readChannelContextGatewayContextResolver(turn.sessionCtx) ??
     getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-  if (restart) {
+  if (restart || resent) {
     const registry = await import("../../agents/subagents/registry/subagent-registry.js");
     const childSessionKey = turn.sessionKey;
     try {
@@ -76,7 +86,7 @@ export async function prepareReplySubagentContinuation(
         };
       }
     } catch (error) {
-      await registry.settleRestartRetainedSubagentRun(childSessionKey);
+      await registry.settleRestartRetainedSubagentRun(childSessionKey, provenance.runId);
       throw error;
     }
     return;
@@ -88,6 +98,7 @@ export async function prepareReplySubagentContinuation(
     operatorAuthority: readPreparedRunOperatorAuthority(admission),
     runId,
     ...(handoff ? { continuesPausedTask: true as const } : { task: turn.followupRun.prompt }),
+    announceToRequester: false,
     gatewayContextResolver,
     assertCurrent,
     session: { cfg, activeSessionAgentId: turn.followupRun.run.agentId, sessionEntry: entry },

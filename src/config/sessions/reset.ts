@@ -61,5 +61,5 @@ export function resolveChannelResetConfig(params: {
     return undefined;
   }
   const key = normalizeMessageChannel(params.channel);
-  return key ? resetByChannel[key] : undefined;
+  return key && Object.hasOwn(resetByChannel, key) ? resetByChannel[key] : undefined;
 }

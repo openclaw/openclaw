@@ -113,6 +113,25 @@ const option = (value: string, label: string, disabled?: true) => ({
   ...(disabled ? { disabled } : {}),
 });
 
+it("does not recreate a missing listing from a chat default or session override", () => {
+  const beta = "xai/grok-5-beta";
+  const entry = model("grok-5-beta", "Grok 5 Beta", "xai");
+  const state = modelState({ agentDefaultModel: beta, modelOverrides: { main: beta } });
+  for (const chatModelCatalog of [[], [entry], [{ ...entry, listingValidUntil: Date.now() }]]) {
+    expect(resolveChatModelSelectState({ ...state, chatModelCatalog })).toMatchObject({
+      currentOverride: "",
+      defaultModel: "",
+      options: [],
+    });
+  }
+  const chatModelCatalog = [{ ...entry, listingValidUntil: Date.now() + 60_000 }];
+  expect(resolveChatModelSelectState({ ...state, chatModelCatalog })).toMatchObject({
+    defaultModel: beta,
+    options: [{ value: beta }],
+  });
+  expect(state.modelOverrides.main).toBe(beta);
+});
+
 it("retains disabled legacy routes with provider-disambiguated names", () => {
   expectModel(
     {

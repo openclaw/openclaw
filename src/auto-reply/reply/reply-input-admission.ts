@@ -24,10 +24,12 @@ import {
   acquireReplyOperationSessionActor,
   getReplyOperationSessionTarget,
 } from "../../sessions/session-controller.state.js";
+import { captureRunSourcePolicy } from "../../sessions/source-policy.js";
 import { bindDeferredUserTurnAdmission } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import type { RunReplyAgentParams } from "./agent-runner-core.js";
+import { resolveFollowupReplyAnchor } from "./queue/delivery-context.js";
 import { readReplyAdmissionSession } from "./reply-input-placement.js";
 
 export type PendingReplyDelivery = {
@@ -116,10 +118,13 @@ export function createReplyInputAdmission(params: {
       });
       const input = followupRun.controllerInput;
       const provenance = followupRun.run.inputProvenance;
+      const authority = followupRun.operatorAuthority;
       const recoveryStart =
-        (input?.protocolRunId &&
-          getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
-            "chat-send" &&
+        ((authority?.channelOwner ||
+          authority?.channelRecoverySource ||
+          (input?.protocolRunId &&
+            getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
+              "chat-send")) &&
           isRecoverableChatInput(provenance, entry)) ||
         (followupRun.run.internalEventExecution &&
           provenance?.kind === "internal_system" &&
@@ -128,10 +133,18 @@ export function createReplyInputAdmission(params: {
               runId: params.runId,
               sessionKey,
               entry,
-              authority: followupRun.operatorAuthority,
+              authority,
               permissionCeiling: input?.sourceAdapter?.permissionCeiling,
-              inputProvenance: provenance,
-              originatingChannel: followupRun.originatingChannel,
+              sourcePolicy: captureRunSourcePolicy(followupRun),
+              route: followupRun.recoveryRoute && {
+                ...followupRun.recoveryRoute,
+                replyToId: followupRun.run.internalEventExecution
+                  ? followupRun.run.internalEventExecution.restartRequester?.replyToId
+                  : followupRun.originatingReplyToId ||
+                      followupRun.recoveryRoute.channel !== "slack"
+                    ? undefined
+                    : resolveFollowupReplyAnchor(followupRun),
+              },
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
             })
           : undefined;

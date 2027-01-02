@@ -19,6 +19,7 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import { bindCronJobAdmittedRun, clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { admitScheduledOccurrence } from "./execution-context-admission.js";
+import { cronHostRefusal } from "./host-refusal.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { CronScheduledToolCallerOrigin } from "./scheduled-tool-policy.js";
 import { cronTestDeps } from "./service.fixture-builders.test-support.js";
@@ -382,9 +383,13 @@ it("keeps scheduled writes on the recorded account across warm cache changes", a
           },
         };
         configSnapshot.setRuntimeConfigSnapshot(roleConfig, roleConfig);
-        const denied = await invoke(undefined, { ...copy, toolsAllow: [...cap] });
+        const denied = await invoke(undefined, { ...copy, toolsAllow: [...cap] }).catch(
+          cronHostRefusal,
+        );
         expect(denied, JSON.stringify(denied)).toMatchObject({
-          kind: "error",
+          ...(refusal === "role"
+            ? { status: "error", executionStarted: false }
+            : { kind: "error" }),
           error: expect.stringContaining(refusal),
         });
         expect(handleAction).toHaveBeenCalledTimes(2);

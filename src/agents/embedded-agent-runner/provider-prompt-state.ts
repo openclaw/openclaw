@@ -130,7 +130,7 @@ export function readSettledTurnRequest(attempt: {
   const state = providerPromptStates.get(attempt.runId);
   const prepared = state && preparedRequests.get(state);
   return prepared &&
-    isToolChoiceCacheNeutral(attempt.model.api) &&
+    isToolChoiceCacheNeutral(prepared.model.api) &&
     prepared.model.provider === attempt.model.provider &&
     (prepared.model.wireModelId ?? prepared.model.id) ===
       (attempt.model.wireModelId ?? attempt.model.id)
@@ -477,7 +477,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     context: Parameters<StreamFn>[1],
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
-  finalizePayload?: (payload: Record<string, unknown>) => void;
+  finalizePayload?: (payload: Record<string, unknown>, model: Model) => void;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = checkpointSummaryRequest.getStore();
@@ -518,7 +518,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           !Array.isArray(preparedPayload)
         ) {
           // SAFETY: the guard admits a non-array request object. Replay before final policy.
-          params.finalizePayload?.(preparedPayload as Record<string, unknown>);
+          params.finalizePayload?.(preparedPayload as Record<string, unknown>, payloadModel);
           preparedRequest = { model: payloadModel, body: { ...preparedPayload } };
         }
         // Socket recovery can encode this same payload over HTTP. Only a

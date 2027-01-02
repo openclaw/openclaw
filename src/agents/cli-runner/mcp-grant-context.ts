@@ -214,6 +214,7 @@ export function buildCliMcpGrantContext(params: {
         ? { recordedInputProvenance: factoryInputProvenance }
         : {}),
     runtimePolicySessionKey,
+    sessionReadScopeKey: normalizeOptionalString(params.run.sessionReadScopeKey),
     // The grant's eventual toolsAllow can be a generated inventory. Only the
     // original run policy can explicitly preserve optional tools in Lean mode.
     localModelLeanPreserveToolNames: resolveLocalModelLeanPreserveToolNames({
@@ -291,6 +292,11 @@ export function buildCliMcpGrantContext(params: {
     ...(execOverrides ? { execOverrides } : {}),
     ...(bashElevated ? { bashElevated } : {}),
     ...(params.run.trigger ? { trigger: params.run.trigger } : {}),
+    ...(params.run.bootstrapContextRunKind === "cron" ||
+    params.run.admittedRunContext?.admissionSource !== undefined ||
+    params.run.scheduledToolPolicy !== undefined
+      ? { scheduledRun: true as const }
+      : {}),
     ...(normalizeOptionalString(params.run.approvalReviewerDeviceId)
       ? { approvalReviewerDeviceId: params.run.approvalReviewerDeviceId?.trim() }
       : {}),

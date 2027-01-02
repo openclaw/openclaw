@@ -199,6 +199,27 @@ describe("diffConfigPaths", () => {
     expect(plan.restartReasons).toEqual(changedPaths);
   });
 
+  it("restarts for a new listener but not when setup saves the defaults in use", () => {
+    const auth = { mode: "token" as const };
+    for (const [gateway, reasons] of [
+      [{ auth, port: 18789, tailscale: { mode: "off" } }, []],
+      [{ auth, port: 19001, tailscale: { mode: "off" } }, ["gateway.port"]],
+      [{ auth, port: 18789, tailscale: { mode: "serve" } }, ["gateway.tailscale"]],
+      [{ auth, tailscale: { mode: "off", preserveFunnel: true } }, ["gateway.tailscale"]],
+      [{ auth: { ...auth, token: "first-saved" }, port: 18789 }, []],
+    ] as const) {
+      const previousConfig = { gateway: { auth } };
+      const candidateConfig = { gateway };
+      const paths = diffGatewayReloadPaths(
+        previousConfig,
+        candidateConfig,
+        listConfigReloadRefinementPrefixes(),
+      );
+      const plan = buildGatewayReloadPlan(paths, { previousConfig, candidateConfig });
+      expect(plan.restartReasons).toEqual(reasons);
+    }
+  });
+
   it("reloads only changed Talk speech owners", () => {
     const configure = (provider: string, model?: string) => ({
       talk: { providers: { [provider]: { model } } },
@@ -2475,6 +2496,7 @@ describe("startGatewayConfigReloader", () => {
       const releaseNext = createDeferred();
       const drainCounts: number[] = [];
       const drainHolders: string[][] = [];
+      let firstDrainHolders: string[] | undefined;
       const { clock, scheduler } = createConfigReloadTestClock();
       let persisted = snapshotOf(initial, "initial");
       let needsFirstRetry = retryActive;
@@ -2489,6 +2511,7 @@ describe("startGatewayConfigReloader", () => {
             }
             firstEntered.resolve();
             await releaseFirst.promise;
+            firstDrainHolders = getActiveGatewayRootWorkHolders({ excludeCurrent: true });
             if (boundary === "active-superseded") {
               throw new GatewayConfigReloadSupersededError();
             }
@@ -2615,6 +2638,9 @@ describe("startGatewayConfigReloader", () => {
           await expect(newer.result).resolves.toBe(outcome === "failed" ? "failed" : "applied");
         }
         expect(harness.onRestart).not.toHaveBeenCalled();
+        if (firstRun) {
+          expect(firstDrainHolders).toEqual(["unrelated-turn"]);
+        }
         expect(drainCounts).toEqual(outcome === "invalid" ? [] : [1]);
         expect(drainHolders).toEqual(outcome === "invalid" ? [] : [["unrelated-turn"]]);
         expect(getActiveGatewayRootWorkCount()).toBe(1);

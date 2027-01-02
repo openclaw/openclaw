@@ -93,7 +93,6 @@ async function measureSessionsSearch<T>(
           visibilityMs: Math.round(timing.visibilityMs ?? 0),
           admissionMs: Math.round(timing.admissionMs ?? 0),
           workerMs: Math.round(timing.workerMs ?? 0),
-          indexStatusMs: Math.round(timing.indexStatusMs ?? 0),
         });
       } catch {}
     }

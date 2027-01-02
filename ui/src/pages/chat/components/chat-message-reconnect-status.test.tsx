@@ -9,10 +9,19 @@ import { createUserMessage } from "./chat-message.test-support.ts";
 
 const harness = createChatMessageHarness();
 
+const waiting = {
+  connected: true,
+  admissionPending: true,
+  label: "Waiting for confirmation",
+  discard: false,
+} as const;
+
 it.each([
+  { ...waiting, state: "waiting-reconnect", attempts: 1 },
   { state: "waiting-reconnect", attempts: 1, connected: true, label: "Restoring…", discard: false },
   { state: "submitting", attempts: 1, connected: true, label: "Restoring…", discard: false },
   { state: "sending", attempts: 2, connected: true, label: undefined, discard: false },
+  { ...waiting, state: "sending", attempts: 2 },
   {
     state: "waiting-reconnect",
     attempts: 0,
@@ -41,12 +50,14 @@ it.each([
   { state: "failed", attempts: 1, connected: true, label: "Not sent", discard: true },
 ] as const)(
   "shows $label for $state after $attempts attempts (connected=$connected)",
-  ({ state, attempts, connected, label, discard }) => {
+  (scenario) => {
+    const { state, attempts, connected, label, discard } = scenario;
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
     });
     const item = queued("question", "Question", 1_000, state, {
+      admissionPending: "admissionPending" in scenario ? scenario.admissionPending : undefined,
       sendAttempts: attempts,
       sendRunId: "original-run",
     });

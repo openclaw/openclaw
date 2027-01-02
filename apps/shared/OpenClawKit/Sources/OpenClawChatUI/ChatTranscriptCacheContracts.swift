@@ -60,7 +60,7 @@ public struct OpenClawChatOutboxScope: Hashable, Sendable {
 /// Persisted branch ownership captured before bootstrap can advance the transcript tip.
 public struct OpenClawChatOutboxBranchState: Equatable, Sendable {
     public let epoch: Int
-    public let lastActiveLeafEntryID: String?
+    public internal(set) var lastActiveLeafEntryID: String?
     public let hadPendingCommands: Bool
     var hasPendingSteer = false
     public let switchPendingSince: TimeInterval?
@@ -217,6 +217,19 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         self.attemptVersion = attemptVersion
         self.retryCount = retryCount
         self.lastError = lastError
+    }
+}
+
+extension OpenClawChatOutboxCommand {
+    var startsConversation: Bool {
+        self.newChatSettings != nil ||
+            ([.sending, .awaitingConfirmation].contains(self.status) && Self.resetsConversation(self.text))
+    }
+
+    static func resetsConversation(_ text: String) -> Bool {
+        text.range(
+            of: #"^\s*/(new|reset(?!(@[^\s:]+)?(\s*:)?\s*soft(\s|$)))(?![^\s:@])"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 

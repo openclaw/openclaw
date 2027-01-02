@@ -801,6 +801,20 @@ it("does not seed undo with a native snapshot the selection did not replace", ()
   expect(typed.raw()).toBe("@al");
 });
 
+it("rejects recorded native steps that end in a different draft", () => {
+  const selection = { start: 0, end: 0, direction: "none" } as const;
+  const mounted = fixture("chat", "new draft", 230, [], (input, mentions) =>
+    mountMentionComposerEditor(input, mentions, undefined, {
+      value: "",
+      mentions: [],
+      selection,
+      steps: [{ value: "already sent", selection }],
+    }),
+  );
+  expect(undo(mounted.view)).toBe(false);
+  expect(mounted.raw()).toBe("new draft");
+});
+
 it("retains one mention theme across Chat and New editor lifetimes", async () => {
   const styles = () =>
     Array.from(document.head.querySelectorAll("style"))

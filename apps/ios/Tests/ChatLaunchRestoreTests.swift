@@ -163,6 +163,43 @@ struct ChatLaunchRestoreTests {
         #expect(try await databases.cacheQueue.read { try Int.fetchOne($0, sql: "SELECT 1") } == 1)
     }
 
+    @Test @MainActor func `first active scene after launch restore skips duplicate removal pass`() async throws {
+        try await self.withSavedChat { app, _ in
+            let restore = try #require(app.beginChatLaunchRestore())
+            app.finishChatLaunchRestore(restore, within: .seconds(10))
+            let databases = try #require(await app.prepareClientDatabases())
+            let removalReads = Mutex(0)
+            try await databases.stateQueue.write { db in
+                db.trace { @Sendable event in
+                    if case let .statement(statement) = event,
+                       statement.sql.contains("FROM forgotten_gateways")
+                    {
+                        removalReads.withLock { $0 += 1 }
+                    }
+                }
+            }
+            defer {
+                Task { try? await databases.stateQueue.write { $0.trace(nil) } }
+            }
+
+            app.setScenePhase(.active)
+            #expect(removalReads.withLock { $0 } == 0)
+
+            app.setScenePhase(.background)
+            app.setScenePhase(.active)
+            #expect(removalReads.withLock { $0 } == 1)
+
+            // An unfinished removal left pending by startup still retries on activation.
+            try databases.stageGatewayRemoval(gatewayID: "gw-unfinished")
+            databases.resolvePendingGatewayRemovals(
+                registeredGatewayIDs: ["gw-unfinished"], excludingActiveGatewayIDs: ["gw-unfinished"])
+            #expect(databases.hasUnfinishedGatewayRemovals)
+            databases.resolvePendingGatewayRemovals(registeredGatewayIDs: ["gw-unfinished"])
+            #expect(!databases.hasUnfinishedGatewayRemovals)
+            app.setScenePhase(.background)
+        }
+    }
+
     @Test @MainActor func `the first frame gets only the rows that fill the screen`() {
         let messages = (0..<200).map { index in
             OpenClawChatMessage(

@@ -198,11 +198,12 @@ function createReplyDeliverer(
       },
       observe: async (part) => {
         const { messageId, plainText } = part;
+        const { text: _text, entities: _entities, ...message } = part.result;
         if (config.thread?.id !== undefined) {
           await reportAcceptedPart(part);
         }
         await recordMessageId(messageId);
-        await replyProgress.promptContext?.accept({ messageId, text: plainText });
+        await replyProgress.promptContext?.accept({ messageId, message, text: plainText });
       },
     });
   }

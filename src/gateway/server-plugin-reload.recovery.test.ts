@@ -398,6 +398,43 @@ it("serves retained tools during quiescence and restores fresh calls after drain
   }
 });
 
+it.each([false, true])(
+  "keeps a file-snapshot predecessor when its candidate fails to register (overlap %s)",
+  async (generationOverlap) => {
+    let bytes = 100;
+    const snapshots: string[] = [];
+    const fixture = await createRecoveryFixture({
+      generationOverlap,
+      abortOnCandidateStart: false,
+      registerFirst() {
+        if (bytes > 16_384) {
+          throw new Error("instruction file 1 could not be loaded");
+        }
+        snapshots.push(`${bytes} bytes`);
+      },
+    });
+    const predecessor = pluginInstance(fixture.registryOwner.registry);
+    bytes = 21_000;
+    const failure = await fixture.reload().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ details: { committed: false } });
+    expect(String(failure)).toContain("instruction file 1 could not be loaded");
+    if (!generationOverlap) {
+      expect(String(failure)).toContain("previous instance could not be restored");
+      expect(() => predecessor.run(() => "stale")).toThrow("reloaded or disabled");
+      return;
+    }
+    expect(String(failure)).not.toContain("could not be restored");
+    expect(failure).not.toMatchObject({ details: { runtimeRestorationFailed: true } });
+    expect(pluginInstance(fixture.registryOwner.registry)).toBe(predecessor);
+    expect(predecessor.run(() => "kept")).toBe("kept");
+    expect(snapshots).toEqual(["100 bytes"]);
+    bytes = 200;
+    await fixture.reload();
+    expect(snapshots).toEqual(["100 bytes", "200 bytes"]);
+    expect(pluginInstance(fixture.registryOwner.registry)).not.toBe(predecessor);
+  },
+);
+
 it("settles captured rollback custody but cancels before draining the live plugin", async () => {
   const controller = new AbortController();
   const started = createDeferredCore();
@@ -713,6 +750,67 @@ it("refreshes only native command channels when an unrelated plugin reloads", as
   await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
   expect(starts).toEqual(["plain", "native", "native"]);
   await expect(runRetained()).resolves.toEqual({ text: "ok" });
+});
+
+async function reloadWithChatPlugin(
+  plugins: NonNullable<OpenClawConfig["plugins"]>,
+  installedBefore = false,
+) {
+  const chatPlugin = (id: string, channel: string) => ({
+    id,
+    origin: "global" as const,
+    channels: [channel],
+    enabledByDefault: false,
+  });
+  const metadata = (withChat: boolean) =>
+    Object.assign(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: "first" },
+          { id: "sibling" },
+          chatPlugin("old-plugin", "old-chat"),
+          ...(withChat ? [chatPlugin("chat-plugin", "new-chat")] : []),
+        ],
+      }),
+      { discovery: { candidates: [], diagnostics: [] } },
+    );
+  mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(() => metadata(true));
+  const fixture = await createRecoveryFixture({
+    abortOnCandidateStart: false,
+    config: {
+      channels: { "new-chat": { enabled: true }, "old-chat": { enabled: true } },
+      plugins,
+    },
+    pluginMetadataSnapshot: metadata(installedBefore),
+  });
+  await fixture.reload();
+  await fixture.reload();
+  return mocks.log.warn.mock.calls
+    .flat()
+    .filter((message) => String(message).includes("configured channel warning"));
+}
+
+it.each([
+  {
+    state: "is not enabled",
+    plugins: {},
+    fix: "Add plugins.entries.chat-plugin.enabled=true.",
+  },
+  {
+    state: "is missing from plugins.allow",
+    plugins: { allow: ["first", "sibling"] },
+    fix: 'Include "chat-plugin" in plugins.allow.',
+  },
+])("says once how to turn on a new channel plugin that $state", async ({ plugins, fix }) => {
+  expect(await reloadWithChatPlugin(plugins)).toEqual([expect.stringContaining(fix)]);
+});
+
+it.each([
+  { state: "is disabled", plugins: { entries: { "chat-plugin": { enabled: false } } } },
+  { state: "is denied", plugins: { deny: ["chat-plugin"] } },
+  { state: "was installed before", plugins: {}, installedBefore: true },
+])("adds no advice for a channel plugin that $state", async ({ plugins, installedBefore }) => {
+  expect(await reloadWithChatPlugin(plugins, installedBefore)).toEqual([]);
 });
 
 it("keeps cold accounts isolated while replacing their plugin and healthy accounts", () =>

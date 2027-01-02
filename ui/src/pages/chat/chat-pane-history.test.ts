@@ -44,7 +44,7 @@ import {
   type ChatSessionSnapshot,
   readChatSessionSnapshot,
 } from "./session-message-cache.ts";
-import { createSnapshotRecord } from "./session-snapshot-record.ts";
+import { createSnapshotRecord } from "./session-snapshot-projection.ts";
 import { agentEvent } from "./tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -80,9 +80,9 @@ function expectOlderRequest(
     "chat.history",
     {
       sessionKey,
-      limit: 1000,
+      limit: 200,
       maxBytes: 3 * 1024 * 1024,
-      toolResultMaxChars: 2_000,
+      toolResultMaxChars: 512,
       cursor: `older-${offset}`,
     },
     { signal: expect.any(AbortSignal) },
@@ -636,7 +636,7 @@ it("keeps a failed older load blocked across layout and retry-boundary scrolling
   const { pane, thread, request, scrollToOffset } = historyPane(
     Promise.reject(new Error("history unavailable")),
   );
-  pane.transcriptScrollTop = 500;
+  pane.transcriptEndDistance = 1_000;
   const event = new Event("scroll");
   Object.defineProperty(event, "target", { value: thread });
 
@@ -890,10 +890,10 @@ it("loads another short page only after the reader continues upward", () => {
   const thread = appendChatThread(pane, { scrollHeight: 900, clientHeight: 600, scrollTop: 300 });
   const load = vi.spyOn(pane, "loadOlderMessages").mockResolvedValue(true);
   const scroll = scrollTo(pane, thread);
-  pane.transcriptScrollTop = 300;
+  pane.transcriptEndDistance = 0;
   scroll(200);
   expect(load).toHaveBeenCalledExactlyOnceWith(true);
-  const maintenance = vi.spyOn(pane.transcript, "isMaintenanceScroll", "get");
+  const maintenance = vi.spyOn(pane.transcript, "isProgrammaticScroll", "get");
   maintenance.mockReturnValue(true);
   for (const top of [260, 180, 220]) {
     scroll(top);
@@ -933,7 +933,7 @@ it.each(["initial placement", "programmatic reveal"])(
       placement === "programmatic reveal",
     );
     const thread = appendChatThread(pane, { scrollTop: 80 });
-    pane.transcriptScrollTop = 100;
+    pane.transcriptEndDistance = 1_400;
     const event = new Event("scroll");
     Object.defineProperty(event, "target", { value: thread });
     pane.handleTranscriptScroll(event);
@@ -984,7 +984,7 @@ it("keeps offset-only scrolling on the normal history edge", async () => {
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, { scrollHeight: 4_000, clientHeight: 600 });
   const scroll = scrollTo(pane, thread);
-  pane.transcriptScrollTop = 1_400;
+  pane.transcriptEndDistance = 2_000;
   scroll(1_300);
   expect(request).not.toHaveBeenCalled();
   scroll(1_200);
@@ -1121,10 +1121,46 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   scroll(1_250);
   expect(request).toHaveBeenCalledOnce();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
-  vi.spyOn(pane.transcript, "isMaintenanceScroll", "get").mockReturnValue(true);
+  vi.spyOn(pane.transcript, "isProgrammaticScroll", "get").mockReturnValue(true);
   scroll(0);
   await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
   expect(request).toHaveBeenCalledOnce();
+});
+
+it("starts backscroll with a smaller compact-preview page, grows continuations, and keeps search bulk", async () => {
+  const later = createDeferred<ChatHistoryResult>();
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(historyPage([1199, 1200], pagination(1202, 202)))
+    .mockReturnValueOnce(later.promise)
+    .mockResolvedValueOnce(historyPage([1195, 1196], pagination(1202)));
+  const { pane, state } = createNativeShowEarlierPane(request, 1201);
+  await pane.loadOlderMessages();
+  expect(request.mock.calls.map(([, params]) => params)).toMatchObject([
+    { cursor: "older-2", limit: 200, maxBytes: 3 * 1024 * 1024, toolResultMaxChars: 512 },
+    { cursor: "older-202", limit: 1000, maxBytes: 3 * 1024 * 1024, toolResultMaxChars: 512 },
+  ]);
+  const first = pane.loadOlderMessages();
+  const second = pane.loadOlderMessages();
+  later.resolve(historyPage([1197, 1198], pagination(1202)));
+  await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1197, 1198, 1199, 1200, 1201, 1202]);
+  await expect(pane.loadOlderMessages()).resolves.toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  state.chatHistoryPagination = pagination(1202, 402);
+  await expect(pane.loadOlderMessages(false)).resolves.toBe(true);
+  expect(request).toHaveBeenNthCalledWith(
+    3,
+    "chat.history",
+    {
+      sessionKey: state.sessionKey,
+      cursor: "older-402",
+      limit: 1000,
+      maxBytes: 3 * 1024 * 1024,
+      toolResultMaxChars: 2_000,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
 });
 
 it("reuses a staged page after an incremental refresh", async () => {

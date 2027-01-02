@@ -21,15 +21,8 @@ This page lists the commands. To choose a method and plan recovery, see [Backups
 openclaw backup create --verify
 openclaw backup create --dry-run --json
 openclaw backup create --to offsite --keep-daily 7 --keep-weekly 4 --keep-monthly 12
-openclaw backup list --from offsite
 openclaw backup verify ./2026-03-09T08-00-00.000+08-00-openclaw-backup.tar.gz
 openclaw backup restore --from offsite latest --target ./restored-openclaw
-openclaw backup sqlite create --agent main --repository ~/Backups/openclaw-sqlite
-openclaw backup sqlite list --repository ~/Backups/openclaw-sqlite
-openclaw backup git create --repository ~/Backups/openclaw-git --all --push
-openclaw backup enable --to offsite --every 24h --keep-daily 7
-openclaw backup disable
-openclaw backup record --status ok --target host-restic --bytes 1048576
 ```
 
 `create`, `list`, `verify`, `restore`, `record`, `cleanup-postgres` and the `sqlite` commands accept `--json`.
@@ -40,7 +33,6 @@ With [server recovery captures](/gateway/postgresql#doctor-capture-retention), o
 
 ```bash
 openclaw backup cleanup-postgres --dry-run
-openclaw backup cleanup-postgres --dry-run --json
 ```
 
 Preview lists IDs, stores, ages, sizes and protection reasons. It reports stores outside the state directory but excludes their copies. Verification can take time. Estimated reclaimable bytes include tables and indexes, not guaranteed free space.
@@ -179,6 +171,7 @@ The newest backup always stays. For backups from the same second, the current up
 ### List and verify remote archives
 
 ```bash
+openclaw backup list --from offsite
 openclaw backup list --from offsite --namespace gateway --json
 openclaw backup verify --from offsite --namespace gateway latest
 ```
@@ -198,7 +191,6 @@ openclaw backup restore <archive.tar.gz> --target <fresh-directory>
 | `--namespace <name>`               | Namespace. Default: the hostname.                                                          |
 | `--local-companion`                | Restore a local companion checkpoint.                                                      |
 | `--postgres-connection-env <name>` | Import PostgreSQL through the connection string in this variable instead of the archive's. |
-| `--json`                           | Output JSON.                                                                               |
 
 Restore verifies the archive and never overwrites your live installation. PostgreSQL stores are imported into new namespaces, so the connection secret must be available. After `--postgres-connection-env`, update the connection in the restored config before you use it. To test a restore while the source Gateway runs, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill).
 
@@ -207,7 +199,7 @@ Restoring takes the whole installation back in time.
 
 - Messaging channels, especially WhatsApp, can lose sync and need to be linked again.
 - Approvals and delivery records also go back. Review pending approvals before you start the Gateway.
-- Plugin dependencies are not in the archive. Run `openclaw plugins update <id>`, or reinstall with `openclaw plugins install <spec> --force`.
+- Plugin dependencies are not in the archive. Reinstall them as listed in [Omitted paths](#omitted-paths).
 </Warning>
 
 To activate it, stop the Gateway, move the restored state into place or set `OPENCLAW_STATE_DIR`, put custom agent directories back as listed in `manifest.json`, and run `openclaw doctor`. See [Restore a full archive](/install/backups#restore-a-full-archive).
@@ -217,6 +209,7 @@ To activate it, stop the Gateway, move the restored state into place or set `OPE
 ```bash
 openclaw backup sqlite create --global --repository <dir>
 openclaw backup sqlite create --agent <id> --repository <dir>
+openclaw backup sqlite list --repository <dir>
 openclaw backup sqlite verify <snapshot-directory> [--scratch <private-dir>]
 openclaw backup sqlite restore <snapshot-directory> --target <new-database-path>
 ```
@@ -271,6 +264,7 @@ Git history is permanent. Without `--exclude-secrets`, it contains your credenti
 openclaw backup enable --to offsite --every 24h --keep-daily 7 --keep-weekly 4 --keep-monthly 12
 openclaw backup enable --repository ~/Backups/openclaw-git --every 24h --push
 openclaw backup disable --offsite
+openclaw backup disable
 ```
 
 | Option                                            | Mode    | Meaning                                               |
@@ -301,6 +295,7 @@ Running `enable` again replaces the schedule and any changes you made with `cron
 If you back up with another tool, record its result so that OpenClaw can show it:
 
 ```bash
+openclaw backup record --status ok --target host-restic --bytes 1048576
 openclaw backup record --status failed --target host-restic --error "Backup destination unavailable"
 ```
 

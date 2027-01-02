@@ -10,6 +10,8 @@ import {
   prepareSqliteQueryTakeFirstSync,
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { readSqliteImageSizeBytes } from "../infra/sqlite-schema-catalog.js";
+import { configureSqliteTemporarySnapshotReadCache } from "../infra/sqlite-snapshot.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
@@ -77,6 +79,7 @@ export class CliSessionHistoryIndex {
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
   count = 0;
+  fileBytes = 0;
 
   constructor() {
     this.database = openNodeSqliteDatabase("");
@@ -527,6 +530,8 @@ export class CliSessionHistoryIndex {
       });
     }
     this.count = order.length;
+    configureSqliteTemporarySnapshotReadCache(this.database);
+    this.fileBytes = readSqliteImageSizeBytes(this.database);
   }
 
   get importedCount(): number {

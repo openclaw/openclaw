@@ -205,7 +205,7 @@ describe("prepareChatSendUserTurn", () => {
     { name: "sent by the CLI", request: { clientInfo: createClientInfo() }, typed: false },
   ] as const)(
     "marks a message $name as typed in a chat window only when it was",
-    ({ request, typed }) => {
+    ({ name, request, typed }) => {
       const prepared = prepareTurn({
         request: {
           clientInfo: createClientInfo({
@@ -216,6 +216,8 @@ describe("prepareChatSendUserTurn", () => {
         },
       });
       expect(prepared.ctx.TypedInChatWindow).toBe(typed ? true : undefined);
+      const joins = name === "typed in the Control UI";
+      expect(prepared.ctx.MayJoinPeerRun).toBe(joins ? true : undefined);
     },
   );
 

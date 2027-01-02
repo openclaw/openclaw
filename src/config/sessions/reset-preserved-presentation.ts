@@ -15,5 +15,6 @@ export function preserveResetSessionPresentation(entry: SessionEntry | undefined
     pinnedAt: entry?.pinnedAt,
     sidebarRoot: entry?.sidebarRoot,
     $sidebarParentKey: entry?.$sidebarParentKey,
+    $reportsToParent: entry?.$reportsToParent,
   };
 }

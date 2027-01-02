@@ -18,7 +18,10 @@ import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-respon
 import { prepareResponsesTools } from "../providers/openai-responses-tools.js";
 import { reconcileOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { hasResponsesWebSearchTool } from "../providers/openai-web-search-tools.js";
-import { clampMaxTokensToModel } from "../providers/simple-options.js";
+import {
+  clampMaxTokensToModel,
+  resolvePositiveModelMaxTokens,
+} from "../providers/simple-options.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { hasMutableModelPayloadHook } from "./model-request-body.js";
 import { usesNativeOpenAICodexResponsesBackend } from "./openai-completions-compat.js";
@@ -217,8 +220,12 @@ export function resolveResponsesMaxTokens(
   model: Model,
   options?: Pick<OpenAIResponsesOptions, "maxTokens">,
 ) {
-  const limit = options?.maxTokens || model.maxTokens;
-  return limit ? clampMaxTokensToModel(model, Math.max(limit, 16)) : undefined;
+  const requested = options?.maxTokens;
+  if (requested) {
+    return clampMaxTokensToModel(model, Math.max(requested, 16));
+  }
+  const modelMaxTokens = resolvePositiveModelMaxTokens(model.maxTokens);
+  return modelMaxTokens === undefined ? undefined : Math.max(1, modelMaxTokens);
 }
 
 export function buildOpenAIResponsesParams(

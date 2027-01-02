@@ -4,19 +4,23 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { SessionEntryCommitContext } from "../../config/sessions/session-accessor.types.js";
-import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { archiveSubagentDescendants } from "../../config/sessions/session-subagent-archive.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { disableCronJobsBoundToSessions } from "../../cron/job-session-bindings.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import {
+  reorderSessionControllerInputs,
+  resumeSessionControllerMailboxes,
+} from "../../sessions/session-controller.mailbox.js";
 import { triggerSessionPatchHook } from "../session-patch-hooks.js";
-import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { registerCommittedSessionCategory } from "./session-create-category.js";
+import { reconcileSessionAutomations } from "./sessions-automation-lifecycle.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 import { persistSessionPatchModelSelection } from "./sessions-patch-model-selection.js";
 import type { GroupAdmissionResult } from "./sessions-patch-types.js";
 import { sessionLog } from "./sessions-shared.js";
+import { archiveSideChats, restoreSideChats } from "./sessions-side-chats.js";
 import type { GatewayRequestContext, SessionMutationAuthorization } from "./types.js";
 
 export async function publishSessionPatchEffects(params: {
@@ -33,6 +37,7 @@ export async function publishSessionPatchEffects(params: {
     assertCurrent: () => void;
     target: {
       canonicalKey: string;
+      rowAlreadyPublished?: true;
       fullPatch: SessionsPatchParams;
       initialEntry?: SessionEntry;
       requestedAgentId?: string;
@@ -51,6 +56,17 @@ export async function publishSessionPatchEffects(params: {
       sessionKey: target.canonicalKey,
       patch: target.fullPatch,
     });
+    const controllerTarget = captureSessionTarget({
+      storeScope: target.storePath,
+      sessionKey: target.canonicalKey,
+      agentId: target.targetAgentId,
+    });
+    if (target.fullPatch.queueOrder) {
+      reorderSessionControllerInputs(controllerTarget, target.fullPatch.queueOrder);
+    }
+    if (target.fullPatch.queuePausedAt === null) {
+      resumeSessionControllerMailboxes(controllerTarget);
+    }
     persistSessionPatchModelSelection({
       cfg: params.cfg,
       callerScopes: params.callerScopes,
@@ -75,7 +91,9 @@ export async function publishSessionPatchEffects(params: {
       },
       {
         accessChanged,
-        ...(target.fullPatch.archived === true ? { rowAlreadyPublished: true } : {}),
+        ...(target.fullPatch.archived === true || (target.rowAlreadyPublished && !accessChanged)
+          ? { rowAlreadyPublished: true }
+          : {}),
       },
     );
     if (target.accessProgramChange) {
@@ -100,9 +118,19 @@ export async function publishSessionPatchEffects(params: {
         reason: target.fullPatch.archived ? "archive" : "unarchive",
       });
     }
+    const mainChat = {
+      agentId: target.targetAgentId,
+      sessionKey: target.canonicalKey,
+      storePath: target.storePath,
+    };
+    const previouslyArchivedAt = target.initialEntry?.archivedAt;
+    if (target.fullPatch.archived === false && previouslyArchivedAt !== undefined) {
+      void restoreSideChats(params.context, mainChat);
+    }
     if (target.fullPatch.archived === true) {
       archivedSessions.set(target.canonicalKey, item);
-      if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
+      if (entry.archivedAt !== undefined && previouslyArchivedAt === undefined) {
+        void archiveSideChats(params.context, mainChat, params.callerCanManageCron);
         try {
           await archiveSubagentDescendants({
             cfg: params.cfg,
@@ -124,81 +152,30 @@ export async function publishSessionPatchEffects(params: {
   }
 
   let automationPause: SessionsPatchResult["automationPause"];
-  if (archivedSessions.size && !params.callerCanManageCron) {
-    automationPause = { status: "skipped", reason: "requires-admin" };
-  } else if (archivedSessions.size) {
+  if (archivedSessions.size) {
     const timing = params.diagnostics?.scope("cronEffects");
-    const releases: Array<() => void> = [];
     try {
-      const guards = new Map<string, () => void>();
-      const prepareGuard = async (sessionKey: string) => {
-        const cached = guards.get(sessionKey);
-        if (cached) {
-          return cached;
-        }
-        const { target, entry, assertCurrent } = archivedSessions.get(sessionKey)!;
-        const address = { sessionKey, agentId: target.targetAgentId };
-        const admitted = params.readSessionSharing;
-        const fallback = admitted
-          ? undefined
-          : await prepareSessionMutationFacts({ cfg: params.cfg, ...address, allowMissing: true });
-        if (fallback) {
-          releases.push(fallback.release);
-        }
-        const { sessionId, lifecycleRevision, archivedAt } = entry;
-        const guard = () => {
-          assertCurrent();
-          const current = admitted
-            ? admitted(address).target
-            : fallback?.readCurrent(params.context.getRuntimeConfig()).target;
-          if (
-            !current ||
-            current.canonicalKey !== sessionKey ||
-            current.agentId !== target.targetAgentId ||
-            current.storePath !== target.storePath ||
-            !isSameSessionOccurrence({ sessionId, lifecycleRevision }, current.entry) ||
-            archivedAt === undefined ||
-            current.entry.archivedAt !== archivedAt
-          ) {
-            throw new Error("Session changed during automation pause");
-          }
-        };
-        guards.set(sessionKey, guard);
-        return guard;
-      };
-      const { paused, retired, skipped, failures } = await disableCronJobsBoundToSessions({
-        cron: params.context.cron,
+      automationPause = await reconcileSessionAutomations({
+        action: "archive",
         cfg: params.cfg,
+        context: params.context,
+        callerCanManageCron: params.callerCanManageCron,
+        readSessionSharing: params.readSessionSharing,
         sessions: new Map(
-          [...archivedSessions].map(([key, { target, entry }]) => [
+          [...archivedSessions].map(([key, { target, entry, assertCurrent }]) => [
             key,
             {
               agentId: target.targetAgentId,
+              storePath: target.storePath,
               sessionId: entry.sessionId,
               lifecycleRevision: entry.lifecycleRevision,
+              archivedAt: entry.archivedAt,
+              assertCurrent,
             },
           ]),
         ),
-        prepareGuard,
       });
-      const counts = { paused, ...(retired ? { retired } : {}) };
-      if (failures) {
-        automationPause = { status: "failed", reason: "update", ...counts, skipped, failures };
-        sessionLog.warn(
-          `sessions.patch: failed to pause ${failures.enabled + failures.disabled + failures.unknown} automation(s)`,
-        );
-      } else if (skipped) {
-        automationPause = { status: "skipped", reason: "changed", ...counts, skipped };
-      } else {
-        automationPause = { status: "completed", ...counts };
-      }
-    } catch {
-      automationPause = { status: "failed", reason: "list" };
-      sessionLog.warn("sessions.patch: failed to list automations for archived sessions");
     } finally {
-      for (const release of releases) {
-        release();
-      }
       timing?.finish();
     }
   }

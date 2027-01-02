@@ -2,6 +2,7 @@ import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdow
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
+import { readOperatorRefusalCause } from "../../../../src/gateway/operator-refusal.js";
 import type {
   CronCompactJob,
   CronJob,
@@ -659,7 +660,14 @@ function Run(props: {
       ? (formatDurationCompact(props.entry.durationMs) ??
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
-  const error = () => formatUiExternalText(props.entry.error);
+  const error = () => {
+    const cause = readOperatorRefusalCause(props.entry.error);
+    return cause === "channel-access-ended"
+      ? t("cron.owner.channelRun")
+      : cause === "sign-in-ended"
+        ? t("cron.owner.signInRun")
+        : formatUiExternalText(props.entry.error);
+  };
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
     return text === error() ? "" : text;
