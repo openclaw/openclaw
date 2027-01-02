@@ -539,6 +539,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.AGENT_KIND,
       GATEWAY_CLIENT_CAPS.APPROVALS,
       GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE,
+      GATEWAY_CLIENT_CAPS.APPROVAL_GRANT_DIRECTORY_DISPLAY,
       GATEWAY_CLIENT_CAPS.TEMPLATE_GREETING_PENDING,
       GATEWAY_CLIENT_CAPS.TEMPLATE_SCRIPTS,
       GATEWAY_CLIENT_CAPS.TERMINAL_OFFSET_SEQ,
@@ -606,6 +607,9 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       createClient({ clientName: "openclaw-browser-copilot" }),
     );
     expect(connectFrame.params.client.id).toBe("openclaw-browser-copilot");
+    expect(connectFrame.params.caps).not.toContain(
+      GATEWAY_CLIENT_CAPS.APPROVAL_GRANT_DIRECTORY_DISPLAY,
+    );
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
   });
 

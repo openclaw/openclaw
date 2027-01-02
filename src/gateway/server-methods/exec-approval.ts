@@ -3,6 +3,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateExecApprovalGetParams,
@@ -94,6 +99,22 @@ type ExecApprovalIosPushDelivery = NonNullable<
   GatewayRequestContext["execApprovalIosPushDelivery"]
 >;
 
+function grantDirectoryPreview(text: string, differences: Set<number>, budget: number) {
+  const offsets = differences.size ? [...differences].toSorted((a, b) => a - b) : [0];
+  const width = Math.max(1, Math.floor(budget / offsets.length) - 1);
+  let preview = "";
+  let end = 0;
+  for (const offset of offsets) {
+    const start = Math.max(0, Math.min(offset - Math.floor(width / 3), text.length - width));
+    if (start > end) {
+      preview += "…";
+    }
+    preview += sliceUtf16Safe(text, Math.max(start, end), start + width);
+    end = start + width;
+  }
+  return sliceUtf16Safe(preview, 0, budget);
+}
+
 function grantDirectoryLabels(paths: string[]) {
   const labels = new Map<string, string>();
   const long: { path: string; text: string }[] = [];
@@ -106,19 +127,22 @@ function grantDirectoryLabels(paths: string[]) {
     }
   }
   long.sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
-  const budget = 480;
+  const shared = long.slice(1).map(({ text }, i) => commonPrefixLength(long[i]?.text ?? "", text));
   for (const [index, { path, text }] of long.entries()) {
-    const difference = Math.max(
-      commonPrefixLength(text, long[index - 1]?.text ?? ""),
-      commonPrefixLength(text, long[index + 1]?.text ?? ""),
-    );
-    const start = Math.max(0, Math.min(difference - 96, text.length - budget));
-    const preview = sliceUtf16Safe(text, start, start + budget);
-    const id = sha256Hex(JSON.stringify(path)).slice(0, 16);
-    labels.set(
-      path,
-      `${start ? "…" : ""}${preview}${start + budget < text.length ? "…" : ""} …#${id}`,
-    );
+    const differences = new Set<number>();
+    for (const step of [-1, 1]) {
+      let common = text.length;
+      for (let i = step < 0 ? index - 1 : index; i >= 0 && i < shared.length; i += step) {
+        common = Math.min(common, shared[i] ?? 0);
+        differences.add(common);
+        if (common === 0) {
+          break;
+        }
+      }
+    }
+    const suffix = ` …#${sha256Hex(JSON.stringify(path)).slice(0, 16)}`;
+    const preview = grantDirectoryPreview(text, differences, 512 - suffix.length);
+    labels.set(path, preview + suffix);
   }
   return labels;
 }
@@ -551,9 +575,12 @@ export function createExecApprovalHandlers(
       const operations = records.map((grant) =>
         parseCronExecOperationBinding(grant.operationBinding),
       );
-      const directories = grantDirectoryLabels(
-        operations.flatMap((op) => (op?.cwd ? [op.cwd] : [])),
-      );
+      const connect = options.client?.connect;
+      const directories =
+        isControlUiClient(connect?.client) &&
+        hasGatewayClientCap(connect?.caps, GATEWAY_CLIENT_CAPS.APPROVAL_GRANT_DIRECTORY_DISPLAY)
+          ? grantDirectoryLabels(operations.flatMap((op) => (op?.cwd ? [op.cwd] : [])))
+          : undefined;
       const grants = records.map((grant, index) => {
         const operation = operations[index];
         return {
@@ -563,7 +590,9 @@ export function createExecApprovalHandlers(
           cronJobId: grant.cronJobId,
           cronJobName: grant.cronJobName,
           command: boundExecApprovalVisibleText(operation?.command ?? "(unreadable)", 512),
-          cwd: operation?.cwd ? directories.get(operation.cwd) : null,
+          cwd: operation?.cwd
+            ? (directories?.get(operation.cwd) ?? boundExecApprovalVisibleText(operation.cwd, 512))
+            : null,
           createdAtMs: grant.createdAtMs,
           expiresAtMs: grant.expiresAtMs,
           revokedAtMs: grant.revokedAtMs,

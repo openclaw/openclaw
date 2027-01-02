@@ -150,7 +150,15 @@ async function pendingRecord(fixture: ApprovalFixture) {
 it("keeps standing grant directories distinguishable in the bounded list reply", async (test) => {
   const prefix = "/workspace".repeat(55);
   const suffix = "/archive".repeat(40) + "/reports";
+  const choices = ["east", "west"].flatMap((region) =>
+    ["january", "february"].map((month) => ({
+      region,
+      month,
+      cwd: "/" + region + prefix + "/" + month,
+    })),
+  );
   const directories = [
+    "/daily reports",
     "/reports\t",
     "/reports\\u{9}",
     "/reports ",
@@ -159,6 +167,7 @@ it("keeps standing grant directories distinguishable in the bounded list reply",
     prefix + "/east" + suffix,
     prefix + "/january",
     prefix + "/february",
+    ...choices.map((choice) => choice.cwd),
     null,
   ];
   const list = vi.spyOn(approvalStore, "listCronStandingGrants").mockResolvedValue(
@@ -186,26 +195,42 @@ it("keeps standing grant directories distinguishable in the bounded list reply",
     createExecApprovalHandlers(createTestApprovalManager(test))[method],
     method,
   );
-  const respond = vi.fn();
-  await handler({
-    req: { type: "req", method, id: "list" },
-    params: {},
-    respond,
-    client: createClient({ deviceId: "reviewer", scopes: ["operator.approvals"] }),
-    context: createContext(),
-    isWebchatConnect: () => false,
-  });
-  expect(respond.mock.calls[0]?.[1]).toMatchObject({
+  async function readGrants(caps: string[], controlUi = true) {
+    const client = createClient({ deviceId: "reviewer", scopes: ["operator.approvals"] });
+    if (controlUi) {
+      client.connect.client.id = "openclaw-control-ui";
+    }
+    client.connect.caps = caps;
+    const respond = vi.fn();
+    await handler({
+      req: { type: "req", method, id: "list" },
+      params: {},
+      respond,
+      client,
+      context: createContext(),
+      isWebchatConnect: () => false,
+    });
+    return respond.mock.calls[0]?.[1];
+  }
+  const display = ["approval-grant-directory-display"];
+  const defaults = {
+    grants: directories.map((cwd) => ({ cwd: cwd?.replace("\t", "\\u{9}").slice(0, 512) ?? null })),
+  };
+  expect(await readGrants([])).toMatchObject(defaults);
+  expect(await readGrants(display, false)).toMatchObject(defaults);
+  expect(await readGrants(display)).toMatchObject({
     grants: [
-      { cwd: "/reports\\u{9}" },
-      { cwd: "/reports\\\\u{9}" },
-      { cwd: "/reports\\u0020" },
-      { cwd: "/reports\\\\u0020" },
-      ...["west", "east", "january", "february"].map((name) => ({
-        cwd: expect.stringContaining(name),
-      })),
-      { cwd: null },
-    ],
+      "/daily\\u0020reports",
+      "/reports\\u{9}",
+      "/reports\\\\u{9}",
+      "/reports\\u0020",
+      "/reports\\\\u0020",
+      ...["west", "east", "january", "february"].map((name) => expect.stringContaining(name)),
+      ...choices.map(({ region, month }) =>
+        expect.stringMatching(new RegExp(region + ".*" + month)),
+      ),
+      null,
+    ].map((cwd) => ({ cwd })),
   });
 });
 
