@@ -736,5 +736,8 @@ export function buildStatusMessageParts(args: StatusArgs) {
     ],
   };
 
-  return { text, presentation };
+  // Lines only the text has: everything else in it also comes from the card.
+  const textDetails = [cronNow?.referenceLine, args.channelFeatureLine].filter(Boolean).join("\n");
+
+  return { text, presentation, textDetails };
 }

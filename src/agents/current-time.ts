@@ -4,6 +4,8 @@ import { formatUserTime, resolveUserTimeFormat, resolveUserTimezone } from "./da
 type CronStyleNow = {
   userTimezone: string;
   formattedTime: string;
+  /** UTC half of `timeLine`, for callers that show the local time elsewhere. */
+  referenceLine: string;
   timeLine: string;
 };
 
@@ -22,8 +24,9 @@ export function resolveCronStyleNow(cfg: TimeConfigLike, nowMs: number): CronSty
   const date = new Date(timestampMs);
   const formattedTime = formatUserTime(date, userTimezone, userTimeFormat) ?? date.toISOString();
   const utcTime = date.toISOString().replace("T", " ").slice(0, 16) + " UTC";
-  const timeLine = `Current time: ${formattedTime} (${userTimezone})\nReference UTC: ${utcTime}`;
-  return { userTimezone, formattedTime, timeLine };
+  const referenceLine = `Reference UTC: ${utcTime}`;
+  const timeLine = `Current time: ${formattedTime} (${userTimezone})\n${referenceLine}`;
+  return { userTimezone, formattedTime, referenceLine, timeLine };
 }
 
 const CURRENT_TIME_LINE_RE =

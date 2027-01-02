@@ -27,7 +27,10 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeMessagePresentation } from "../../interactive/payload.js";
+import {
+  normalizeMessagePresentation,
+  type MessagePresentationBlock,
+} from "../../interactive/payload.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
 import { resolvePollMaxSelections } from "../../polls.js";
@@ -170,9 +173,9 @@ export async function applyMessageCrossContextMarker(params: {
   args: Record<string, unknown>;
   message: string;
   preferPresentation: boolean;
-}): Promise<string> {
+}): Promise<{ message: string; originBlock?: MessagePresentationBlock }> {
   if (!shouldApplyCrossContextMarker(params.action) || !params.toolContext) {
-    return params.message;
+    return { message: params.message };
   }
   const decoration = await buildCrossContextDecoration({
     cfg: params.cfg,
@@ -183,7 +186,7 @@ export async function applyMessageCrossContextMarker(params: {
     agentId: params.agentId ?? undefined,
   });
   if (!decoration) {
-    return params.message;
+    return { message: params.message };
   }
   const applied = applyCrossContextDecoration({
     message: params.message,
@@ -200,7 +203,7 @@ export async function applyMessageCrossContextMarker(params: {
         }
       : applied.presentation;
   }
-  return applied.message;
+  return { message: applied.message, originBlock: applied.originBlock };
 }
 
 export async function executeGatewayAction(

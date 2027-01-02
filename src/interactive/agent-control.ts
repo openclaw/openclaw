@@ -6,7 +6,9 @@ import {
 
 const AGENT_CONTROL_MARK = "::";
 
-function stampAgentControl(control: unknown): unknown {
+type MapControlValue = (value: string) => string;
+
+function mapAgentControl(control: unknown, mapValue: MapControlValue): unknown {
   const record = toRecord(control);
   const action = toRecord(record?.action);
   const target =
@@ -17,30 +19,46 @@ function stampAgentControl(control: unknown): unknown {
   if (!value) {
     return control;
   }
-  const stamped = { ...target, value: stampAgentControlValue(value) };
-  return action ? { ...record, action: stamped } : stamped;
+  const mapped = { ...target, value: mapValue(value) };
+  return action ? { ...record, action: mapped } : mapped;
 }
 
 export function stampAgentControlValue(value: string): string {
   return `${AGENT_CONTROL_MARK}${value}`;
 }
 
-function stampAgentControlBlock(block: unknown): unknown {
+function mapAgentControlBlock(block: unknown, mapValue: MapControlValue): unknown {
   const record = toRecord(block);
   const key = Array.isArray(record?.buttons) ? "buttons" : "options";
   const controls = record?.[key];
-  return Array.isArray(controls) ? { ...record, [key]: controls.map(stampAgentControl) } : block;
+  return Array.isArray(controls)
+    ? { ...record, [key]: controls.map((control) => mapAgentControl(control, mapValue)) }
+    : block;
 }
 
-export function stampAgentControls(payload: Record<string, unknown>): Record<string, unknown> {
-  const stamped = { ...payload };
+function mapAgentControls(
+  payload: Record<string, unknown>,
+  mapValue: MapControlValue,
+): Record<string, unknown> {
+  const mapped = { ...payload };
   for (const key of ["presentation", "interactive"] as const) {
     const container = toRecord(payload[key]);
     if (Array.isArray(container?.blocks)) {
-      stamped[key] = { ...container, blocks: container.blocks.map(stampAgentControlBlock) };
+      mapped[key] = {
+        ...container,
+        blocks: container.blocks.map((block) => mapAgentControlBlock(block, mapValue)),
+      };
     }
   }
-  return stamped;
+  return mapped;
+}
+
+export function stampAgentControls(payload: Record<string, unknown>): Record<string, unknown> {
+  return mapAgentControls(payload, stampAgentControlValue);
+}
+
+export function unstampAgentControls(payload: Record<string, unknown>): Record<string, unknown> {
+  return mapAgentControls(payload, (value) => agentControlValue(value) ?? value);
 }
 
 export function agentControlValue(data: unknown): string | undefined {

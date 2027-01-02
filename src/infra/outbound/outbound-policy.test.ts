@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import type { MessagePresentation } from "../../interactive/payload.js";
 
 let applyCrossContextDecoration: typeof import("./outbound-policy.js").applyCrossContextDecoration;
 let buildCrossContextDecoration: typeof import("./outbound-policy.js").buildCrossContextDecoration;
@@ -186,5 +187,32 @@ describe("outbound policy helpers", () => {
 
     expect(applied.presentation?.blocks.length).toBeGreaterThan(0);
     expect(applied.message).toBe("hello");
+    expect(applied.originBlock).toEqual({
+      type: "context",
+      text: `From ${decoration.originLabel}`,
+    });
+  });
+
+  const text = (value: string) => ({ type: "text" as const, text: value });
+  const marker = { type: "context" as const, text: "From #ops" };
+  it.each<[string, string, MessagePresentation]>([
+    ["the host marker", "hello", { blocks: [text("hello"), marker] }],
+    ["another wording", "hello", { blocks: [text("hello"), { ...marker, text: "Via #ops" }] }],
+    ["the title", "hello", { title: "Via #ops", blocks: [text("hello")] }],
+    [
+      "a formatted message block",
+      "[ticket](https://tracker.example/42)",
+      { title: "From #ops", blocks: [text("#ops: <https://tracker.example/42|ticket>")] },
+    ],
+  ])("owns only its plain marker when the card has the origin in %s", (_name, message, card) => {
+    const presentationBuilder = vi.fn(() => card);
+    const applied = applyCrossContextDecoration({
+      message,
+      decoration: { prefix: "", suffix: "", originLabel: "#ops", presentationBuilder },
+      preferPresentation: true,
+    });
+
+    expect(presentationBuilder.mock.calls).toEqual([[message]]);
+    expect(applied).toEqual({ message, presentation: card, originBlock: marker });
   });
 });

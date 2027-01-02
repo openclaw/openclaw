@@ -39,7 +39,7 @@ export async function buildStatusReply(
     });
   }
   try {
-    const { text, presentation } = await buildStatusReplyParts({
+    const { text, presentation, textDetails } = await buildStatusReplyParts({
       ...params,
       model,
       statusChannel: command.channel,
@@ -51,7 +51,10 @@ export async function buildStatusReply(
           ? "chat"
           : undefined,
     });
-    return markStatusReply({ text, presentation, presentationTextMode: "fallback" });
+    return setReplyPayloadMetadata(
+      markStatusReply({ text, presentation, presentationTextMode: "fallback" }),
+      { presentationTextDetails: textDetails },
+    );
   } catch (error) {
     logError(`/status render failed: ${formatErrorMessage(error)}`);
     return markStatusReply({ text: "⚠️ Status: error rendering response" });

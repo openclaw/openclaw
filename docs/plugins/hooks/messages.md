@@ -61,7 +61,9 @@ Use message hooks for channel-level routing and delivery policy:
   `messageId`, `senderId`, optional run/session correlation, ordered `media`,
   normalized `location`, stable `providerUpdate` identity when supplied by the
   channel, and metadata.
-- `message_sending`: rewrite `content` or return `{ cancel: true }`.
+- `message_sending`: rewrite `content` or return `{ cancel: true }`. For messages
+  that go through shared outbound delivery, it can also rewrite the card; see
+  [Rewrite cards per recipient](#rewrite-cards-per-recipient).
 - `reply_payload_sending`: rewrite normalized `ReplyPayload` objects
   (including `presentation`, `delivery`, media refs, and text) or return
   `{ cancel: true }`.
@@ -101,8 +103,9 @@ Decision rules:
 
 - `message_sending` with `cancel: true` is terminal.
 - `message_sending` with `cancel: false` is treated as no decision.
-- Each `message_sending` handler receives the original event content. The last
-  returned `content` wins; a later handler can still cancel delivery.
+- Each `message_sending` handler receives the original event content and
+  presentation. The last returned `content` and the last returned `presentation`
+  win; a later handler can still cancel delivery.
 - `reply_payload_sending` runs after payload normalization and before channel
   delivery, including replies routed back to the originating channel.
   Handlers run sequentially and each handler sees the latest payload produced
@@ -118,3 +121,32 @@ Decision rules:
   `cancelled_by_message_sending_hook`. Older direct delivery returns an empty array.
 - `message_sent` is observation-only. Handler failures are logged and do not
   change the delivery result.
+
+### Rewrite cards per recipient
+
+When a message goes through shared outbound delivery and has a `presentation`,
+`message_sending` receives it as `event.presentation`. Return `presentation` to
+replace it. The hook runs once per recipient, so you can rewrite a `message`
+broadcast differently for each target.
+
+- Return the new card. Each handler gets its own copy, so changing
+  `event.presentation` in place does nothing.
+- To remove the card, return one with no title and no blocks: `{ blocks: [] }`. The message
+  text is still sent. To keep the card, leave `presentation` out of the result.
+- When the payload has `presentationTextMode: "fallback"`, its text stands in for the card, so it
+  changes with the card. A new card gets new fallback text, made from the new card alone. OpenClaw
+  keeps its own lines that were never in the card below it: the reference time and channel feature
+  line in a status reply, and the reply instructions under a question. A line that an earlier
+  `reply_payload_sending` hook removed stays removed. To keep other text, including lines that hook
+  added, read `event.content` and return `content`. Text returned with a card is sent in addition to it,
+  including on channels that show only the card for fallback text. Removing the card removes the
+  fallback text too, and if nothing else is left, the message is not sent.
+- Callback buttons and menus on a card from the `message` tool go to the agent, including those
+  you add. The event and your card use the plain callback values.
+- You cannot add a card: a returned `presentation` is ignored when the event had none.
+- If the host adds a "From ..." origin marker to a cross-context message, the event
+  leaves it out and the host keeps it on the new card. When a channel words the origin
+  differently, the event includes that wording, and the host adds its own marker to the new card.
+- A channel that sends its own replies can call `message_sending` with only `content`.
+  Telegram bot replies do this, and their buttons are sent unchanged. A missing
+  `event.presentation` does not prove that the message has no buttons or links.

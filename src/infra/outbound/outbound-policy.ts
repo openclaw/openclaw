@@ -11,7 +11,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
-import type { MessagePresentation } from "../../interactive/payload.js";
+import type { MessagePresentation, MessagePresentationBlock } from "../../interactive/payload.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -20,6 +20,7 @@ import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.j
 export type CrossContextDecoration = {
   prefix: string;
   suffix: string;
+  originLabel: string;
   presentationBuilder?: (message: string) => MessagePresentation;
 };
 
@@ -280,7 +281,7 @@ export async function buildCrossContextDecoration(params: {
         })
     : undefined;
 
-  return { prefix, suffix, presentationBuilder };
+  return { prefix, suffix, originLabel, presentationBuilder };
 }
 
 export function shouldApplyCrossContextMarker(action: ChannelMessageActionName): boolean {
@@ -294,12 +295,15 @@ export function applyCrossContextDecoration(params: {
 }): {
   message: string;
   presentation?: MessagePresentation;
+  /** The host's own origin marker, to keep when a hook replaces the presentation. */
+  originBlock?: MessagePresentationBlock;
 } {
   const buildPresentation = params.decoration.presentationBuilder;
   if (params.preferPresentation && buildPresentation) {
     return {
       message: params.message,
       presentation: buildPresentation(params.message),
+      originBlock: { type: "context", text: `From ${params.decoration.originLabel}` },
     };
   }
   return { message: `${params.decoration.prefix}${params.message}${params.decoration.suffix}` };

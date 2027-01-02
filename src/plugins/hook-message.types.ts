@@ -1,5 +1,6 @@
 import type { MessageHookMediaFact } from "../hooks/message-hook-media.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import type { MessagePresentation } from "../interactive/payload.js";
 import type { PluginConversationBinding } from "./conversation-binding.types.js";
 import type { AsyncPluginHook } from "./hook-handler.types.js";
 
@@ -140,6 +141,12 @@ export type PluginHookMessageReceivedEvent = PluginHookInboundMessageFacts & {
 export type PluginHookMessageSendingEvent = {
   to: string;
   content: string;
+  /**
+   * This recipient's card (title, blocks, buttons), when it has one. Each handler gets its own copy.
+   * Set only for delivery through shared outbound preparation; a channel that sends a reply itself
+   * can omit it even when the message has buttons. The host's "From ..." origin block is left out.
+   */
+  presentation?: MessagePresentation;
   replyToId?: string | number;
   threadId?: string | number;
   metadata?: Record<string, unknown>;
@@ -147,6 +154,12 @@ export type PluginHookMessageSendingEvent = {
 
 type PluginHookMessageSendingResult = {
   content?: string;
+  /**
+   * Replaces `event.presentation` for this recipient. Ignored when the event had none.
+   * A card with no title and no blocks removes the card; omit the field to keep it.
+   * Text that is only the card's fallback changes with the card unless `content` is also returned.
+   */
+  presentation?: MessagePresentation;
   cancel?: boolean;
   cancelReason?: string;
   metadata?: Record<string, unknown>;
