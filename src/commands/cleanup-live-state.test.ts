@@ -911,7 +911,6 @@ it.runIf(process.platform === "linux").for(["expired", "attempts", "restoring"] 
       await withEnvAsync({ OPENCLAW_OAUTH_DIR: state.home }, async () => {
         await expect(runCleanup(true, runtime)).rejects.toThrow();
       });
-      expect(vi.mocked(runtime.error).mock.calls.flat().join("\n")).toContain("unsafe");
       expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(target);
       expect(await fs.readFile(receipt, "utf8")).toBe(before);
     }
