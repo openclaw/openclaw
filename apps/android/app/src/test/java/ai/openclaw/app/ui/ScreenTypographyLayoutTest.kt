@@ -258,6 +258,22 @@ class ScreenTypographyLayoutTest {
   }
 
   @Test
+  fun commandsKeepBothDashes() {
+    showApp {
+      androidx.compose.foundation.layout.Column {
+        listOf("-", "--").forEach { androidx.compose.material3.Text(it, style = ClawTheme.type.body) }
+      }
+    }
+    val (single, double) =
+      listOf("-", "--").map { dashes ->
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeRule.onNodeWithText(dashes).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        layouts.single().multiParagraph.maxIntrinsicWidth
+      }
+    assertEquals(2 * single, double, 1.5f)
+  }
+
+  @Test
   fun appTextSizeReachesNativePromptWindow() {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
     showApp {
@@ -307,7 +323,13 @@ class ScreenTypographyLayoutTest {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
     showApp {
       ai.openclaw.app.ui.chat
-        .ChatSelectTextSheet("Reader body", {}, {})
+        .ChatSelectTextSheet(
+          "Reader body",
+          ai.openclaw.app.ui.chat
+            .ChatPassageQuotes({}, {}),
+          {},
+          {},
+        )
     }
     val layouts = mutableListOf<TextLayoutResult>()
     composeRule

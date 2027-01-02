@@ -176,6 +176,7 @@ suite.define(() => {
           totalCost,
           missingCostEntries: 0,
           input: 40_000,
+          output: 55_000,
           cacheRead: 8_800_000,
           cacheWrite: 160_000,
         },
@@ -221,8 +222,13 @@ suite.define(() => {
       });
       const latest = summary.locator('[data-chat-usage-row="run"]');
       expect(await latest.textContent()).toMatch(/Latest run\s*99\.62%\s*\$0\.116/);
-      expect(await latest.locator('[role="rowheader"]').getAttribute("title")).toBe("In 4 · Out 9");
+      expect(await latest.locator('[role="rowheader"]').getAttribute("title")).toBe(
+        "In (excluding reported cache) 4 · Out 9",
+      );
       await expect.poll(() => total.textContent()).toMatch(/Session total\s*97\.77%\s*\$99\.14/);
+      expect(await total.locator('[role="rowheader"]').getAttribute("title")).toBe(
+        "In 40k · Out 55k",
+      );
       const request = await gateway.waitForRequest("sessions.usage");
       expect(request.params).toMatchObject({ key: sessionKey, range: "all", groupBy: "instance" });
       expect(request.params).not.toHaveProperty("startDate");
@@ -250,7 +256,7 @@ suite.define(() => {
         contextTokens: 258_400,
         totalTokens: 482_500,
         totalTokensFresh: true,
-        inputTokens: 282_400,
+        inputTokens: 10,
         outputTokens: 10_400,
         promptCacheExpiresAt: Date.now() + 26 * 3_600_000,
       };
@@ -267,7 +273,7 @@ suite.define(() => {
           {
             role: "assistant",
             content: "Done.",
-            usage: { input: 32_400, output: 10_400, cacheRead: 250_000, cacheWrite: 0 },
+            usage: { input: 10, output: 10_400, cacheRead: 90, cacheWrite: 0 },
           },
         ],
         methodResponses: {
@@ -299,7 +305,10 @@ suite.define(() => {
         path: path.join(createControlUiE2eArtifactDir("usage-rows-one-line"), "popover.png"),
       });
       const run = summary.locator('[data-chat-usage-row="run"]');
-      expect(await run.textContent()).toMatch(/Latest run\s*88\.52%\s*—/);
+      expect(await run.textContent()).toMatch(/Latest run\s*90\.00%\s*—/);
+      expect(await run.locator('[role="rowheader"]').getAttribute("title")).toBe(
+        "In (excluding reported cache) 10 · Out 10.4k",
+      );
       expect(await total.textContent()).toMatch(/Session total\s*91\.35%\s*≥ \$3,585\.73/);
       const cacheRow = summary.locator('[data-chat-usage-row="prompt-cache"]');
       expect(await cacheRow.textContent()).toMatch(/^Prompt cache\s*warm until \S/);

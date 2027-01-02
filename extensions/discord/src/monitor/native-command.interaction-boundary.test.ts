@@ -375,9 +375,34 @@ it.each<Surface>(["status", "autocomplete", "picker"])(
   },
 );
 
-it.each([
-  { name: "a # parent that lists the sender", key: "#café", users: [USER], expected: ["exec"] },
-  { name: "a # parent that lists another sender", key: "#café", users: ["1"], expected: ["exec"] },
+it.each<{
+  name: string;
+  key: string;
+  users: string[];
+  parentName?: string;
+  commands?: OpenClawConfig["commands"];
+  allowFrom?: string[];
+  expected?: string[];
+}>([
+  { name: "a # parent that lists the sender", key: "#café", users: [USER], expected: ["read"] },
+  ...["café", "#café"].flatMap((key) => {
+    const parent = { key, users: ["1"] };
+    return [
+      { ...parent, name: `a ${key} parent that lists another sender`, commands: {} },
+      {
+        ...parent,
+        name: `a ${key} parent that lists another sender than the permitted one`,
+        expected: ["read"],
+      },
+      {
+        ...parent,
+        name: `a ${key} parent that lists another sender than the owner`,
+        commands: {},
+        allowFrom: [USER],
+        expected: ["read"],
+      },
+    ];
+  }),
   { name: "a parent matched by its full name", key: "café", users: [USER], expected: ["read"] },
   {
     name: "a parent named like another channel's ID",
@@ -396,9 +421,11 @@ it.each([
 ])("uses the access check's entry for a command in a thread with $name", async (row) => {
   const cfg: OpenClawConfig = {
     ...createConfig(),
+    ...(row.commands ? { commands: row.commands } : {}),
     channels: {
       discord: {
         groupPolicy: "allowlist",
+        allowFrom: row.allowFrom,
         guilds: {
           [GUILD]: {
             tools: { deny: ["exec"] },
@@ -426,6 +453,12 @@ it.each([
       },
     }),
   );
+  if (!row.expected) {
+    await command;
+    expectFollowUp(harness, "You are not authorized to use this command.");
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    return;
+  }
   await expect(command).rejects.toThrow("Unexpected agent turn");
   const { ctxPayload } = harness.dispatch.mock.calls[0]![0];
   expect(

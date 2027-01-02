@@ -41,6 +41,8 @@ import type {
   ReplyToolAuthorityRequester,
 } from "../../sessions/session-controller.contracts.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
+import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import { internalSessionConversationId } from "../../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
@@ -475,8 +477,10 @@ export function resolveInboundConversationToolPolicy(params: {
   ctx: RuntimeMsgContext;
   config: OpenClawConfig;
   sessionKey?: string;
+  requesterOrigin?: RequesterOrigin;
 }) {
-  const requesterOrigin = captureInboundRequesterOrigin(params.ctx, params.sessionKey);
+  const requesterOrigin =
+    params.requesterOrigin ?? captureInboundRequesterOrigin(params.ctx, params.sessionKey);
   const senderIsOwner = readCommandSenderAdmission(params.ctx, [], []).grant.owner;
   return resolveRequesterConversationToolPolicy({
     requesterOrigin,
@@ -491,10 +495,19 @@ export function inboundRequesterRestrictsTools(params: {
   ctx: RuntimeMsgContext;
   config: OpenClawConfig;
   sessionKey?: string;
+  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 }): boolean {
-  const origin = captureInboundRequesterOrigin(params.ctx, params.sessionKey);
+  const origin =
+    readUserTurnRequesterOrigin(params.userTurnTranscriptRecorder) ??
+    captureInboundRequesterOrigin(params.ctx, params.sessionKey);
   return (
-    toolPolicyRestrictsTools(resolveInboundConversationToolPolicy(params)) ||
+    toolPolicyRestrictsTools(
+      resolveInboundConversationToolPolicy({
+        ...params,
+        sessionKey: origin?.sessionKey ?? params.sessionKey,
+        requesterOrigin: origin,
+      }),
+    ) ||
     (origin?.senderId
       ? toolPolicyRestrictsTools(
           resolveSenderToolPolicy({
@@ -502,7 +515,7 @@ export function inboundRequesterRestrictsTools(params: {
             config: params.config,
             agentId: resolveSessionAgentId({
               config: params.config,
-              sessionKey: origin.sessionKey,
+              sessionKey: params.sessionKey ?? origin.sessionKey,
               fallbackAgentId: params.ctx.AgentId,
             }),
           }),
