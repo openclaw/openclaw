@@ -597,8 +597,11 @@ struct IOSMediaArtifactLoaderTests {
             dashboardCookie: { _ in nil },
             checkResponse: { _ in },
             load: { request, _ in
-                if let path = request.url?.path, path.contains("project-icon") {
-                    iconRequests.withLock { $0.append(path) }
+                if let url = request.url, url.path.contains("project-icon") {
+                    iconRequests.withLock { $0.append(url.path) }
+                    guard url.query == "raster=1" else {
+                        return try Self.response(for: request, mimeType: "image/svg+xml", data: Data("<svg/>".utf8))
+                    }
                 }
                 return try Self.response(for: request, mimeType: "image/png", data: image)
             })

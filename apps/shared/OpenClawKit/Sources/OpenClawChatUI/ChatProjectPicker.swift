@@ -308,10 +308,13 @@ private struct ChatProjectList: View {
         let showWorkspace = self.matches(workspace)
         return VStack(spacing: 0) {
             self.header
+            if self.isProject, self.projects?.isEmpty == false, let error = self.loadError {
+                Text(verbatim: error).padding()
+            }
             if branches?.isEmpty == true {
                 self.empty("magnifyingglass", String(localized: "No matching branches"))
                     .frame(maxHeight: .infinity)
-            } else if self.isProject, !showWorkspace, projects?.isEmpty == true {
+            } else if self.isProject, self.projects?.isEmpty == false, !showWorkspace, projects?.isEmpty == true {
                 self.empty("magnifyingglass", String(localized: "No local projects match"))
                     .frame(maxHeight: .infinity)
             } else {
@@ -459,9 +462,8 @@ private struct ChatProjectList: View {
                 .accessibilityIdentifier("chat-project-workspace")
             }
         }
-        if let projects, !projects.isEmpty {
-            if let error = self.loadError { Text(verbatim: error).padding() }
-            self.projectGroup(projects)
+        if self.projects?.isEmpty == false {
+            if let projects, !projects.isEmpty { self.projectGroup(projects) }
         } else if self.offline {
             self.empty("wifi.slash", String(localized: "No saved projects"))
         } else if let error = self.loadError {

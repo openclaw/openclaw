@@ -463,7 +463,7 @@ describe("handleProjectIconHttpRequest", () => {
     `${origin}/__openclaw__/project-icon/${encodeURIComponent(projectId)}`;
 
   it("serves a listed project's icon to a read-scoped caller", async () => {
-    const root = await makeWorkspace({ "public/favicon.svg": SVG_BYTES });
+    const root = await makeWorkspace({ "favicon.svg": SVG_BYTES, "favicon.png": PNG_BYTES });
     cfg = { agents: { entries: { main: {} }, defaults: { workspace: root } } };
     const response = await fetch(projectRoute("workspace:main"));
     expect(response.status).toBe(200);
@@ -472,6 +472,12 @@ describe("handleProjectIconHttpRequest", () => {
       "content-disposition": 'attachment; filename="project-icon"',
     });
     expect(Buffer.from(await response.arrayBuffer())).toEqual(SVG_BYTES);
+    const raster = await fetch(`${projectRoute("workspace:main")}?raster=1`);
+    expect(raster.headers.get("content-type")).toBe("image/png");
+    const thumbnail = Buffer.from(await raster.arrayBuffer());
+    expect(thumbnail.subarray(0, 8)).toEqual(PNG_BYTES.subarray(0, 8));
+    expect(thumbnail.readUInt32BE(16)).toBe(72);
+    expect(raster.headers.get("etag")).not.toBe(response.headers.get("etag"));
     expect(mocks.authorizeRead).toHaveBeenCalledWith(
       expect.objectContaining({ requiredOperatorMethod: "projects.list" }),
     );

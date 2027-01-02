@@ -13,6 +13,7 @@ import { parseControlUiResourcePath } from "./control-ui-contract.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
 import { sendMethodNotAllowed, sendSessionReadForbidden } from "./http-common.js";
 import {
+  createHttpImageRepresentation,
   HTTP_IMAGE_MAX_BYTES,
   HTTP_SVG_MAX_BYTES,
   resolveHttpImageRepresentation,
@@ -217,13 +218,30 @@ export async function handleWorkspaceIconHttpRequest(
   return true;
 }
 
+const projectRasters = new WeakMap<WorkspaceIcon, Promise<WorkspaceIconResolution>>();
+
+async function rasterizeProjectIcon(icon: WorkspaceIcon): Promise<WorkspaceIconResolution> {
+  try {
+    const { Resvg, renderAsync } = await import("@resvg/resvg-js");
+    const font = { loadSystemFonts: false };
+    const { width, height } = new Resvg(icon.body, { font });
+    const image = await renderAsync(icon.body, {
+      font,
+      fitTo: { mode: width >= height ? "width" : "height", value: 72 },
+    });
+    return createHttpImageRepresentation(image.asPng(), "image/png");
+  } catch {
+    return null;
+  }
+}
+
 export async function handleProjectIconHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   opts: GatewayHttpRequestAuthOptions & { config: OpenClawConfig; basePath?: string },
 ): Promise<boolean> {
-  const pathname = req.url ? new URL(req.url, "http://localhost").pathname : undefined;
-  const parsed = parseControlUiResourcePath("projectIcon", pathname, opts.basePath);
+  const url = req.url ? new URL(req.url, "http://localhost") : undefined;
+  const parsed = parseControlUiResourcePath("projectIcon", url?.pathname, opts.basePath);
   if (!parsed.matched) {
     return false;
   }
@@ -253,7 +271,12 @@ export async function handleProjectIconHttpRequest(
       )
     : undefined;
   const root = localWorkspaceRoot(project?.repoRoot);
-  const icon = root ? await resolveWorkspaceIcon(root) : null;
+  let icon = root ? await resolveWorkspaceIcon(root) : null;
+  if (icon?.contentType === "image/svg+xml" && url?.searchParams.get("raster") === "1") {
+    const raster = projectRasters.get(icon) ?? rasterizeProjectIcon(icon);
+    projectRasters.set(icon, raster);
+    icon = await raster;
+  }
   if (!icon) {
     res.setHeader("cache-control", root ? "private, max-age=60" : "no-store");
     res.setHeader("vary", "Authorization, Cookie");

@@ -97,8 +97,9 @@ public actor OpenClawChatSourceResources {
 
     public func loadProjectIcon(id: String) async -> CGImage? {
         guard let encoded = Self.resourceID(id), let snapshot = await loadContextSnapshot(),
-              let url = Self.appendResourcePath("/__openclaw__/project-icon/" + encoded, to: snapshot.resourceBaseURL)
+              let base = Self.appendResourcePath("/__openclaw__/project-icon/" + encoded, to: snapshot.resourceBaseURL)
         else { return nil }
+        let url = base.appending(queryItems: [URLQueryItem(name: "raster", value: "1")])
         return await self.image(url: url, maximumBytes: 512 * 1024, pixels: 72, cacheFailures: false)
     }
 
