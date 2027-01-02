@@ -510,6 +510,7 @@ export async function handleGatewayRequest(
               context,
               signal,
               ...(hasCurrentClientAuthority ? { hasCurrentClientAuthority } : {}),
+              ...(opts.exactReload ? { exactReload: opts.exactReload } : {}),
               sessionMutationCommitGuard: opts.sessionMutationCommitGuard,
               sessionMutationAuthorization,
               withSessionTurnAuthority,

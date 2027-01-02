@@ -1235,6 +1235,7 @@ export function startGatewayConfigReloader(
                 ...(params.waitForDrain
                   ? { waitForDrain: true, drainSignal: params.drainSignal }
                   : {}),
+                ...(params.exactReload ? { exactReload: params.exactReload } : {}),
                 expectedSourceDigests: params.expectedSourceDigests,
                 reloadGroups: params.reloadGroups,
                 metadata: params.metadata,

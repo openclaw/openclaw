@@ -62,6 +62,7 @@ export async function createPluginReloadRecoveryFixture(
     config?: OpenClawConfig;
     generationOverlap?: boolean;
     primaryPluginId?: string;
+    exactReload?: string;
     reloadGroups?: readonly (readonly string[])[];
     siblingOverlap?: boolean;
     pluginMetadataSnapshot?: PluginMetadataSnapshot;
@@ -353,6 +354,7 @@ export async function createPluginReloadRecoveryFixture(
                 waitForDrain: options.waitForDrain,
                 drainSignal: options.drainSignal,
                 operationId: "service-recovery",
+                exactReload: options.exactReload,
                 reloadGroups: options.reloadGroups,
                 pluginIds,
               },

@@ -143,8 +143,8 @@ export function captureOperatorToolGatewayContinuationContextInternal(
   const runtimePolicySessionKey = caller?.runtimePolicySessionKey;
   let approvalSignals = caller?.approvalSignals;
   const method = options?.request?.method ?? "agent";
-  if (options?.request && method !== "plugins.reload") {
-    throw new Error("Request-bound continuation only supports plugin reload");
+  if (options?.request && method !== "plugins.reload" && method !== "node.describe") {
+    throw new Error("Unsupported request-bound continuation");
   }
   const requestParams = options?.request?.params ?? target;
   const resolved = resolveInProcessGatewayDispatch(method, requestParams, {

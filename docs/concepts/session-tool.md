@@ -14,7 +14,7 @@ start new ones.
 
 | Tool                 | What it does                                                                |
 | -------------------- | --------------------------------------------------------------------------- |
-| `sessions`           | Manage visible sessions and organize session groups                         |
+| `sessions`           | Manage sessions, groups and [tasks](/concepts/session-tasks)                |
 | `sessions_create`    | Create an independent session, optionally starting work                     |
 | `sessions_list`      | List sessions with optional filters (kind, label, agent, archive, preview)  |
 | `sessions_search`    | Search visible session transcripts and return matching excerpts             |
