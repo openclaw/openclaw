@@ -29,7 +29,11 @@ import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts
 import { collectOwnedCanvasPreviews, stripOwnedCanvasShortcodes } from "./chat-thread-canvas.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import type { TranscriptPart, TranscriptProjection } from "./chat-thread-incremental.ts";
-import { sameChatItemsStructuralInput, sameEntries } from "./chat-thread-input-match.ts";
+import {
+  sameChatItemsStructuralInput,
+  sameEntries,
+  sameFields,
+} from "./chat-thread-input-match.ts";
 import { sanitizeStreamText } from "./chat-thread-items.ts";
 import { carryMovedDisclosures } from "./chat-tool-activity-coalesce.ts";
 import { activityDisclosureCalls } from "./components/chat-activity-projection.ts";
@@ -100,16 +104,13 @@ const chatItemsMetadata = new WeakMap<
 type TrackedLiveReasoning = {
   disclosureId: string;
   runId: string;
-  itemId: string;
   thinking: string;
-  sharedLive: boolean;
-  receipt?: { runId: string; messageId: string };
-  optimistic?: boolean;
+  receipt?: ChatReasoning["items"][number]["receipt"];
 };
 
 const toolCardStateBySession = new Map<string, ToolCardExpansionState>();
 const expandedUserMessagesBySession = new Map<string, Map<string, boolean>>();
-const reasoningDisclosuresBySession = new Map<string, Map<string, TrackedLiveReasoning>>();
+const reasoningDisclosures = new WeakMap<Map<string, boolean>, Map<string, TrackedLiveReasoning>>();
 const expansionMapVersions = new WeakMap<ReadonlyMap<string, unknown>, number>();
 const expansionListeners = new WeakMap<ReadonlyMap<string, unknown>, Set<() => void>>();
 const explicitToolExpansions = new WeakMap<ReadonlyMap<string, unknown>, Set<string>>();
@@ -123,7 +124,6 @@ export function resetChatThreadState(paneId?: string): void {
   resetWorkingProgress();
   toolCardStateBySession.clear();
   expandedUserMessagesBySession.clear();
-  reasoningDisclosuresBySession.clear();
 }
 
 type ReplySource = MessageGroup["replyToMessage"];
@@ -134,8 +134,7 @@ function sameReplySource(previous: ReplySource, next: ReplySource): boolean {
 
 function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
   return (
-    previous.role === next.role &&
-    previous.senderLabel === next.senderLabel &&
+    sameFields(previous, next, CHAT_ITEM_FIELDS.group) &&
     sameFields(previous.senderSession, next.senderSession, CHAT_ITEM_FIELDS.senderSession) &&
     sameFields(previous.recipientSession, next.recipientSession, CHAT_ITEM_FIELDS.senderSession) &&
     messageClientSourcesKey(previous.sourceClients ?? []) ===
@@ -143,31 +142,34 @@ function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
     JSON.stringify(previous.sender) === JSON.stringify(next.sender) &&
     JSON.stringify(previous.replyToSender) === JSON.stringify(next.replyToSender) &&
     sameReplySource(previous.replyToMessage, next.replyToMessage) &&
-    previous.replyPreviousMessageId === next.replyPreviousMessageId &&
-    previous.replyShared === next.replyShared &&
     sameReplySource(previous.replyTurnSource, next.replyTurnSource) &&
     sameReplySource(previous.replyCurrentSource, next.replyCurrentSource) &&
-    previous.isStreaming === next.isStreaming &&
-    previous.visibleContent === next.visibleContent &&
-    previous.startsActivityGroup === next.startsActivityGroup &&
-    previous.continuesTurn === next.continuesTurn &&
-    previous.runId === next.runId &&
     sameFields(previous.compaction, next.compaction, CHAT_ITEM_FIELDS.compaction) &&
     previous.messages.length === next.messages.length &&
     previous.messages.every((entry, index) => {
       const candidate = next.messages[index];
       return (
         candidate !== undefined &&
-        entry.key === candidate.key &&
-        entry.message === candidate.message &&
-        JSON.stringify(entry.replyTarget) === JSON.stringify(candidate.replyTarget) &&
-        entry.hasVisibleContent === candidate.hasVisibleContent
+        sameFields(entry, candidate, ["key", "message", "hasVisibleContent"]) &&
+        JSON.stringify(entry.replyTarget) === JSON.stringify(candidate.replyTarget)
       );
     })
   );
 }
 
 const CHAT_ITEM_FIELDS = {
+  stream: ["text", "thinking", "startedAt", "isStreaming", "replyPreviousMessageId", "runId"],
+  group: [
+    "role",
+    "senderLabel",
+    "replyPreviousMessageId",
+    "replyShared",
+    "isStreaming",
+    "visibleContent",
+    "startsActivityGroup",
+    "continuesTurn",
+    "runId",
+  ],
   message: ["message"],
   notice: [
     "text",
@@ -200,15 +202,9 @@ const CHAT_ITEM_FIELDS = {
   divider: ["label", "metric", "description", "timestamp", "systemEvent"],
   question: ["questionId", "startedAt"],
   senderSession: ["sessionKey", "agentId", "label"],
-} as const;
-
-function sameFields<T extends object>(
-  previous: T | null | undefined,
-  next: T | null | undefined,
-  fields: readonly (keyof T)[],
-): boolean {
-  return fields.every((field) => previous?.[field] === next?.[field]);
-}
+} as const satisfies {
+  [K in RenderChatItem["kind"]]?: readonly (keyof Extract<RenderChatItem, { kind: K }>)[];
+} & { senderSession: readonly string[] };
 
 function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
   if (previous.kind !== next.kind || previous.key !== next.key) {
@@ -217,45 +213,31 @@ function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
   switch (next.kind) {
     case "group":
       return previous.kind === "group" && sameMessageGroup(previous, next);
-    case "message":
-      return previous.kind === "message" && sameFields(previous, next, CHAT_ITEM_FIELDS.message);
     case "notice":
       return (
         previous.kind === "notice" &&
         sameFields(previous, next, CHAT_ITEM_FIELDS.notice) &&
         sameFields(previous.modelChange, next.modelChange, ["from", "to"])
       );
-    case "divider":
-      return previous.kind === "divider" && sameFields(previous, next, CHAT_ITEM_FIELDS.divider);
-    case "compaction":
-      return (
-        previous.kind === "compaction" && sameFields(previous, next, CHAT_ITEM_FIELDS.compaction)
-      );
     case "stream":
       return (
         previous.kind === "stream" &&
-        previous.text === next.text &&
-        previous.thinking === next.thinking &&
-        previous.startedAt === next.startedAt &&
-        previous.isStreaming === next.isStreaming &&
+        sameFields(previous, next, CHAT_ITEM_FIELDS.stream) &&
         JSON.stringify(previous.replyToSender) === JSON.stringify(next.replyToSender) &&
-        sameReplySource(previous.replyToMessage, next.replyToMessage) &&
-        previous.replyPreviousMessageId === next.replyPreviousMessageId &&
-        previous.runId === next.runId
+        sameReplySource(previous.replyToMessage, next.replyToMessage)
       );
     case "reading-indicator":
       return (
         previous.kind === "reading-indicator" &&
-        previous.startedAt === next.startedAt &&
-        previous.waitingOn === next.waitingOn &&
+        sameFields(previous, next, ["startedAt", "waitingOn", "runId"]) &&
         previous.request?.askedAt === next.request?.askedAt &&
-        previous.request?.runIds.join("\n") === next.request?.runIds.join("\n") &&
-        previous.runId === next.runId
+        previous.request?.runIds.join("\n") === next.request?.runIds.join("\n")
       );
-    case "question":
-      return previous.kind === "question" && sameFields(previous, next, CHAT_ITEM_FIELDS.question);
+    default:
+      return CHAT_ITEM_FIELDS[next.kind].every(
+        (field) => Reflect.get(previous, field) === Reflect.get(next, field),
+      );
   }
-  return false;
 }
 
 function stabilizeChatItems(
@@ -265,20 +247,19 @@ function stabilizeChatItems(
   if (previous.length === 0 || next.length === 0) {
     return next;
   }
-  const previousGroupByMessage = new WeakMap<object, MessageGroup>();
-  const previousGroupByKey = new Map<string, MessageGroup>();
+  const previousGroups = new Map<unknown, MessageGroup>();
   for (const item of previous) {
     if (item.kind !== "group") {
       continue;
     }
     if (item.compaction?.compactionId) {
-      previousGroupByKey.set(item.compaction.compactionId, item);
+      previousGroups.set(item.compaction.compactionId, item);
     }
     for (const message of item.messages) {
       if (message.message && typeof message.message === "object") {
-        previousGroupByMessage.set(message.message, item);
+        previousGroups.set(message.message, item);
       }
-      previousGroupByKey.set(message.key, item);
+      previousGroups.set(message.key, item);
     }
   }
   const nextNaturalGroupKeys = new Set(
@@ -287,24 +268,22 @@ function stabilizeChatItems(
   const claimedGroupKeys = new Set<string>();
   const reconciled = next.map((item) => {
     if (item.kind === "group" && item.compaction?.compactionId) {
-      const key = previousGroupByKey.get(item.compaction.compactionId)?.key;
+      const key = previousGroups.get(item.compaction.compactionId)?.key;
       return key && !nextNaturalGroupKeys.has(key) ? { ...item, key } : item;
     }
     if (item.kind !== "group") {
       return item;
     }
-    const candidates = new Map<MessageGroup, { overlap: number; lastMatchIndex: number }>();
-    for (const [index, message] of item.messages.entries()) {
+    const overlap = new Map<MessageGroup, number>();
+    let best: MessageGroup | undefined;
+    let most = 0;
+    for (const { message, key } of item.messages) {
       const prior =
-        message.message && typeof message.message === "object"
-          ? (previousGroupByMessage.get(message.message) ?? previousGroupByKey.get(message.key))
-          : previousGroupByKey.get(message.key);
+        (typeof message === "object" && previousGroups.get(message)) || previousGroups.get(key);
       if (
         !prior ||
         claimedGroupKeys.has(prior.key) ||
-        prior.role !== item.role ||
-        prior.runId !== item.runId ||
-        prior.senderLabel !== item.senderLabel ||
+        !sameFields(prior, item, ["role", "runId", "senderLabel"]) ||
         !sameFields(prior.senderSession, item.senderSession, CHAT_ITEM_FIELDS.senderSession) ||
         messageClientSourcesKey(prior.sourceClients ?? []) !==
           messageClientSourcesKey(item.sourceClients ?? []) ||
@@ -312,30 +291,18 @@ function stabilizeChatItems(
       ) {
         continue;
       }
-      const candidate = candidates.get(prior);
-      candidates.set(prior, {
-        overlap: (candidate?.overlap ?? 0) + 1,
-        lastMatchIndex: index,
-      });
-    }
-    let best: { group: MessageGroup; overlap: number; lastMatchIndex: number } | null = null;
-    for (const [group, candidate] of candidates) {
-      if (
-        !best ||
-        candidate.overlap > best.overlap ||
-        (candidate.overlap === best.overlap && candidate.lastMatchIndex > best.lastMatchIndex)
-      ) {
-        best = { group, ...candidate };
+      const count = (overlap.get(prior) ?? 0) + 1;
+      overlap.set(prior, count);
+      if (count >= most) {
+        most = count;
+        best = prior;
       }
     }
-    if (!best) {
+    if (!best || (best.key !== item.key && nextNaturalGroupKeys.has(best.key))) {
       return item;
     }
-    if (best.group.key !== item.key && nextNaturalGroupKeys.has(best.group.key)) {
-      return item;
-    }
-    claimedGroupKeys.add(best.group.key);
-    return item.key === best.group.key ? item : { ...item, key: best.group.key };
+    claimedGroupKeys.add(best.key);
+    return item.key === best.key ? item : { ...item, key: best.key };
   });
   const previousByKey = new Map(previous.map((item) => [`${item.kind}\u0000${item.key}`, item]));
   const stabilized = reconciled.map((item) => {
@@ -618,231 +585,90 @@ export function getExpandedUserMessages(sessionKey: string): Map<string, boolean
   return getOrCreateSessionCacheValue(expandedUserMessagesBySession, sessionKey, () => new Map());
 }
 
-function getReasoningDisclosures(sessionKey: string) {
-  for (const [cachedKey, state] of reasoningDisclosuresBySession) {
-    if (areUiSessionKeysEquivalent(cachedKey, sessionKey)) {
-      if (cachedKey !== sessionKey) {
-        reasoningDisclosuresBySession.delete(cachedKey);
-        setSessionCacheValue(reasoningDisclosuresBySession, sessionKey, state);
-      }
-      return state;
-    }
-  }
-  return getOrCreateSessionCacheValue(reasoningDisclosuresBySession, sessionKey, () => new Map());
-}
-
 export function syncReasoningExpansionState(
-  sessionKey: string,
+  expanded: Map<string, boolean>,
   items: readonly (ChatItem | MessageGroup)[],
   reasoning: ChatReasoning | null | undefined,
-  showReasoning = true,
-  isFilteredProjection = false,
+  showReasoning: boolean,
 ): void {
-  if (isFilteredProjection) {
-    return;
-  }
-  const tracked = getReasoningDisclosures(sessionKey);
-  if (tracked.size === 0 && !reasoning) {
-    return;
-  }
-  const expanded = getExpandedUserMessages(sessionKey);
-  const liveByItemId = new Map<string, TrackedLiveReasoning>();
-  const receiptByItemId = new Map<string, { runId: string; messageId: string }>();
-  if (reasoning) {
-    const active = activeChatReasoning(reasoning);
-    const liveIndex = active ? findLiveStreamIndex(items) : -1;
-    const liveItem = liveIndex >= 0 ? items[liveIndex] : undefined;
-    const liveStreamKey = liveItem?.kind === "stream" ? liveItem.key : undefined;
-    for (const entry of reasoning.items) {
-      if (entry.receipt) {
-        receiptByItemId.set(entry.itemId, {
-          runId: entry.receipt.runId,
-          messageId: entry.receipt.messageId,
-        });
-      }
-      const thinking = entry.text.trim();
-      if (!thinking) {
-        continue;
-      }
-      const disclosureId =
-        entry === active
-          ? liveStreamKey
-            ? `reasoning:${liveStreamKey}`
-            : undefined
-          : showReasoning && entry.receipt?.persisted
-            ? undefined
-            : `reasoning:reasoning:${reasoning.runId}:${entry.itemId}`;
-      if (!disclosureId) {
-        continue;
-      }
-      liveByItemId.set(entry.itemId, {
-        disclosureId,
-        runId: reasoning.runId,
-        itemId: entry.itemId,
-        thinking,
-        sharedLive: entry === active,
-        receipt: entry.receipt
-          ? { runId: entry.receipt.runId, messageId: entry.receipt.messageId }
-          : undefined,
-      });
+  const tracked = reasoningDisclosures.get(expanded) ?? new Map<string, TrackedLiveReasoning>();
+  const active = activeChatReasoning(reasoning);
+  const blocks = reasoning?.items ?? [];
+  const preview = (block: ChatReasoning["items"][number]) =>
+    showReasoning && block.receipt?.persisted
+      ? undefined
+      : block === active
+        ? `reasoning:${items[findLiveStreamIndex(items)]?.key}`
+        : `reasoning:reasoning:${reasoning?.runId}:${block.itemId}`;
+  const move = (from: string, to: string) => {
+    if (from === to) {
+      return;
     }
-  }
-
-  const retired: TrackedLiveReasoning[] = [];
-  for (const [key, prev] of tracked) {
-    if (prev.optimistic) {
-      if (expanded.get(prev.disclosureId) !== true) {
-        tracked.delete(key);
-      } else {
-        retired.push(prev);
-      }
-      continue;
+    if (!expanded.has(to)) {
+      writeExpansionState(expanded, to, true);
     }
-    const current = reasoning?.runId === prev.runId ? liveByItemId.get(prev.itemId) : undefined;
-    if (current) {
-      if (current.disclosureId !== prev.disclosureId) {
-        if (expanded.get(prev.disclosureId) === true) {
-          writeExpansionState(expanded, current.disclosureId, true);
-          deleteExpansionState(expanded, prev.disclosureId);
-          tracked.set(key, current);
-        } else {
-          tracked.delete(key);
-        }
-      } else if (expanded.get(prev.disclosureId) !== true) {
-        tracked.delete(key);
-      } else {
-        prev.thinking = current.thinking;
-        prev.receipt = current.receipt ?? prev.receipt;
-      }
-      continue;
+    if (!from.startsWith("reasoning:reasoning:")) {
+      deleteExpansionState(expanded, from);
     }
-    if (reasoning?.runId === prev.runId) {
-      prev.receipt = receiptByItemId.get(prev.itemId) ?? prev.receipt;
-    }
-    if (expanded.get(prev.disclosureId) === true) {
-      retired.push(prev);
-    } else {
+  };
+  for (const [key, source] of tracked) {
+    const { disclosureId, runId, thinking } = source;
+    if (!expanded.get(disclosureId) || (reasoning && reasoning.runId !== runId)) {
       tracked.delete(key);
-    }
-  }
-
-  for (const [itemId, live] of liveByItemId) {
-    const key = `${live.runId}\u0000${itemId}`;
-    if (expanded.get(live.disclosureId) === true && !tracked.has(key)) {
-      tracked.set(key, live);
-    }
-  }
-
-  if (retired.length === 0) {
-    return;
-  }
-
-  const targetRunIds = new Set<string>();
-  for (const entry of retired) {
-    if (entry.runId) {
-      targetRunIds.add(entry.runId);
-    }
-    if (entry.receipt?.runId) {
-      targetRunIds.add(entry.receipt.runId);
-    }
-  }
-  const candidates: Array<{
-    disclosureId: string;
-    id?: string;
-    runId: string;
-    thinking: string;
-  }> = [];
-  const presentOptimistic = new Set<string>();
-  let visitedGroups = 0;
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]!;
-    if (item.kind !== "group") {
       continue;
     }
-    visitedGroups += 1;
-    if (item.role !== "assistant") {
-      if (candidates.length > 0 || visitedGroups >= 4) {
-        break;
-      }
+    const block = blocks.find((entry) => entry.itemId === key);
+    const next = block && preview(block);
+    if (next) {
+      move(disclosureId, next);
+      tracked.delete(key);
       continue;
     }
-    let matchedGroup = false;
-    for (const entry of item.messages) {
-      const identity = readChatThreadMessageIdentity(entry.message);
-      const runId = identity?.runId ?? item.runId ?? "";
-      if (!runId || !targetRunIds.has(runId)) {
+    const receipt = block?.receipt ?? source.receipt;
+    source.receipt = receipt;
+    let target: string | undefined;
+    let saved = false;
+    let groups = 0;
+    for (let i = items.length - 1; i >= 0 && groups < 4; i--) {
+      const item = items[i]!;
+      if (item.kind !== "group") {
         continue;
       }
-      matchedGroup = true;
-      const thinking = extractThinkingCached(entry.message)?.trim();
-      if (!thinking) {
+      groups++;
+      if (item.role !== "assistant" || item.runId !== (receipt?.runId ?? runId)) {
         continue;
       }
-      const disclosureId = `reasoning:${entry.key}`;
-      if (!identity?.id) {
-        presentOptimistic.add(disclosureId);
-      }
-      candidates.push({ disclosureId, id: identity?.id, runId, thinking });
-    }
-    if (!matchedGroup && (candidates.length > 0 || visitedGroups >= 4)) {
-      break;
-    }
-  }
-
-  const claimed = new Set<string>();
-  for (const entry of retired) {
-    const trackKey = `${entry.runId}\u0000${entry.itemId}`;
-    if (entry.optimistic && presentOptimistic.has(entry.disclosureId)) {
-      continue;
-    }
-    const available = candidates.filter(
-      (candidate) =>
-        !claimed.has(candidate.disclosureId) &&
-        candidate.disclosureId !== entry.disclosureId &&
-        !expanded.has(candidate.disclosureId),
-    );
-    const receipt = entry.receipt;
-    let target = receipt
-      ? available.find(
-          (candidate) => candidate.id === receipt.messageId && candidate.runId === receipt.runId,
-        )
-      : undefined;
-    if (!receipt && entry.runId) {
-      const exact = available.filter(
-        (candidate) => candidate.runId === entry.runId && candidate.thinking === entry.thinking,
-      );
-      if (exact.length === 1) {
-        target = exact[0];
-      } else if (exact.length === 0) {
-        const prefixed = available.filter(
-          (candidate) =>
-            candidate.runId === entry.runId && candidate.thinking.startsWith(entry.thinking),
-        );
-        if (prefixed.length === 1) {
-          target = prefixed[0];
+      for (const entry of item.messages) {
+        const id = readChatThreadMessageIdentity(entry.message)?.id;
+        const text = extractThinkingCached(entry.message);
+        if (text && (receipt ? receipt.messageId === id : text.startsWith(thinking))) {
+          target = target === undefined ? `reasoning:${entry.key}` : "";
+          saved = Boolean(id);
         }
       }
     }
     if (target) {
-      claimed.add(target.disclosureId);
-      if (entry.sharedLive) {
-        deleteExpansionState(expanded, entry.disclosureId);
-      }
-      writeExpansionState(expanded, target.disclosureId, true);
-      if (target.id) {
-        tracked.delete(trackKey);
-      } else {
-        entry.disclosureId = target.disclosureId;
-        entry.sharedLive = false;
-        entry.optimistic = true;
-      }
-    } else if (
-      (!receipt && reasoning?.runId !== entry.runId && !entry.optimistic) ||
-      (reasoning && reasoning.runId !== entry.runId)
-    ) {
-      tracked.delete(trackKey);
+      move(disclosureId, target);
+      source.disclosureId = target;
+    }
+    if (saved || (!target && !receipt && !reasoning)) {
+      tracked.delete(key);
     }
   }
+  if (reasoning) {
+    for (const block of blocks) {
+      const disclosureId = preview(block);
+      if (disclosureId && expanded.get(disclosureId)) {
+        tracked.set(block.itemId, {
+          disclosureId,
+          runId: reasoning.runId,
+          thinking: block.text,
+          receipt: block.receipt,
+        });
+      }
+    }
+  }
+  reasoningDisclosures.set(expanded, tracked);
 }
 
 type GroupDisclosure = readonly [id: string, callId: string | undefined, kind: string];
