@@ -1,7 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { emptyPairingSnapshot } from "../pages/channels/pairing.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -503,19 +502,25 @@ suite.define(() => {
     );
   });
 
-  it("renders the lazy Settings sidebar as navigation skeletons", async () => {
+  it("keeps the search field in place while Settings navigation loads", async () => {
     await withPage(async (page) => {
-      const { promise: sidebarRelease, resolve: releaseSidebar } = createDeferred();
-      await page.route("**/src/components/settings-sidebar.ts*", async (route) => {
-        await sidebarRelease;
-        await route.continue();
-      });
+      const sidebar = await holdModuleResponse(
+        page,
+        /\/src\/components\/settings-sidebar-shell\.tsx/,
+      );
       await installMockGateway(page);
+      const search = page.locator(".settings-sidebar__search");
       try {
         await page.goto(`${suite.server.baseUrl}settings/appearance`);
-        await expectLoadingState(page.locator(".settings-sidebar"));
+        await sidebar.request;
+        const pending = await search.boundingBox();
+        expect(pending).not.toBeNull();
+        expect(await page.locator(".settings-sidebar__item").count()).toBe(0);
+        sidebar.release();
+        await page.locator(".settings-sidebar__item--active").waitFor();
+        expect(await search.boundingBox()).toEqual(pending);
       } finally {
-        releaseSidebar?.();
+        sidebar.release();
       }
     });
   });
