@@ -50,23 +50,8 @@ export function createSessionTranscriptHydrationStream(
       return flush();
     }
   };
-  const encoder = new TextEncoder();
   return {
     writeFrame,
-    async writeJsonEvent(value: unknown) {
-      const encoded = encoder.encode(JSON.stringify(value));
-      for (let offset = 0; ; offset += SESSION_TRANSCRIPT_SLICE_BYTES) {
-        const data = encoded.slice(offset, offset + SESSION_TRANSCRIPT_SLICE_BYTES);
-        const endOfEvent = data.byteLength < SESSION_TRANSCRIPT_SLICE_BYTES;
-        const pending = writeFrame({ data, endOfEvent }, data.buffer);
-        if (pending) {
-          await pending;
-        }
-        if (endOfEvent) {
-          return;
-        }
-      }
-    },
     async finish() {
       await flush();
       control.throwIfCancelled();

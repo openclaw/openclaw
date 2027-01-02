@@ -519,6 +519,7 @@ async function runEmbeddedAttemptOwned(
       );
       const preparedSystemPrompt = preparedSessionRuntime.systemPrompt;
       const promptToolPolicy = createPromptBuildToolPolicy({
+        getDeferredEditors: () => preparedToolCatalog.deferredEditors,
         diagnosticIdentity: {
           agentId: sessionAgentId,
           sessionKey: params.sessionKey,

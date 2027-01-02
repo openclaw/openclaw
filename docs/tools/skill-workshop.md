@@ -181,9 +181,14 @@ A write is refused when it breaks one of these rules:
 
 - Names use 1-63 lowercase letters, digits, or hyphens and start with a letter or digit.
 - `SKILL.md` needs a `name` that matches its directory and a `description` of 1-1024 bytes (aim for
-  about 160). Its size limit is `plugins.entries.skill-workshop.config.maxSkillBytes`.
+  about 160). Its size limit is `plugins.entries.skill-workshop.config.maxSkillBytes`, and total
+  markdown across a skill's files stays within `max(maxSkillBytes, 48000)` bytes.
 - Support files go under `references/`, `templates/`, `scripts/`, or `assets/`, up to 256 KiB each.
   Absolute paths, traversal, and symlinks are refused.
+- Internal harness wrapper names (host-prefixed or runtime-scoped tool wrappers) are refused in
+  markdown files; name the portable tool or CLI command instead.
+- Subagent, scheduled cron, and hook runs can read learned skills with `list` and `view`, while
+  edits require a live primary or ACP session (or a Workshop-owned background review).
 - The security scanner must not find a critical problem, such as a literal secret.
 
 `Advisory (not blocking)` lines in a result are style suggestions. The write succeeded.
