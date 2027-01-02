@@ -13,8 +13,6 @@ import { listen } from "./listener.ts";
 type ReferenceComposerFeature =
   typeof import("../../pages/chat/components/composer-editor-references.ts");
 
-const webScheme = /https?:\/\//iu;
-
 function isGrouped(inputType: string) {
   return inputType === "insertText" || inputType?.startsWith("delete");
 }
@@ -72,6 +70,8 @@ export function createReferenceComposerBinding(
     const mentions = () => readHumanMentions(node.value, getMentions()) ?? [];
     function mount(feature: ReferenceComposerFeature, reason?: "transfer" | "completion") {
       if (!signal.aborted && !composing) {
+        const lastValue = journal.at(-1)?.after.value;
+        const continues = editing?.value === node.value && editing.origin?.value === lastValue;
         editor = feature.mountReferenceComposerEditor(
           node,
           getMentions,
@@ -81,9 +81,7 @@ export function createReferenceComposerBinding(
           reason,
           editing,
           previousInput,
-          webScheme.test(node.value) || journal.at(-1)?.after.value === node.value
-            ? journal
-            : undefined,
+          lastValue === node.value || continues ? journal : undefined,
         );
         if (editor) {
           pick = undefined;
@@ -142,8 +140,7 @@ export function createReferenceComposerBinding(
           }
         : undefined;
       startsGroup = false;
-      const hasUrl = webScheme.test(node.value);
-      if (beforePick || hasUrl || !hasCompletedSkill()) {
+      if (beforePick || !hasCompletedSkill()) {
         entryHistory = snapshot();
         if (previousInput) {
           const history = inputType?.startsWith("history");
@@ -169,7 +166,6 @@ export function createReferenceComposerBinding(
           }
         }
       }
-      return hasUrl;
     }
     listen(
       node,
@@ -177,15 +173,13 @@ export function createReferenceComposerBinding(
       (event) => {
         if (!composing) {
           skillProbe?.input(event);
-          checkActivation(recordInput(event.inputType));
+          recordInput(event.inputType);
+          requestActivation();
         }
       },
       { capture: true, signal },
     );
     function requestActivation() {
-      checkActivation(webScheme.test(node.value));
-    }
-    function checkActivation(hasUrl: boolean) {
       if (editor) {
         editor.sync();
       } else if (!composing) {
@@ -194,7 +188,6 @@ export function createReferenceComposerBinding(
         if (
           mentions().length ||
           value.includes("/chat?session=") ||
-          hasUrl ||
           (skillProbe && slashSkill) ||
           hasCompletedSkill()
         ) {

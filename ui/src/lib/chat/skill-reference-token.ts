@@ -19,18 +19,22 @@ export function hasSkillOutsideWebAddresses(
   if (!candidates.length) {
     return false;
   }
+  return candidates.some(skillOutsideWebAddresses(value));
+}
+
+export function skillOutsideWebAddresses(value: string) {
   if (!/https?:\/\//iu.test(value)) {
-    return true;
+    return () => true;
   }
   const links = matchMarkdownHttpLinks(
     value,
     mayHaveMarkdownWebLinks(value) ? findMarkdownLinkDestinations(value) : undefined,
   );
   let index = 0;
-  return candidates.some(({ start }) => {
+  return ({ start }: { start: number }) => {
     while (index < links.length && links[index]!.sourceEnd <= start) {
       index++;
     }
     return index === links.length || start < links[index]!.index;
-  });
+  };
 }

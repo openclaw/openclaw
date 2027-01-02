@@ -1,20 +1,14 @@
-import { type EditorState, Facet, StateEffect, StateField } from "@codemirror/state";
-import {
-  Decoration,
-  type DecorationSet,
-  EditorView,
-  ViewPlugin,
-  WidgetType,
-} from "@codemirror/view";
+import { StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import { createIconElement } from "../../../components/markdown-icon.ts";
 import { getSkillDisplayName, SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import { skillOutsideWebAddresses } from "../../../lib/chat/skill-reference-token.ts";
 import {
   readComposerSkillReferences,
   subscribeSlashCommands,
   type ComposerSkillReference,
 } from "../../../lib/chat/skill-references.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
-import { composerWebLinkExtension, orderedWebLinkFilter } from "./composer-editor-web-links.ts";
 import "../../../styles/chat/composer-skill-reference.css";
 
 class SkillChip extends WidgetType {
@@ -44,7 +38,7 @@ const noSkillDecorations = {
   editing: undefined,
   hasSkillSyntax: false,
   plain: true,
-  images: false,
+  recheckContext: false,
   firstContent: -1,
   leadingEnd: -1,
   maxCommandNameLength: 0,
@@ -63,9 +57,11 @@ export function readComposerSkillChips(
           entry.name === leading[1] && entry.source === "skill" && entry.skillReferenceable,
       )
     : undefined;
-  return command && (editingAt === undefined || editingAt <= start || editingAt > end)
-    ? [{ start, end, name: command.name, label: getSkillDisplayName(command) }]
-    : readComposerSkillReferences(value, editingAt);
+  if (command && (editingAt === undefined || editingAt <= start || editingAt > end)) {
+    return [{ start, end, name: command.name, label: getSkillDisplayName(command) }];
+  }
+  const skills = readComposerSkillReferences(value, editingAt);
+  return skills.length ? skills.filter(skillOutsideWebAddresses(value)) : skills;
 }
 
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
@@ -90,7 +86,7 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
     editing,
     hasSkillSyntax: true,
     plain: !/[`~\t]| {4}/u.test(value),
-    images: value.includes("!["),
+    recheckContext: value.includes("![") || (value.includes("$") && value.includes("://")),
     firstContent,
     leadingEnd,
     maxCommandNameLength:
@@ -100,10 +96,6 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
 }
 
 const skillCatalogChanged = StateEffect.define<number | undefined>();
-
-const visibleSkills = Facet.define<DecorationSet, DecorationSet>({
-  combine: ([ranges]) => ranges ?? Decoration.none,
-});
 
 const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   create: (state) => decorations(state.doc.toString()),
@@ -158,7 +150,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
         return value;
       }
     }
-    let reparse = value.images || value.editing !== undefined;
+    let reparse = value.recheckContext || value.editing !== undefined;
     transaction.changes.iterChanges((from, to, newFrom, newTo, inserted) => {
       if (reparse) {
         return;
@@ -199,19 +191,10 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
     );
   },
   provide: (field) => [
-    visibleSkills.compute([field, composerWebLinkExtension], (state) => {
-      const { ranges } = state.field(field);
-      const links = state.field(composerWebLinkExtension, false);
-      return ranges.size && links ? ranges.update({ filter: orderedWebLinkFilter(links) }) : ranges;
-    }),
-    EditorView.decorations.compute([visibleSkills], visibleSkillRanges),
-    EditorView.atomicRanges.of((view) => visibleSkillRanges(view.state)),
+    EditorView.decorations.from(field, (value) => value.ranges),
+    EditorView.atomicRanges.of((view) => view.state.field(field).ranges),
   ],
 });
-
-function visibleSkillRanges(state: EditorState): DecorationSet {
-  return state.facet(visibleSkills);
-}
 
 export function composerSkillExtension(input: HTMLTextAreaElement) {
   return [
@@ -226,7 +209,7 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
       }),
     })),
     composerAtomicEditing(
-      visibleSkillRanges,
+      (state) => state.field(skillDecorations, false)?.ranges ?? Decoration.none,
       undefined,
       (state, from) => (state.sliceDoc(from, from + 1) === "/" ? /^\S/u : /^[-a-zA-Z0-9_:]/u),
       () => !input.disabled && !input.readOnly,

@@ -75,7 +75,6 @@ Select **+** to attach images, videos, or files.
 
 - **Camera** captures directly on Android and previews on desktop.
 - Pastes over 1,000 characters stay inline over selections or before trailing text. Otherwise, non-empty drafts get cards. **Send** appends their text; **Show in text field** expands it; **X** discards it.
-- Paste a URL or type one followed by a space. Select the globe to edit. Copy and send preserve the full URL.
 - Drag a sidebar [session link](#session-links-in-messages) into your draft. Existing session tool permissions still apply.
 
 #### Compress to fit
