@@ -39,6 +39,8 @@ OpenClaw reads secrets:
 
 If you rotate a value without changing its SecretRef, run `openclaw secrets reload`. Saving an unrelated setting may leave the old value in use.
 
+If credentials keep changing during a refresh, OpenClaw stops after three attempts and keeps the active snapshot. Deferred agent startup retries automatically with backoff. If its retries are exhausted, wait for the credential changes to settle and restart the Gateway; database repair is not needed. For other operations, retry once those changes settle.
+
 When a ref cannot resolve:
 
 - **Gateway auth, invalid values, and policy violations** stop startup, or reject the reload or config write.

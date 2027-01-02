@@ -13,6 +13,7 @@ import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { SecretsRuntimeRefreshConflictError } from "../secrets/runtime-refresh-error.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { assertionSucceeds } from "../shared/assertion.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -453,7 +454,8 @@ class AgentDatabaseStartupAdmission {
                       } catch (error) {
                         const superseded =
                           error instanceof AgentDatabaseStartupSupersededError ||
-                          error instanceof AgentDatabaseSchemaAdmissionChangedError;
+                          error instanceof AgentDatabaseSchemaAdmissionChangedError ||
+                          error instanceof SecretsRuntimeRefreshConflictError;
                         if (
                           (!superseded && !capacityRetry.shouldRetry(error)) ||
                           attempt >= capacityRetry.attempts

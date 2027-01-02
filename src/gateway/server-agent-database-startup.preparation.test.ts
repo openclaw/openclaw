@@ -8,6 +8,7 @@ import {
   PreparedModelRuntimePublicationSupersededError,
 } from "../agents/prepared-model-runtime.errors.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { SecretsRuntimeRefreshConflictError } from "../secrets/runtime-refresh-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { AgentDatabaseSchemaAdmissionChangedError } from "../state/agent-database-admission-error.js";
 import {
@@ -628,6 +629,7 @@ it.for([
   "config",
   "secrets",
   "secrets preparation",
+  "secrets refresh conflict",
   "model runtime",
   "queued model runtime",
   "schema admission",
@@ -646,11 +648,14 @@ it.for([
     if (replacement === "queued model runtime") {
       mocks.modelSnapshot.mockReturnValueOnce(undefined);
     }
-    if (replacement === "secrets preparation") {
+    if (replacement === "secrets preparation" || replacement === "secrets refresh conflict") {
       const refresh = mocks.refreshSecrets.getMockImplementation()!;
       mocks.refreshSecrets.mockImplementationOnce(async (params) => {
         entered.resolve();
         await release.promise;
+        if (replacement === "secrets refresh conflict") {
+          throw new SecretsRuntimeRefreshConflictError();
+        }
         return refresh(params);
       });
     } else {
@@ -691,10 +696,13 @@ it.for([
   },
 );
 
-it.for(["secrets", "model runtime"] as const)(
+it.for(["secrets", "secrets refresh conflict", "model runtime"] as const)(
   "fails admission after four continuously superseded %s publications",
   async (replacement, { signal }) => {
     const fleet = createFleet(["large"]);
+    if (replacement === "secrets refresh conflict") {
+      mocks.refreshSecrets.mockRejectedValue(new SecretsRuntimeRefreshConflictError());
+    }
     mocks.refreshModels.mockImplementation(async () => {
       if (replacement === "model runtime") {
         throw new PreparedModelRuntimePublicationSupersededError("publication was superseded");
@@ -706,10 +714,17 @@ it.for(["secrets", "model runtime"] as const)(
       await withinTest(admission.waitForAgentPreparation("large", fleet)!, signal);
       expect(readAgentDatabaseAdmissionRefusal("large", fleet)).toMatchObject({
         code: "agent-database-inspection-failed",
-        reason: expect.stringContaining("preparation was superseded"),
+        reason: expect.stringContaining(
+          replacement === "secrets refresh conflict"
+            ? "Secrets runtime refresh could not settle"
+            : "preparation was superseded",
+        ),
         repairHint: expect.stringContaining("does not require database repair"),
       });
-      expect(mocks.refreshModels).toHaveBeenCalledTimes(4);
+      expect(mocks.refreshSecrets).toHaveBeenCalledTimes(4);
+      expect(mocks.refreshModels).toHaveBeenCalledTimes(
+        replacement === "secrets refresh conflict" ? 0 : 4,
+      );
       expect(mocks.opened).toHaveBeenCalledTimes(1);
       expect(mocks.migrate).toHaveBeenCalledTimes(1);
       expect(mocks.info).not.toHaveBeenCalledWith(recoveredMessage, expect.anything());

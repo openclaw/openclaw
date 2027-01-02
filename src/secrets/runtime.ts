@@ -42,6 +42,7 @@ import {
   mergeSecretsRuntimeEnv,
   resolveRefreshAgentDirs,
 } from "./runtime-fast-path.js";
+import { SecretsRuntimeRefreshConflictError } from "./runtime-refresh-error.js";
 import { hasPluginConfigValues } from "./runtime-secret-scan.js";
 import type { SecretResolverWarning } from "./runtime-shared.js";
 import {
@@ -64,6 +65,8 @@ import {
 
 export type { SecretResolverWarning } from "./runtime-shared.js";
 export type { PreparedSecretsRuntimeSnapshot } from "./runtime-state.js";
+
+const MAX_SECRETS_RUNTIME_REFRESH_ATTEMPTS = 3;
 
 const loadRuntimeManifestHelpers = createLazyRuntimeModule(
   () => import("./runtime-manifest.runtime.js"),
@@ -486,7 +489,7 @@ export async function refreshActiveSecretsRuntimeSnapshotForConfig(
   params: RuntimeConfigSnapshotRefreshParams & { runtimeSourceConfig?: OpenClawConfig },
 ): Promise<boolean> {
   let candidate = coercePreflightRefresh(params.preflightResult, params.sourceConfig);
-  for (;;) {
+  for (let attempt = 0; attempt < MAX_SECRETS_RUNTIME_REFRESH_ATTEMPTS; attempt += 1) {
     params.assertCurrent?.();
     candidate ??= await prepareActiveSecretsRuntimeRefresh(
       params.sourceConfig,
@@ -514,6 +517,7 @@ export async function refreshActiveSecretsRuntimeSnapshotForConfig(
     }
     candidate = null;
   }
+  throw new SecretsRuntimeRefreshConflictError();
 }
 
 type ResolvedSecretRefPatch = { changed: boolean; value: unknown };
@@ -624,7 +628,7 @@ function createSecretsRuntimeSnapshotActivation(snapshot: PreparedSecretsRuntime
 }
 
 export async function refreshActiveProviderAuthRuntimeSnapshot(): Promise<boolean> {
-  for (;;) {
+  for (let attempt = 0; attempt < MAX_SECRETS_RUNTIME_REFRESH_ATTEMPTS; attempt += 1) {
     const activeSnapshot = getActiveSecretsRuntimeSnapshotState();
     if (!activeSnapshot) {
       return false;
@@ -687,6 +691,7 @@ export async function refreshActiveProviderAuthRuntimeSnapshot(): Promise<boolea
       return true;
     }
   }
+  throw new SecretsRuntimeRefreshConflictError();
 }
 
 registerRuntimeAuthProfileExternalRefresh(async (paths) => {
