@@ -9,6 +9,7 @@ import type { ContextEngineLogicalTurnLease } from "../harness/context-engine-lo
 import type { ContextEngineTurnAttemptFacts } from "../harness/context-engine-turn-outbox.js";
 import type { ModelFallbackProbeOptions } from "../model-fallback-attempt.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
+import type { TranscriptContinuationUnsupportedError } from "../model-fallback-transcript-error.js";
 import type {
   FallbackAttempt,
   ModelFallbackAttemptProvenance,
@@ -73,6 +74,9 @@ export type EmbeddedAgentRunEntryResult<T extends EmbeddedAgentRunResult> = RunE
   provider: string;
   model: string;
   attempts: FallbackAttempt[];
+  // Typed handle the fallback runner surfaces on an exhausted result so the
+  // verbatim rejection outranks generic shared failure copy at the terminal.
+  transcriptRejection?: TranscriptContinuationUnsupportedError;
   terminal: EmbeddedAgentRunEntryTerminal;
   settleSessionOverride: () => Promise<void>;
 };

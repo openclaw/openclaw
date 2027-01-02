@@ -44,6 +44,10 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
+import {
+  isTranscriptContinuationUnsupportedError,
+  type TranscriptContinuationUnsupportedError,
+} from "../model-fallback-transcript-error.js";
 import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import {
@@ -84,6 +88,35 @@ import {
 } from "./session-helpers.js";
 const log = createSubsystemLogger("agents/agent-command");
 const MAX_LIVE_SWITCH_RETRIES = 5;
+
+/**
+ * A typed transcript rejection that escapes the embedded entry can arrive
+ * wrapped, for example as an AggregateError raised by failed requester
+ * settlement, or behind a bounded cause chain. Resolve the typed instance so
+ * the verbatim rejection outranks generic shared failure copy at the
+ * terminal instead of being flattened into rate-limit diagnostics.
+ */
+function resolveTranscriptRejectionDeep(
+  error: unknown,
+): TranscriptContinuationUnsupportedError | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current; depth += 1) {
+    if (isTranscriptContinuationUnsupportedError(current)) {
+      return current;
+    }
+    const aggregate = current as { errors?: unknown[] } | null | undefined;
+    if (Array.isArray(aggregate?.errors)) {
+      const inner = aggregate.errors.find((candidate) =>
+        isTranscriptContinuationUnsupportedError(candidate),
+      );
+      if (inner) {
+        return inner;
+      }
+    }
+    current = (current as { cause?: unknown } | null | undefined)?.cause;
+  }
+  return undefined;
+}
 
 export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptParams) {
   const { isSubagentLane, runTimeoutOverrideMs } = params.prepared;
@@ -725,6 +758,19 @@ async function runCommandAttempts(
       if (fallbackResult.attempts.length > 0 && result.meta.agentMeta) {
         result.meta.agentMeta.fallbackAttempts = fallbackResult.attempts;
       }
+      // The runner drops a typed transcript rejection when the exhaustion result
+      // is a provider refusal; it returns the typed handle on the run result
+      // (attempts stringify errors), and we keep it on attempt state so the
+      // terminal error renders the rejection verbatim instead of generic
+      // shared failure copy.
+      const settledTranscriptRejection =
+        fallbackResult.transcriptRejection ??
+        [...fallbackResult.attempts]
+          .toReversed()
+          .find((attempt) => isTranscriptContinuationUnsupportedError(attempt.error))?.error;
+      if (isTranscriptContinuationUnsupportedError(settledTranscriptRejection)) {
+        attemptLifecycleState.transcriptRejection = settledTranscriptRejection;
+      }
       if (!fallbackExhausted) {
         lifecycle.emitFinishing(terminal);
       }
@@ -732,6 +778,10 @@ async function runCommandAttempts(
     } catch (caught) {
       let err =
         deadline && params.opts.abortSignal?.aborted ? params.opts.abortSignal.reason : caught;
+      const caughtRejection = resolveTranscriptRejectionDeep(err);
+      if (caughtRejection) {
+        attemptLifecycleState.transcriptRejection = caughtRejection;
+      }
       if (!executionStarted && shouldReportPreStartFailure(params, err)) {
         const message = err instanceof Error ? err.message : "Agent run failed";
         try {

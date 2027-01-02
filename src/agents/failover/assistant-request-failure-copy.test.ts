@@ -14,6 +14,7 @@ import {
   appendFailedCandidateAttempt,
   throwFallbackFailureSummary,
 } from "../model-fallback-attempt.js";
+import { TranscriptContinuationUnsupportedError } from "../model-fallback-transcript-error.js";
 import type { FallbackAttempt } from "../model-fallback.types.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -1656,6 +1657,42 @@ it("strips IPv6, bracketed hosts, host ports and single-segment private paths", 
   expect(
     appendProviderErrorDetail("Failed.", "Overloaded. Retry after 12:30", "server_error"),
   ).toBe("Failed.\n\nError details: Overloaded. Retry after 12:30");
+});
+
+it("surfaces the typed transcript-continuation rejection over rate-limit copy from its cause", () => {
+  const rejection = new TranscriptContinuationUnsupportedError("CLI");
+  (rejection as Error & { cause?: unknown }).cause = new Error("429 rate limited");
+  const facts = resolveReplyFailoverFacts(rejection, rejection.message);
+  expect(facts.requestFailureText).toBe(rejection.message);
+  expect(facts.reason).toBeUndefined();
+});
+
+it("surfaces a transcript rejection buried in a chain-exhaustion wrapper over rate-limit copy", () => {
+  const rejection = new TranscriptContinuationUnsupportedError("CLI");
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({
+    attempts,
+    candidate: { provider: "fake-anthropic-messages", model: "claude-opus-5" },
+    error: new FailoverError("Rate limited.", {
+      provider: "fake-anthropic-messages",
+      model: "claude-opus-5",
+      reason: "rate_limit",
+      rawError: "429 rate limited",
+    }),
+  });
+  appendFailedCandidateAttempt({
+    attempts,
+    candidate: { provider: "ratelimit-cli", model: "blocked" },
+    error: rejection,
+  });
+  const wrapper = new FailoverError("All model candidates failed.", {
+    reason: "unknown",
+    attempts,
+    cause: new Error("429 rate limited"),
+  });
+  const facts = resolveReplyFailoverFacts(wrapper, wrapper.message);
+  expect(facts.requestFailureText).toBe(rejection.message);
+  expect(facts.reason).toBeUndefined();
 });
 
 it("preserves provider details in shared formatting when direct delivery opts out", () => {

@@ -154,6 +154,12 @@ export function resolveSharedProviderFailureText(params: {
     reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
       ? formatSharedRetryTime(providerResetAt, params.config)
       : undefined;
+  // A typed transcript-continuation rejection is the terminal identity for
+  // this turn: its verbatim message wins over generic shared provider
+  // failure copy, which would otherwise re-render the rate-limit notice.
+  if (facts.transcriptRejectionMessage) {
+    return facts.transcriptRejectionMessage;
+  }
   return renderSharedProviderFailureCopy({
     reason,
     owner: audience === "owner",

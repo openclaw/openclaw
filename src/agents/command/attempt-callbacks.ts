@@ -1,5 +1,6 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { TranscriptContinuationUnsupportedError } from "../model-fallback-transcript-error.js";
 
 export type AgentAttemptLifecycleState = {
   attemptStartedAt?: number;
@@ -7,11 +8,13 @@ export type AgentAttemptLifecycleState = {
   lifecycleErrorObservation?: Record<string, unknown>;
   lifecycleFinishing: boolean;
   lifecycleEnded: boolean;
+  transcriptRejection?: TranscriptContinuationUnsupportedError;
 };
 
 export function resetAgentAttemptLifecycle(state: AgentAttemptLifecycleState): void {
   state.lifecycleError = undefined;
   state.lifecycleErrorObservation = undefined;
+  state.transcriptRejection = undefined;
   state.lifecycleFinishing = false;
   state.lifecycleEnded = false;
 }

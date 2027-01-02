@@ -6,7 +6,10 @@ import {
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
+import {
+  REPETITIVE_OUTPUT_ERROR_MESSAGE,
+  TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+} from "../../../packages/agent-core/src/errors.js";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
@@ -146,6 +149,17 @@ function classifyAssistantErrorFacts(
         : asDateTimestampMs(nowMs + signal.retryAfterMs),
   };
 }
+
+// A typed transcript-continuation rejection is terminal for the turn: its own
+// message is the user-facing copy. A serialized notice can still carry the
+// rate-limited primary's failover facts, which would otherwise re-label this
+// rejection as retryable rate-limit/overload copy.
+function isTranscriptContinuationUnsupportedMsg(msg: AssistantHistoryMessage): boolean {
+  return (
+    msg.errorCode === TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE ||
+    (msg.errorMessage ?? "").includes("cannot continue this turn after its completed tool calls")
+  );
+}
 export function formatAssistantErrorText(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
@@ -154,6 +168,9 @@ export function formatAssistantErrorText(
   const raw = (msg.errorMessage ?? "").trim();
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
+  }
+  if (isTranscriptContinuationUnsupportedMsg(msg)) {
+    return raw;
   }
   if (msg.errorCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE") {
     return ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT;
@@ -362,6 +379,10 @@ export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
+  const transcriptRejectionRaw = msg.errorMessage?.trim();
+  if (transcriptRejectionRaw && isTranscriptContinuationUnsupportedMsg(msg)) {
+    return { text: transcriptRejectionRaw };
+  }
   const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
   if (localFailure?.error?.message) {
     return { text: localFailure.error.message };

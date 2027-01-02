@@ -32,6 +32,7 @@ import { clearLiveModelSwitchPending, LiveSessionModelSwitchError } from "../liv
 import { resolveModelCandidateChain } from "../model-fallback-candidates.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
+import { isTranscriptContinuationUnsupportedError } from "../model-fallback-transcript-error.js";
 import {
   isProviderRefusalFailoverCode,
   PROVIDER_REFUSAL_FAILOVER_LABEL,
@@ -86,6 +87,23 @@ import type {
 import type { RunModelWorkState } from "./run/retry-budget.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
+
+/**
+ * The failover-target candidate failure surfaces as the failover conversion
+ * that keeps the typed transcript rejection as its cause (mirroring the
+ * runner's cause unwrap). Walk a bounded cause chain so the catch preserves
+ * the typed rejection's identity instead of swallowing it as generic failover.
+ */
+function isTypedTranscriptRejectionDeep(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current; depth += 1) {
+    if (isTranscriptContinuationUnsupportedError(current)) {
+      return true;
+    }
+    current = (current as { cause?: unknown } | null | undefined)?.cause;
+  }
+  return false;
+}
 
 export type { EmbeddedAgentRunEntryTerminal } from "./run-entry-terminal.js";
 export type { RunEntryCandidateOptions } from "./run-entry.types.js";
@@ -854,6 +872,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           restoreOriginalRefusal();
         }
       } catch (error) {
+        // A typed transcript rejection from the failover-target search must
+        // keep its identity: swallow only generic failover errors here and
+        // let the existing attempt catch register the rejection verbatim.
+        if (isTypedTranscriptRejectionDeep(error)) {
+          throw error;
+        }
         const resolution = resolveModelFallbackError(error, {
           provider: target.provider,
           model: target.model,

@@ -926,3 +926,19 @@ it("renders host-owned reset guidance for a wrapped direct 429 error carrying ra
   expect(reply.text).not.toContain("fixture quota exhausted");
   expect(reply.text).not.toContain("Recent Muse stderr");
 });
+
+it("renders the typed transcript rejection when rate-limited attempts drained the chain", () => {
+  const typed = new TranscriptContinuationUnsupportedError("CLI");
+  const failoverFacts = resolveReplyFailoverFacts(typed, typed.message);
+  const summary = resolveReplyFailureSummary({
+    error: typed,
+    message: typed.message,
+    facts: { ...failoverFacts, transcriptRejectionMessage: typed.message },
+    attempts: [
+      { reason: "rate_limit", provider: "muse", model: "muse-5", code: "rate_limit" },
+    ] as unknown as NonNullable<Parameters<typeof resolveReplyFailureSummary>[0]["attempts"]>,
+  });
+  expect(summary?.kind).toBe("rate_limit");
+  expect(summary?.text).toBe(typed.message);
+  expect(summary?.text).not.toContain("in a few minutes");
+});

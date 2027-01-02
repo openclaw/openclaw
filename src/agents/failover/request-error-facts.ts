@@ -1,5 +1,6 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
+import { TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE } from "../../../packages/agent-core/src/errors.js";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { copyProviderFailure } from "../../../packages/ai/src/utils/provider-failure.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -13,6 +14,10 @@ import {
 import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
 import { describeFailoverError, isFailoverError, isTimeoutError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
+import {
+  isTranscriptContinuationUnsupportedError,
+  TranscriptContinuationUnsupportedError,
+} from "../model-fallback-transcript-error.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import {
   renderAssistantRequestFailureCopy,
@@ -25,11 +30,54 @@ import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
 import { renderRateLimitResetCopy, resolveProviderRequestFailureCopy } from "./user-copy.js";
 
+function findTranscriptRejection(
+  error: unknown,
+  depth = 0,
+): Pick<TranscriptContinuationUnsupportedError, "message"> | undefined {
+  if (isTranscriptContinuationUnsupportedError(error)) {
+    return error;
+  }
+  if (depth >= 3 || error === null || typeof error !== "object") {
+    return undefined;
+  }
+  const failover = isFailoverError(error) ? error : undefined;
+  const nested: unknown[] = [];
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause !== undefined) {
+    nested.push(cause);
+  }
+  for (const attempt of failover?.attempts ?? []) {
+    // Failed-candidate attempt records store described summaries (strings),
+    // not error instances, so a buried typed rejection is only visible
+    // through its stable error code.
+    if (attempt?.code === TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE) {
+      const message = readStringField(attempt, "error");
+      if (message) {
+        return { message };
+      }
+    }
+    nested.push(attempt?.error);
+  }
+  for (const candidate of nested) {
+    const found = findTranscriptRejection(candidate, depth + 1);
+    if (found) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
 export function resolveReplyFailoverFacts(
   error: unknown,
   message: string,
   config?: OpenClawConfig,
 ) {
+  // A typed transcript-continuation rejection carries its rate-limit cause for
+  // diagnostics only. Classification must not walk that cause and re-render
+  // retry/rate-limit copy for a turn that cannot continue. The rejection can
+  // also arrive buried in a chain-exhaustion wrapper (failover attempt records
+  // or cause chains), so search the bounded error graph first.
+  const transcriptRejection = findTranscriptRejection(error);
   const failover = isFailoverError(error) ? error : undefined;
   const requested = failover?.requested;
   const route = requested
@@ -121,7 +169,7 @@ export function resolveReplyFailoverFacts(
         ? route.code
         : specificProviderAccessFailure,
     },
-    reason: reason || undefined,
+    reason: transcriptRejection ? undefined : reason || undefined,
     ...(interrupted && { providerRuntimeFailureKind: "interrupted" as const }),
     code: described.code,
     provider,
@@ -129,7 +177,9 @@ export function resolveReplyFailoverFacts(
     status,
     authMode: described.authMode,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    transcriptRejectionMessage: transcriptRejection?.message,
     requestFailureText:
+      transcriptRejection?.message ??
       storageCopy ??
       (providerDeadline
         ? renderRateLimitResetCopy({

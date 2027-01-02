@@ -16,6 +16,7 @@ import { isContextOverflowErrorFromTables } from "../failover/context-overflow-t
 import { getFailoverErrorCode } from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { renderFailoverCodeUserCopy } from "../failover/user-copy.js";
+import { isTranscriptContinuationUnsupportedError } from "../model-fallback-transcript-error.js";
 import {
   AGENT_RUN_SUPERSEDED_STOP_REASON,
   resolveAgentRunAbortLifecycleFields,
@@ -27,6 +28,9 @@ import type { AgentAttemptResult } from "./runtime-loaders.js";
 const log = createSubsystemLogger("agents/agent-command");
 
 const formatLifecycleError = (error: unknown): string => {
+  if (isTranscriptContinuationUnsupportedError(error)) {
+    return error.message;
+  }
   const staleInstall = classifyGatewayStaleInstall(error);
   return staleInstall
     ? staleInstall.error.message
@@ -40,6 +44,9 @@ const formatLifecycleError = (error: unknown): string => {
 };
 
 export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawConfig) {
+  if (isTranscriptContinuationUnsupportedError(error)) {
+    return { errorNotice: error.message };
+  }
   const message = formatErrorMessage(error);
   const summary = resolveReplyFailureSummary({
     error,
@@ -90,8 +97,18 @@ export function createAgentCommandLifecycle(params: {
             (payload) => payload.isError === true && typeof payload.text === "string",
           )?.text
         : undefined);
+    const transcriptRejectionError = isTranscriptContinuationUnsupportedError(
+      params.state.transcriptRejection,
+    )
+      ? params.state.transcriptRejection
+      : isTranscriptContinuationUnsupportedError(runResult.meta.error)
+        ? runResult.meta.error
+        : undefined;
     return (
       resolveCompactionRecoveryError(runResult) ??
+      // A typed transcript rejection keeps its verbatim message as the terminal
+      // identity; generic shared failure copy stays diagnostic only.
+      transcriptRejectionError?.message.trim() ??
       resolveSettledProviderRefusalNotice(settledError, provisionalError) ??
       provisionalError ??
       (runResult.meta.error ? settledError || "Agent run failed" : undefined)
