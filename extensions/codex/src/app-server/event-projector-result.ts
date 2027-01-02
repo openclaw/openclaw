@@ -265,6 +265,8 @@ export abstract class CodexTurnProjection {
     );
   }
 
+  private answersHidden = false;
+
   saveAnswers(steering = false, later?: ReadonlySet<string>): void {
     for (const { itemId, message, release, draft } of this.assistantProjection.takeUnsavedMessages(
       steering,
@@ -274,7 +276,8 @@ export abstract class CodexTurnProjection {
         { ...message, stopReason: "stop", endTurn: false },
         readMirroredAssistantText(message),
       );
-      if (!steering && preview && Reflect.get(preview, "display") === false) {
+      this.answersHidden ||= Boolean(preview && Reflect.get(preview, "display") === false);
+      if (!steering && this.answersHidden) {
         release();
         continue;
       }

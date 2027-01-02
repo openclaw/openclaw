@@ -172,8 +172,8 @@ async function createFixture() {
       }
     },
     readMessages: () => readTranscriptMessagesByIdentity(params),
-    hideAnswers: () => {
-      hidesAnswers = true;
+    hideAnswers: (hide = true) => {
+      hidesAnswers = hide;
     },
     queue: (options: Partial<CodexSteeringQueueOptions> = {}) =>
       queueActiveRunMessageForTest(params.sessionId, steerText, {
@@ -509,6 +509,22 @@ it("shows an answer part before a steer that the final reply leaves out", async 
   expect(shown).not.toContain(codaText);
 });
 
+it("keeps working texts out of a chat that stops hiding answers during the turn", async () => {
+  const work = { id: "work", type: "agentMessage", text: "Let me check again." };
+  const second = nativeCommandItem("second-command", "completed", 1);
+  f.hideAnswers();
+  await f.item(command);
+  f.hideAnswers(false);
+  await f.item(work);
+  await f.item(second);
+  await f.item(lastAnswer);
+  await f.complete([prefix, command, work, second, lastAnswer]);
+  await f.run;
+  const texts = (await f.readMessages()).map(messageText).join("\n");
+  expect(texts).toContain(codaText);
+  expect(texts).not.toContain(work.text);
+});
+
 it("keeps both parts of a hidden answer together in the closing message", async () => {
   f.hideAnswers();
   const part = { ...prefix, id: "part", phase: "partial_answer", text: "First half." };
@@ -548,7 +564,6 @@ describe("when nobody sees the reply", () => {
 });
 
 it("hides an answer whose early save only succeeds at the end of the turn", async () => {
-  f.hideAnswers();
   const mirror = codexTranscriptMirrorRuntime.mirror;
   vi.spyOn(codexTranscriptMirrorRuntime, "mirror").mockImplementation(async (params) => {
     if (params.checkpoint) {
@@ -557,6 +572,7 @@ it("hides an answer whose early save only succeeds at the end of the turn", asyn
     return await mirror(params);
   });
   await f.item(command);
+  f.hideAnswers();
   await f.complete([prefix, command]);
   await f.run;
   const answers = (await f.readMessages()).filter((message) => messageText(message) === prefixText);
