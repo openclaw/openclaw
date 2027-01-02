@@ -722,10 +722,32 @@ export function buildAssistantDisplayRewrite(params: {
       const originalDelivered = edit
         ? (sanitizeAssistantDisplayText(edit.originalText)?.trim() ?? "")
         : "";
-      const additiveMatchPos =
-        originalDelivered.length > 0
-          ? findBoundaryAnchoredIndex(editedBlock.text, originalDelivered, 0)
-          : -1;
+      const hasRecordedAdditiveWrap = Boolean(
+        edit && (edit.prependedPrefix !== undefined || edit.appendedSuffix !== undefined),
+      );
+      let additiveMatchPos = -1;
+      if (originalDelivered.length > 0) {
+        if (hasRecordedAdditiveWrap) {
+          const expectedPrefixText = edit?.prependedPrefix ?? "";
+          const expectedSuffixText = edit?.appendedSuffix ?? "";
+          if (
+            editedBlock.text.startsWith(expectedPrefixText) &&
+            editedBlock.text.endsWith(expectedSuffixText)
+          ) {
+            const candidateStart = expectedPrefixText.length;
+            const candidateEnd = editedBlock.text.length - expectedSuffixText.length;
+            if (
+              candidateEnd >= candidateStart &&
+              editedBlock.text.slice(candidateStart, candidateEnd).trim() === originalDelivered
+            ) {
+              additiveMatchPos = editedBlock.text.indexOf(originalDelivered, candidateStart);
+            }
+          }
+        }
+        if (additiveMatchPos < 0) {
+          additiveMatchPos = findBoundaryAnchoredIndex(editedBlock.text, originalDelivered, 0);
+        }
+      }
       if (additiveMatchPos >= 0 && authoredSlotBlocks.length > 0) {
         const addedPrefix = editedBlock.text.slice(0, additiveMatchPos);
         const addedSuffix = editedBlock.text.slice(additiveMatchPos + originalDelivered.length);
@@ -872,9 +894,41 @@ export function buildAssistantDisplayRewrite(params: {
           trailingAddition &&
           !hasExactDisplayBlockOrLine(content, trailingAddition, captionDecorationExcluded)
         ) {
-          const tailSource = authoredSlotBlocks.at(-1)!;
-          content.push(withPreservedPhaseTextSignature(tailSource, trailingAddition));
-          seenText.add(trailingAddition);
+          const isInlineSuffix = !/^\r?\n/.test(addedSuffix);
+          let attachedInline = false;
+          if (isInlineSuffix) {
+            const lastOriginalLine = originalDelivered
+              .split("\n")
+              .map((line) => line.trim())
+              .findLast((line) => line.length > 0);
+            if (lastOriginalLine) {
+              for (let idx = content.length - 1; idx >= 0; idx -= 1) {
+                const block = content[idx];
+                if (
+                  !block ||
+                  captionDecorationExcluded.has(block) ||
+                  !isAssistantDisplayTextBlock(block)
+                ) {
+                  continue;
+                }
+                const trimmedEnd = block.text.trimEnd();
+                if (trimmedEnd.endsWith(lastOriginalLine)) {
+                  const trailingWs = block.text.slice(trimmedEnd.length);
+                  content[idx] = {
+                    ...block,
+                    text: `${trimmedEnd}${addedSuffix}${trailingWs}`,
+                  };
+                  attachedInline = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (!attachedInline) {
+            const tailSource = authoredSlotBlocks.at(-1)!;
+            content.push(withPreservedPhaseTextSignature(tailSource, trailingAddition));
+            seenText.add(trailingAddition);
+          }
         }
       } else {
         let matchedAuthoredBlock: AssistantDisplayTextBlock | undefined;

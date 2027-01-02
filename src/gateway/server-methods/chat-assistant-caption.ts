@@ -376,10 +376,11 @@ export function reconstructEditedInlineMediaSlots(params: {
     const hasFollowingMedia = entries
       .slice(index + 1)
       .some((candidate) => candidate.kind === "media");
+    const hasFollowingText = textIndices.some((candidate) => candidate > index);
     const sliceEnd =
       nextMatchedIndex !== undefined
         ? matches.get(nextMatchedIndex)!.start
-        : hasFollowingMedia && !explicitSuffix
+        : hasFollowingMedia && (!explicitSuffix || hasFollowingText)
           ? findUnmatchedHeadingSliceEnd(editedText, textCursor, entry.anchor)
           : editedText.length;
     const piece = editedText.slice(textCursor, sliceEnd).trim();

@@ -2849,4 +2849,119 @@ describe("assistant display rewrite with hook-edited captions", () => {
     });
     expect(readAssistantDisplayContent(replayed)).toEqual(expected);
   });
+
+  it.each([
+    {
+      label: "punctuation suffix appended to Draft keeps saved FOOTER LINE",
+      editedText: "Draft!",
+      deliveryCaptionEdit: {
+        originalText: "Draft",
+        appendedSuffix: "!",
+      },
+      expected: [text("Draft!\n"), managedImage, text("FOOTER LINE")],
+    },
+    {
+      label: "punctuation bracket wrap around Draft keeps saved FOOTER LINE",
+      editedText: "[Draft]",
+      deliveryCaptionEdit: {
+        originalText: "Draft",
+        prependedPrefix: "[",
+        appendedSuffix: "]",
+      },
+      expected: [text("[Draft]\n"), managedImage, text("FOOTER LINE")],
+    },
+  ])(
+    "preserves saved write-hook footer when outbound hook appends inline punctuation ($label) across replay",
+    ({ editedText, deliveryCaptionEdit, expected }) => {
+      const message = cliAssistant([text(`Draft\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]);
+      const displayContent = [text(editedText), managedImage];
+      const rewritten = buildAssistantDisplayRewrite({
+        message,
+        displayContent,
+        mediaBySource: singleMediaMap,
+        deliveryCaptionEdited: true,
+        deliveryCaptionEdit,
+        managedMediaUrls: [localMediaPath],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(rewritten)).toEqual(expected);
+      const replayed = buildAssistantDisplayRewrite({
+        message: rewritten,
+        displayContent,
+        mediaBySource: singleMediaMap,
+        deliveryCaptionEdited: true,
+        deliveryCaptionEdit,
+        managedMediaUrls: [localMediaPath],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+    },
+  );
+
+  it("keeps an edited post-image paragraph below the second image when a later hook appends a footer across replay", () => {
+    const bluePath = "/tmp/blue.png";
+    const orangePath = "/tmp/orange.png";
+    const blueImage = {
+      type: "image",
+      artifactId: "artifact_blue",
+      url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+      alt: "blue.png",
+      mimeType: "image/png",
+    };
+    const orangeImage = {
+      type: "image",
+      artifactId: "artifact_orange",
+      url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+      alt: "orange.png",
+      mimeType: "image/png",
+    };
+    const mediaBySource = new Map([
+      [bluePath, [blueImage]],
+      [orangePath, [orangeImage]],
+    ]);
+    const message = cliAssistant([
+      text(
+        `Blue image card\n\nMEDIA:${bluePath}\n\nOrange image card\n\nMEDIA:${orangePath}\n\nOriginal closing paragraph.`,
+      ),
+    ]);
+    const displayContent = [
+      text("Blue image card\n\nAmber image card\n\nUpdated closing paragraph.\n\nHOOK FOOTER"),
+      blueImage,
+      orangeImage,
+    ];
+    const deliveryCaptionEdit = {
+      originalText: "Blue image card\n\nOrange image card\n\nOriginal closing paragraph.",
+      appendedSuffix: "\n\nHOOK FOOTER",
+    };
+    const expected = [
+      text("Blue image card"),
+      blueImage,
+      text("Amber image card"),
+      orangeImage,
+      text("Updated closing paragraph.\n\nHOOK FOOTER"),
+    ];
+    const rewritten = buildAssistantDisplayRewrite({
+      message,
+      displayContent,
+      mediaBySource,
+      deliveryCaptionEdited: true,
+      deliveryCaptionEdit,
+      managedMediaUrls: [bluePath, orangePath],
+      retainOriginalText: true,
+    });
+    const display = readAssistantDisplayContent(rewritten);
+    expect(display).toEqual(expected);
+    expect(JSON.stringify(display)).not.toContain("Orange image card");
+    expect(JSON.stringify(display)).not.toContain("Original closing paragraph.");
+    const replayed = buildAssistantDisplayRewrite({
+      message: rewritten,
+      displayContent,
+      mediaBySource,
+      deliveryCaptionEdited: true,
+      deliveryCaptionEdit,
+      managedMediaUrls: [bluePath, orangePath],
+      retainOriginalText: true,
+    });
+    expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+  });
 });
