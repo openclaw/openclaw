@@ -1,3 +1,4 @@
+import type { ResolvedChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { parseMattermostQuestionContext } from "../normalize.js";
@@ -10,11 +11,17 @@ import {
   type MattermostCommandTurn,
 } from "./monitor-auth.js";
 import { buildMattermostButtonInteractionMessageSid } from "./monitor-context.js";
-import { buildMattermostEventPlan } from "./monitor-event-plan.js";
+import { buildMattermostEventPlan, type MattermostEventPlan } from "./monitor-event-plan.js";
 import { dispatchMattermostInteractionReply } from "./monitor-interaction-dispatch.js";
 import type { MattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 import { registerPluginHttpRoute } from "./runtime-api.js";
+
+type MattermostAdmittedInteraction = {
+  eventPlan: MattermostEventPlan;
+  messageId: string;
+  channelIngress: ResolvedChannelMessageIngress;
+};
 
 export function registerMattermostInteractions(params: {
   monitor: MattermostMonitorContext;
@@ -30,6 +37,7 @@ export function registerMattermostInteractions(params: {
     senderId: string,
     senderName: string,
     turn?: MattermostCommandTurn,
+    channelInfo?: MattermostEventPlan["channelInfo"],
   ) =>
     await authorizeMattermostCommandInvocation({
       account,
@@ -37,7 +45,7 @@ export function registerMattermostInteractions(params: {
       senderId,
       senderName,
       channelId,
-      channelInfo: await resolveChannelInfo(channelId),
+      channelInfo: channelInfo === undefined ? await resolveChannelInfo(channelId) : channelInfo,
       readStoreAllowFrom: pairing.readAllowFromStore,
       allowTextCommands: core.channel.commands.shouldHandleTextCommands({
         cfg,
@@ -50,7 +58,7 @@ export function registerMattermostInteractions(params: {
     path: params.interactionPath,
     fallbackPath: "/mattermost/interactions/default",
     auth: "plugin",
-    handler: createMattermostInteractionHandler({
+    handler: createMattermostInteractionHandler<MattermostAdmittedInteraction | null>({
       client,
       accountId: account.accountId,
       allowedSourceIps: params.allowedSourceIps,
@@ -59,7 +67,10 @@ export function registerMattermostInteractions(params: {
       handleInteraction: async (interaction) => {
         const selection = parseMattermostQuestionContext(interaction.context);
         if (!selection) {
-          return await params.handleModelPickerInteraction(interaction);
+          return await params.handleModelPickerInteraction(
+            interaction,
+            interaction.admitted?.eventPlan ?? null,
+          );
         }
         const decide = () =>
           authorizeClick(
@@ -109,13 +120,20 @@ export function registerMattermostInteractions(params: {
         return response;
       },
       authorizeButtonClick: async ({ payload, post, actionId }) => {
-        const eventPlan = await buildMattermostEventPlan(monitor, {
-          channelId: payload.channel_id,
-          senderId: payload.user_id,
-          postId: post.id || payload.post_id,
-          threadRootId: post.root_id,
-          dropLabel: "interaction dispatch",
-        });
+        const routingCfg = monitor.readConfig?.() ?? cfg;
+        const channelInfo = await resolveChannelInfo(payload.channel_id);
+        const eventPlan = await buildMattermostEventPlan(
+          monitor,
+          {
+            channelId: payload.channel_id,
+            senderId: payload.user_id,
+            postId: post.id || payload.post_id,
+            threadRootId: post.root_id,
+            channelInfo,
+            dropLabel: "interaction dispatch",
+          },
+          routingCfg,
+        );
         const messageId = buildMattermostButtonInteractionMessageSid({
           postId: payload.post_id,
           actionId,
@@ -125,6 +143,7 @@ export function registerMattermostInteractions(params: {
           payload.user_id,
           payload.user_name ?? "",
           eventPlan?.turn(messageId),
+          eventPlan?.channelInfo ?? null,
         );
         if (decision.ok) {
           return {

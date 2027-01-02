@@ -476,6 +476,7 @@ export function codexAppServerStartOptionsKey(
     managedCommandOrder: options.managedCommandOrder ?? "package-first",
     managedComputerUsePluginNames: [...(options.managedComputerUsePluginNames ?? [])].toSorted(),
     managedFallbackCommandPaths: [...(options.managedFallbackCommandPaths ?? [])],
+    managedNodePath: options.managedNodePath,
     args: options.args,
     cwd: options.cwd ?? null,
     url: options.url ?? null,

@@ -24,4 +24,15 @@ describe("modelSelectItems", () => {
     ]);
     expect(items[4]?.label).toBe("All models (1)");
   });
+
+  it("keeps distinct model names and omits only exact duplicates", () => {
+    const items = modelSelectItems([
+      { provider: "sample", id: "model-v2", name: "Model V2+" },
+      { provider: "other", id: "model-v2", name: "model-v2" },
+    ]);
+    expect(items.map(({ label, description }) => [label, description])).toEqual([
+      ["sample/model-v2", "Model V2+"],
+      ["other/model-v2", ""],
+    ]);
+  });
 });

@@ -14,6 +14,8 @@ import {
 } from "./gateway-availability.ts";
 import {
   invalidateModelCatalogCache,
+  anchorModelListings,
+  currentModelListings,
   peekModelCatalogByKey,
   isModelCatalogRetired,
   beginModelCatalogRead,
@@ -36,6 +38,7 @@ export type ChatModelCatalogState = {
   hasSnapshot: boolean;
   initialized?: boolean;
   retired?: boolean;
+  recording?: ModelCatalogResult["recording"];
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
   refreshFailed?: boolean;
   pendingProviders?: readonly string[];
@@ -71,7 +74,10 @@ export function readAgentModelCatalog(
 export { subscribeModelCatalogCache } from "./model-catalog-cache.ts";
 
 export function resolveModelCatalogState(
-  result: Pick<ModelCatalogResult, "models" | "refreshFailed" | "modelSelectionPolicy"> &
+  result: Pick<
+    ModelCatalogResult,
+    "models" | "refreshFailed" | "modelSelectionPolicy" | "recording"
+  > &
     Pick<ChatModelCatalogState, "pendingProviders">,
   {
     connected = true,
@@ -91,6 +97,7 @@ export function resolveModelCatalogState(
     hasSnapshot: initialized && !retired && (result.models.length > 0 || (!loading && !error)),
     initialized,
     retired,
+    recording: result.recording,
     modelSelectionPolicy: result.modelSelectionPolicy,
     refreshFailed: result.refreshFailed,
     pendingProviders: result.pendingProviders,
@@ -207,8 +214,9 @@ export async function loadModelCatalog(
   };
   void request()
     .then(
-      (result) =>
+      (response) =>
         settle(() => {
+          const result = anchorModelListings(read, response);
           if (!pending.retired) {
             publishModelCatalogResult(
               read,
@@ -217,7 +225,13 @@ export async function loadModelCatalog(
               !params.refresh && pending.statusChanged,
             );
           }
-          pending.resolve(result);
+          pending.resolve(
+            currentModelListings(
+              result,
+              pending.retired ||
+                (pending.statusChanged && Boolean(result.pendingProviders?.length)),
+            ),
+          );
         }),
       (error: unknown) => settle(() => pending.reject(error)),
     )

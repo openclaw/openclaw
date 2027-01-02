@@ -662,6 +662,7 @@ struct OpenClawApp: App {
 
     init() {
         Self.installUncaughtExceptionLogger()
+        _ = InstanceIdentity.platformString
         GatewaySettingsStore.bootstrapPersistence()
         (UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard)
             .removeObject(forKey: "share.defaultInstruction")
@@ -669,10 +670,6 @@ struct OpenClawApp: App {
         UserDefaults.standard.removeObject(forKey: "gateway.setupCode")
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
-        OpenClawPullRequestPillFilter.migrateLegacySwitch()
-        OpenClawType.installUIKitAppearance()
-        // Tips stay hidden until the store is configured; closing one is remembered across launches.
-        try? Tips.configure()
         let appModel = NodeAppModel(
             voiceNoteRecorder: Self.voiceNoteRecorder,
             audioAdmissionInitiallyAllowed: false,
@@ -712,6 +709,12 @@ struct OpenClawApp: App {
             }
         }
         #endif
+        let launchRestore = appModel.beginChatLaunchRestore()
+        OpenClawPullRequestPillFilter.migrateLegacySwitch()
+        ControlUIAppearance.shared.restore()
+        OpenClawType.installUIKitAppearance()
+        // Tips stay hidden until the store is configured; closing one is remembered across launches.
+        try? Tips.configure()
         OpenClawAppModelRegistry.appModel = appModel
         _appearanceModel = State(initialValue: AppAppearanceModel())
         _appModel = State(initialValue: appModel)
@@ -721,6 +724,9 @@ struct OpenClawApp: App {
                 appModel: appModel,
                 startDiscovery: !Self.screenshotModeEnabled,
                 deferDiscoveryUntilLocalNetworkRequest: true))
+        if let launchRestore {
+            appModel.finishChatLaunchRestore(launchRestore, within: .milliseconds(250))
+        }
     }
 
     var body: some Scene {
@@ -737,7 +743,7 @@ struct OpenClawApp: App {
                 .tint(OpenClawBrand.defaultTint)
                 .font(OpenClawType.body)
                 .environment(self.appearanceModel)
-                .preferredColorScheme(self.appearanceModel.preference.colorScheme)
+                .preferredColorScheme(self.colorScheme)
                 .environment(self.appModel)
                 .environment(self.appModel.voiceWake)
                 .environment(self.gatewayController)
@@ -785,6 +791,16 @@ struct OpenClawApp: App {
                     self.appDelegate.scenePhaseChanged(newValue)
                     self.applyWindowTint()
                 }
+        }
+    }
+
+    /// A Control UI theme with only a light or only a dark palette sets that appearance; otherwise the iOS
+    /// Appearance setting decides.
+    private var colorScheme: ColorScheme? {
+        switch OpenClawAppearanceStore.shared.appearance.palette.onlyMode {
+        case .light: .light
+        case .dark: .dark
+        case nil: self.appearanceModel.preference.colorScheme
         }
     }
 

@@ -263,7 +263,7 @@ function coerceWithJsonSchema(
 
     if (properties) {
       for (const [key, propertySchema] of Object.entries(properties)) {
-        if (key in nextValue) {
+        if (Object.hasOwn(nextValue, key)) {
           nextValue[key] = coerceWithJsonSchema(nextValue[key], propertySchema, root);
         }
       }
@@ -392,15 +392,25 @@ export function formatToolArgumentErrors(
   );
 }
 
-function introducesNullValue(previous: unknown, converted: unknown): boolean {
+function changesArgumentMeaning(previous: unknown, converted: unknown): boolean {
   if (converted === null) {
     return previous !== null;
   }
-  if (!isObjectBackedRecord(previous) || !isObjectBackedRecord(converted)) {
+  if (!isObjectBackedRecord(converted)) {
     return false;
   }
+  if (!Array.isArray(previous) && Array.isArray(converted) && converted.length === 1) {
+    return (
+      (previous !== undefined && Array.isArray(converted[0])) ||
+      changesArgumentMeaning(previous, converted[0])
+    );
+  }
+  const prev =
+    isObjectBackedRecord(previous) && Array.isArray(previous) === Array.isArray(converted)
+      ? previous
+      : undefined;
   return Object.entries(converted).some(([key, value]) =>
-    introducesNullValue(previous[key], value),
+    changesArgumentMeaning(prev && Object.hasOwn(prev, key) ? prev[key] : undefined, value),
   );
 }
 
@@ -415,9 +425,16 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): unknown {
         for (const key of Object.keys(args)) {
           delete args[key];
         }
-        Object.assign(args, coerced);
-      } else {
-        return validator.Check(coerced) ? coerced : args;
+        for (const [key, value] of Object.entries(coerced)) {
+          Object.defineProperty(args, key, {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+      } else if (validator.Check(coerced)) {
+        return coerced;
       }
     }
   }
@@ -427,7 +444,7 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): unknown {
   }
 
   const converted = validator.Convert(structuredClone(args));
-  if (!introducesNullValue(args, converted) && validator.Check(converted)) {
+  if (!changesArgumentMeaning(args, converted) && validator.Check(converted)) {
     return converted;
   }
 

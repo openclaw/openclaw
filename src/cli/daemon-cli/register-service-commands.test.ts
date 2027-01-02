@@ -5,7 +5,9 @@ import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-util
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../json-output-mode.js";
 import { ensureConfigReady } from "../program/config-guard.js";
+import { createProgramContext } from "../program/context.js";
 import { registerPreActionHooks } from "../program/preaction.js";
+import { setProgramContext } from "../program/program-context.js";
 import { requireMockCallArg } from "./lifecycle.test-helpers.js";
 import { addGatewayServiceCommands } from "./register-service-commands.js";
 import { registerDaemonCli } from "./register.js";
@@ -124,6 +126,19 @@ describe("addGatewayServiceCommands", () => {
     expect(runDaemonInstall).toHaveBeenCalledOnce();
   });
 
+  it("passes the shell's pre-.env CA to gateway install", async () => {
+    const program = new Command().name("openclaw");
+    setProgramContext(
+      program,
+      createProgramContext({ runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem" } }),
+    );
+    addGatewayServiceCommands(program.command("gateway"));
+    await parseStartup(program, ["node", "openclaw", "gateway", "install", "--json"]);
+    expect(expectSingleDaemonCall(runDaemonInstall)).toMatchObject({
+      shellExtraCaCerts: "./shell-ca.pem",
+    });
+  });
+
   it.each([
     { parent: "gateway", action: "install" },
     { parent: "daemon", action: "stop" },
@@ -231,5 +246,37 @@ describe("addGatewayServiceCommands", () => {
       json: true,
       deep: false,
     });
+  });
+
+  it.each(["", "help"])("prints help for daemon %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerDaemonCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(subcommand ? ["daemon", subcommand] : ["daemon"], {
+        from: "user",
+      });
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw daemon [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(runDaemonStatus).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
   });
 });

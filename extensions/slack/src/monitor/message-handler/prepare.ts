@@ -61,6 +61,7 @@ import {
   resolveSlackCommandIngress,
   resolveSlackEffectiveAllowFrom,
 } from "../auth.js";
+import { resolveSlackMessageText } from "../block-text.js";
 import { resolveSlackChannelConfig } from "../channel-config.js";
 import { stripSlackMentionsForCommandDetection } from "../commands.js";
 import {
@@ -74,9 +75,9 @@ import { authorizeSlackDirectMessage } from "../dm-auth.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
 import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
-import type { SlackMediaResult } from "../media-types.js";
+import type { SlackMediaPreparation, SlackMediaResult } from "../media-types.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
-import { resolveSlackRoomContextHints } from "../room-context.js";
+import { resolveSlackChannelMetadata } from "../room-context.js";
 import { resolveSlackThreadStarter, type SlackThreadStarter } from "../thread.js";
 import { qualifySlackRoutePeerId } from "../workspace-routing.js";
 import {
@@ -213,6 +214,7 @@ export async function prepareSlackMessage(params: {
   message: SlackMessageEvent;
   opts: SlackMessageSourceOptions & {
     onVisibleDrop?: () => void;
+    preparedMedia?: SlackMediaPreparation;
     sourceMessageIds?: readonly string[];
     abortSignal?: AbortSignal;
     isRuntimePolicyCurrent?: () => boolean;
@@ -616,6 +618,7 @@ export async function prepareSlackMessage(params: {
       mediaLimit: ctx.mediaLimit,
       resolveUserName,
       preloadedMedia,
+      preparedMedia: opts.preparedMedia,
     });
   let preloadedDirectMedia: ReadonlyMap<SlackFile, SlackMediaResult> | undefined;
 
@@ -1015,11 +1018,7 @@ export async function prepareSlackMessage(params: {
     combinedBody = `${dmHistoryContext.body}\n\n${combinedBody}`;
   }
 
-  const { channelMetadata, groupSystemPrompt } = resolveSlackRoomContextHints({
-    isRoomish,
-    channelInfo,
-    channelConfig,
-  });
+  const channelMetadata = resolveSlackChannelMetadata({ isRoomish, channelInfo });
 
   const threadContextData = await resolveSlackThreadContextData({
     ctx,
@@ -1034,6 +1033,7 @@ export async function prepareSlackMessage(params: {
     storePath,
     sessionKey,
     forceInitialHistory: Boolean(directThreadRoutedToDmSession),
+    sessionStartedAt: sessionEntry?.sessionStartedAt,
     allowFromLower: threadContextAllowFromLower,
     allowNameMatching: ctx.allowNameMatching,
     contextVisibilityMode,
@@ -1051,6 +1051,7 @@ export async function prepareSlackMessage(params: {
     threadStarterBody,
     threadHistoryBody,
     threadHistoryBodyForReusedSession,
+    renderQueuedHistory,
     shouldSeedInitialThreadContext,
   } = threadContextData;
   const threadScopedHistory = isThreadReply && ctx.threadHistoryScope === "thread";
@@ -1060,6 +1061,9 @@ export async function prepareSlackMessage(params: {
     (!threadScopedHistory || !shouldSeedInitialThreadContext) &&
     sessionEntry?.updatedAt !== 0
   ) {
+    if (threadTs && threadStarterBody && !shouldSeedInitialThreadContext) {
+      excludedMessageIds.add(threadTs);
+    }
     roomHistory = await resolveSlackRoomHistory({
       ctx,
       message,
@@ -1163,7 +1167,11 @@ export async function prepareSlackMessage(params: {
       inboundEventKind,
       body: combinedBody,
       bodyForAgent,
-      rawBody,
+      rawBody: inboundMedia?.some(
+        (fact) => fact.kind === "audio" || fact.contentType?.startsWith("audio/"),
+      )
+        ? (resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "")
+        : rawBody,
       commandBody,
       inboundHistory,
     },
@@ -1194,7 +1202,6 @@ export async function prepareSlackMessage(params: {
         historyBody: supplementalThreadHistoryBody,
         label: directThreadRoutedToDmSession ? undefined : threadLabel,
       },
-      groupSystemPrompt,
     },
     channelContext: {
       chat: {
@@ -1215,6 +1222,7 @@ export async function prepareSlackMessage(params: {
           }),
       GroupThread: groupThread,
       GroupSubject: groupSessionSubject,
+      GroupPolicyChannel: isRoom && channelName ? `#${channelName}` : undefined,
       ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
       ChannelStructuredContext:
         agentContextEntities.length > 0
@@ -1256,6 +1264,9 @@ export async function prepareSlackMessage(params: {
     },
   }) satisfies FinalizedMsgContext;
   ctxPayload.ReplyToMode = replyToMode;
+  const refreshThreadContext = directThreadRoutedToDmSession
+    ? renderQueuedHistory || (threadStarterBody && !threadHistoryBody)
+    : ctxPayload.ThreadStarterBody && !shouldSeedInitialThreadContext;
 
   const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
@@ -1292,22 +1303,35 @@ export async function prepareSlackMessage(params: {
     channelConfig,
     replyTarget,
     ctxPayload,
-    readQueuedThreadStarter:
-      ctxPayload.ThreadStarterBody && threadStarter && !shouldSeedInitialThreadContext
-        ? async (signal) => {
-            const latest = await readThreadStarter(false, signal);
-            if (
-              !latest ||
-              latest.text === threadStarter.text ||
-              latest.ts !== threadTs ||
-              latest.userId !== threadStarter.userId ||
-              latest.botId !== threadStarter.botId
-            ) {
-              return undefined;
-            }
-            return { body: latest.text, label: formatSlackThreadLabel(roomLabel, latest.text) };
+    readQueuedThreadStarter: refreshThreadContext
+      ? async (signal) => {
+          const latest =
+            threadStarter && threadStarterBody
+              ? await readThreadStarter(false, signal).catch(() => null)
+              : null;
+          signal.throwIfAborted();
+          const text = (latest ?? threadStarter)?.deleted
+            ? null
+            : latest &&
+                threadStarter &&
+                latest.ts === threadTs &&
+                latest.userId === threadStarter.userId &&
+                latest.botId === threadStarter.botId
+              ? latest.text
+              : undefined;
+          const label =
+            text === undefined
+              ? (threadLabel ?? formatSlackThreadLabel(roomLabel, ""))
+              : formatSlackThreadLabel(roomLabel, text ?? "");
+          if (renderQueuedHistory) {
+            return { body: await renderQueuedHistory(text, signal), label };
           }
-        : undefined,
+          if (text === undefined || text === threadStarter?.text) {
+            return undefined;
+          }
+          return { body: text, label };
+        }
+      : undefined,
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
       record: {

@@ -55,6 +55,11 @@ import {
   invalidateCodexComputerFrame,
   type CodexComputerContextEpoch,
 } from "./computer-context.js";
+import {
+  type ManagedComputerDeclaration,
+  prepareCodexComputerTarget,
+  retainManagedComputerDeclaration,
+} from "./computer-tool-catalog.js";
 import type { CodexDynamicToolsLoading } from "./config.js";
 import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automations-allowlist.js";
 import {
@@ -90,6 +95,7 @@ import type {
   CodexDynamicToolSpec,
 } from "./protocol.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
+import type { ReadAudioStore } from "./read-audio.js";
 import {
   prepareCodexRemoteWorkspaceMessageMedia,
   resolveCodexMediaSourceUrls,
@@ -118,6 +124,7 @@ type CodexToolResultHookContext = Pick<
 >;
 
 export type CodexDynamicToolBridge = {
+  readAudio?: ReadAudioStore;
   availableTools: AnyAgentTool[];
   callableTools: AnyAgentTool[];
   availableSpecs: CodexDynamicToolSpec[];
@@ -148,9 +155,11 @@ export type CodexDynamicToolBridge = {
 };
 
 export function createCodexDynamicToolBridge(params: {
+  readAudio?: ReadAudioStore;
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
+  managedComputer?: ManagedComputerDeclaration;
   requireExactRegisteredDefinitions?: boolean;
   signal: AbortSignal;
   assertCurrent?: () => void;
@@ -178,9 +187,10 @@ export function createCodexDynamicToolBridge(params: {
     inheritedNames ?? new Set(registeredProjection.tools.map((entry) => entry.name));
   const finalized = finalizeCodexToolAvailability(
     availableProjection.tools.filter((entry) => registrationNames.has(entry.name)),
-    params.requireExactRegisteredDefinitions ? inheritedSpecs : undefined,
+    inheritedSpecs,
+    params.requireExactRegisteredDefinitions ? "exact" : "supervised",
   );
-  const availableTools = finalized.tools;
+  let availableTools = finalized.tools;
   const pluginLocalMediaTrustByToolName = new Map<string, ReadonlySet<string>>();
   for (const { name, tool } of availableTools) {
     const pluginMeta = getPluginToolMeta(tool);
@@ -212,8 +222,6 @@ export function createCodexDynamicToolBridge(params: {
     .map((entry) =>
       finalized.preparedNames.has(entry.name) ? (toolMap.get(entry.name) ?? entry) : entry,
     );
-  const registeredToolNames =
-    inheritedNames ?? new Set(registeredSpecTools.map((entry) => entry.name));
   const quarantinedTools = dedupeQuarantinedDynamicTools([
     ...availableProjection.quarantinedTools,
     ...registeredProjection.quarantinedTools,
@@ -252,7 +260,7 @@ export function createCodexDynamicToolBridge(params: {
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
-  const specs =
+  const proposedSpecs =
     inheritedSpecs ??
     createCodexDynamicToolSpecs({
       entries: registeredSpecTools,
@@ -266,11 +274,27 @@ export function createCodexDynamicToolBridge(params: {
   );
   const availableInheritedFunction = (spec: CodexDynamicToolFunctionSpec) => {
     const entry = toolMap.get(spec.name);
-    return entry ? [hasGatewayToolPolicy ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
+    const showLiveSchema = hasGatewayToolPolicy || spec.name === "computer";
+    return entry ? [showLiveSchema ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
   };
+  const specs =
+    !inheritedSpecs && params.managedComputer
+      ? retainManagedComputerDeclaration(
+          proposedSpecs,
+          toolMap,
+          params.managedComputer,
+          params.hookContext?.config,
+        )
+      : proposedSpecs;
+  if (specs !== proposedSpecs) {
+    availableTools = [...toolMap.values()];
+  }
+  const registeredToolNames =
+    inheritedNames ?? new Set(flattenCodexDynamicToolFunctions(specs).map((spec) => spec.name));
   const resolveAutomationsToolsAllow = createCodexAutomationsToolsAllowResolver(specs);
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
   return {
+    readAudio: params.readAudio,
     availableTools: availableTools.map((entry) => entry.tool),
     callableTools: availableTools
       .map((entry) => entry.tool)
@@ -350,6 +374,7 @@ export function createCodexDynamicToolBridge(params: {
         confirmedMessagingTarget: MessagingToolSend | undefined;
         deliveredSourceReply: boolean;
       };
+      let recordingMarker: object | undefined;
       let rawIsErrorForPresentation = false;
       let finalSourceReplyDelivered = false;
       let telemetryRawResultForPresentation: unknown;
@@ -373,6 +398,9 @@ export function createCodexDynamicToolBridge(params: {
         initialArguments: args,
         prepareArguments: (toolArgs, nativeArgumentsPrepared) => {
           const toolArgsRecord = nativeArgumentsPrepared ? toolArgs : args;
+          if (toolName === "computer") {
+            return prepareCodexComputerTarget(toolEntry, toolArgsRecord);
+          }
           if (toolName === "message" && isRecord(toolArgsRecord)) {
             return prepareCodexRemoteWorkspaceMessageMedia({
               args: toolArgsRecord,
@@ -413,6 +441,9 @@ export function createCodexDynamicToolBridge(params: {
           });
         },
         beforeSnapshotResult: ({ rawResult, rawIsError, executedArguments: executedArgs }) => {
+          if (toolName === "read" && params.readAudio) {
+            recordingMarker = rawResult.content.at(-1);
+          }
           rawIsErrorForPresentation = rawIsError;
           const messageDelivery = readEmbeddedMessageDeliveryFact(
             asOptionalRecord(asOptionalRecord(rawResult)?.details)?.messageDelivery,
@@ -541,11 +572,11 @@ export function createCodexDynamicToolBridge(params: {
               toolCallId: call.callId,
               ...toolResultHookContext,
               startArgs: executedArgs,
-              result,
+              result: observerResult,
               startedAt,
             });
           }
-          presentTerminal(toolName, result, resultIsError);
+          presentTerminal(toolName, observerResult, resultIsError);
           const terminalType =
             resultFailureKind === "blocked"
               ? "blocked"
@@ -622,11 +653,24 @@ export function createCodexDynamicToolBridge(params: {
           response.executionStarted = executionBoundary.executionStarted;
           response.replaySafe = replaySafe;
           response.sideEffectEvidence = !replaySafe || undefined;
+          if (
+            toolName === "read" &&
+            terminalType === "completed" &&
+            !asyncStarted &&
+            !signal.aborted &&
+            result === rawResult &&
+            result.content.at(-1) === recordingMarker
+          ) {
+            params.readAudio?.accept(recordingMarker, response);
+          } else if (recordingMarker) {
+            params.readAudio?.discard(recordingMarker);
+          }
           return response;
         },
         onError: ({
           error,
           message: errorMessage,
+          observerMessage,
           boundary: executionBoundary,
           executedArguments: executedArgs,
           startedAt,
@@ -636,6 +680,9 @@ export function createCodexDynamicToolBridge(params: {
             params.computerContextEpoch?.frameToolCallId === call.callId
           ) {
             invalidateCodexComputerFrame(params.computerContextEpoch);
+          }
+          if (recordingMarker) {
+            params.readAudio?.discard(recordingMarker);
           }
           const beforeToolCallDisposition = getBeforeToolCallFailureDisposition(error);
           const executionDisposition =
@@ -648,7 +695,7 @@ export function createCodexDynamicToolBridge(params: {
             embeddedAgentLog.error(`[tools] ${toolName} failed: ${operatorHint}`);
           }
           executionBoundary.consumeBlocked();
-          const failedResult = failedToolResult(errorMessage, executionDisposition);
+          const failedResult = failedToolResult(observerMessage, executionDisposition);
           presentTerminal(toolName, failedResult, true);
           notifyAgentToolResult(options?.onAgentToolResult, toolName, failedResult, true);
           if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
@@ -657,7 +704,7 @@ export function createCodexDynamicToolBridge(params: {
               toolCallId: call.callId,
               ...toolResultHookContext,
               startArgs: executedArgs,
-              error: errorMessage,
+              error: observerMessage,
               startedAt,
             });
           }

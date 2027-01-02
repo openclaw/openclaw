@@ -96,6 +96,33 @@ describe("onboard recommendations read selection", () => {
       });
     },
   );
+
+  it("resolves agents.defaults.systemAgent for the default recommendations owner", async () => {
+    await withOpenClawTestState({ label: "recommendation-system-agent" }, async (state) => {
+      const workWorkspaceDir = `${state.workspaceDir}-work`;
+      await state.writeConfig({
+        agents: {
+          ownership: "explicit",
+          entries: {
+            main: { workspace: state.workspaceDir },
+            work: { workspace: workWorkspaceDir },
+          },
+          defaults: { systemAgent: { agentId: "work" } },
+        },
+      });
+      const store = createOnboardingRecommendationsStore({ workspaceDir: workWorkspaceDir });
+      await store.writeOffer({
+        inventory: [{ label: "Calendar" }],
+        matches: [notesMatch("@demo-owner/calendar")],
+        answered: false,
+        nowMs: 1,
+      });
+
+      const runtime = makeRuntime();
+      await onboardRecommendationsCommand({ json: true }, runtime);
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("@demo-owner/calendar"));
+    });
+  });
 });
 
 describe("onboard recommendations command", () => {

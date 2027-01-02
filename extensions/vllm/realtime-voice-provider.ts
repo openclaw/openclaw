@@ -2,6 +2,7 @@ import { createRealtimeVoiceAudioQueue } from "openclaw/plugin-sdk/realtime-voic
 import {
   createLazyRealtimeVoiceBridgeLifecycle,
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+  type InternalRealtimeVoiceProviderCapabilities,
   type RealtimeVoiceProviderPlugin,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -14,16 +15,19 @@ const isConfigured: NonNullable<RealtimeVoiceProviderPlugin["isConfigured"]> = (
     normalizeOptionalString(providerConfig.model),
   );
 
+const capabilities: InternalRealtimeVoiceProviderCapabilities = {
+  transports: ["gateway-relay"],
+  inputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
+  outputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
+  supportsToolCalls: false,
+  supportsAgentConsult: false,
+  supportsBargeIn: false,
+};
+
 export const vllmOmniRealtimeVoiceProvider: RealtimeVoiceProviderPlugin = {
   id: "vllm-omni-duplex",
   label: "vLLM-Omni Duplex",
-  capabilities: {
-    transports: ["gateway-relay"],
-    inputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
-    outputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
-    supportsToolCalls: false,
-    supportsBargeIn: false,
-  },
+  capabilities,
   isConfigured,
   isConfiguredAsync: async (params) => isConfigured(params),
   createBridge: (request) => {

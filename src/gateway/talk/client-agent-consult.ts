@@ -14,6 +14,7 @@ import {
   GatewayDrainingError,
   tryBeginGatewayIndependentRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { CommandLane } from "../../process/lanes.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   captureSessionTarget,
@@ -261,7 +262,7 @@ export function createTalkClientAgentConsultRunner(params: {
           sessionKey: canonicalKey,
           storePath,
           messageProvider: "webchat",
-          lane: "talk",
+          lane: CommandLane.Talk,
           runIdPrefix: params.runIdPrefix ?? "talk-realtime-consult",
           args: parsedArgs,
           transcript: params.initialItems,
@@ -396,7 +397,6 @@ export function createTalkClientAgentConsultRunner(params: {
                   target,
                 );
                 if (owner.requesterFinal) {
-                  const requesterFinal = owner.requesterFinal;
                   const finalRegistration = registerRequesterFinalAttachment({
                     requesterAgentId: agentId,
                     requesterSessionKey: canonicalKey,
@@ -404,7 +404,7 @@ export function createTalkClientAgentConsultRunner(params: {
                     requesterTurnRunId: runId,
                     lifecycleGeneration: owner.lifecycleGeneration,
                     timeoutMs,
-                    append: (text) => requesterFinal.append(text),
+                    append: owner.requesterFinal.append,
                   });
                   owner.requesterFinalRegistration = finalRegistration;
                   requesterFinalRegistration = finalRegistration;
@@ -545,6 +545,7 @@ export function createTalkClientAgentConsultRunner(params: {
     }
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
+      fromChatWindow: true,
       runTarget: {
         runId: identity.runId,
         signal: ownerSignal,

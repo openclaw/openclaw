@@ -572,6 +572,41 @@ describe("session roster event traffic", () => {
   });
 
   it.each([false, true])(
+    "refreshes only the background list of a hidden page (managed: %s)",
+    async (managed) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      visibility.mockReturnValue("visible");
+      const row = session("main", 1);
+      const query = { agentId: "main", ...(managed ? { search: "tracked" } : {}) };
+      const request = vi.fn(async () => sessionsResult([row], 1));
+      const gatewayHarness = createGatewayHarness(createTestGatewayClient(request));
+      const { sessions, watch, settle } = ownRoster(gatewayHarness.gateway);
+      if (managed) {
+        watch(query);
+      }
+      settle(() => visibility.mockRestore());
+      await sessions.refreshList({ ...query, force: true });
+      const change = async () => {
+        request.mockClear();
+        gatewayHarness.publishEvent("sessions.changed", { sessionKey: row.key, reason: "patch" });
+        await advance(20_000);
+        return request.mock.calls.length;
+      };
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(await change()).toBe(0);
+      sessions.setBackgroundLists([{ ...query, search: "other" }]);
+      expect(await change()).toBe(0);
+      sessions.setBackgroundLists([query]);
+      await advance(20_000);
+      expect(request).toHaveBeenCalled();
+      expect(await change()).toBeGreaterThan(0);
+      sessions.setBackgroundLists([]);
+      expect(await change()).toBe(0);
+    },
+  );
+
+  it.each([false, true])(
     "rechecks page visibility after background admission (managed: %s)",
     async (managed) => {
       const visibility = vi.spyOn(document, "visibilityState", "get");
@@ -719,6 +754,13 @@ describe("session roster event traffic", () => {
       parentSessionKey: parent.key,
       childOwnerSessionKeys: [parent.key],
     });
+    const listed = makeRow("subagent:listed", 5, {
+      parentSessionKey: parent.key,
+      childOwnerSessionKeys: [parent.key],
+      status: "queued",
+    });
+    const pending = createDeferred<SessionsListResult>();
+    let workingReads = 0;
     let retired = false;
     const reads: Record<string, number> = {};
     const harness = fixture(async (method, params) => {
@@ -727,6 +769,10 @@ describe("session roster event traffic", () => {
       const owner = typeof value === "string" ? value : undefined;
       reads[owner ?? "primary"] = (reads[owner ?? "primary"] ?? 0) + 1;
       const rows = !owner ? [parent, child] : owner === parent.key && !retired ? [child] : [];
+      if (Reflect.get(params ?? {}, "subagentView")) {
+        workingReads++;
+        return workingReads === 2 ? pending.promise : sessionsResult(retired ? [] : [listed], 5);
+      }
       return { ...sessionsResult(rows, 1), hasMore: false, totalCount: rows.length };
     });
     const { sessions, watch, listRows } = harness;
@@ -754,6 +800,30 @@ describe("session roster event traffic", () => {
     expect(reads[parent.key]).toBe(2);
     expect(reads[child.key]).toBe(1);
     expect(listRows(children)).toEqual([]);
+
+    const working = { ...children, subagentView: "working" } as const;
+    watch(working);
+    await sessions.refreshList(working);
+    harness.emit(snapshot(parent));
+    await advance(5_000);
+    expect(listRows(working)).toEqual([]);
+    expect(workingReads).toBe(2);
+    harness.emit(snapshot(listed, { ancestorSessions: [parent] }));
+    expect(workingReads).toBe(2);
+    pending.resolve(sessionsResult([], 4));
+    await advance(50);
+    expect(workingReads).toBe(3);
+    expect(listRows(working)).toEqual([]);
+    retired = false;
+    for (let n = 0; n < 10; n++) {
+      const worker = { ...listed, key: `agent:main:subagent:${n}`, sessionId: `worker-${n}` };
+      harness.emit(snapshot(worker, { ancestorSessions: [parent] }));
+      await advance(50);
+    }
+    expect(workingReads).toBe(3);
+    await advance(5_000);
+    expect(workingReads).toBe(4);
+    expect(listRows(working)).toMatchObject([{ key: listed.key, status: "queued" }]);
   });
   it("refreshes whole-roster owner counts when an unseen session changes below the sampled page", async () => {
     const sampled = makeRow("sampled", 100, { label: "Latest conversation" });
@@ -868,6 +938,26 @@ describe("session roster event traffic", () => {
       );
       await advance(5_000);
       expect(summaryRequest).toHaveBeenCalledTimes(3 + index);
+      expect(listResult(query)?.ownerSessionCounts).toEqual([
+        { profileId: "ada", open: 8, running: counts.running },
+      ]);
+    }
+    for (const [index, waitingForBackgroundProcess] of [true, false].entries()) {
+      counts.running = waitingForBackgroundProcess ? 2 : 1;
+      emitEvent(
+        changed(
+          snapshot(
+            {
+              ...other,
+              updatedAt: 200 + index,
+              hasActiveSubagentRun: false,
+              waitingForBackgroundProcess,
+            },
+            { agentId: "main" },
+          ),
+        ),
+      );
+      await advance(5_000);
       expect(listResult(query)?.ownerSessionCounts).toEqual([
         { profileId: "ada", open: 8, running: counts.running },
       ]);

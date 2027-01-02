@@ -4,6 +4,9 @@ const uiIsolatedTestFiles = [
   "ui/src/app/app-host.server-prefs.test.ts",
   "ui/src/app/bootstrap.gateway-credentials.test.ts",
   "ui/src/app/bootstrap.test.ts",
+  // Faro initializes a non-configurable singleton once per browser document.
+  "ui/src/app/browser-telemetry.errors.test.ts",
+  "ui/src/app/browser-telemetry.spans.test.ts",
   "ui/src/app/early-gateway.test.ts",
   "ui/src/app/navigation-surface-view.stale-build.test.tsx",
   "ui/src/app/router-outlet.test.tsx",

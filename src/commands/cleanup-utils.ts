@@ -21,6 +21,8 @@ import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
+import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
+import { resolveGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -739,6 +741,12 @@ function isDefaultWorkspaceName(name: string): boolean {
   );
 }
 
+function ignoreUnavailableLauncher(error: unknown): undefined {
+  if (!isMissingPathError(error) && !hasNodeErrorCode(error, "ELOOP")) {
+    throw error;
+  }
+}
+
 async function resolveStateCleanupWorkspaces(
   stateDir: string,
   cleanup: StateCleanupPaths,
@@ -801,21 +809,30 @@ async function resolveStateCleanupWorkspaces(
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
-  if (opts?.preserveInstallation === "cli") {
-    const launcher = path.join(stateDir, "bin", "openclaw");
-    const tools = path.join(stateDir, "tools");
-    const node = path.join(tools, "node");
-    const prefix = await realpathOrResolve(node);
-    if (
-      path.dirname(prefix) === tools &&
-      isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
-      (await lstatIfExists(launcher))?.isFile() &&
-      (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
-        "openclaw"
-    ) {
-      paths.add(launcher);
-      paths.add(node);
+  if (opts?.preserveInstallation && ["linux", "win32"].includes(process.platform)) {
+    const terminal = resolveGatewayTerminalCliInstallationPaths({
+      ...(cleanup.env ?? process.env),
+      OPENCLAW_STATE_DIR: stateDir,
+    });
+    const installations = await (process.platform === "linux"
+      ? terminal.catch(ignoreUnavailableLauncher)
+      : terminal);
+    for (const installation of installations ?? []) {
+      paths.add(installation);
     }
+  }
+  const launcher = path.join(stateDir, "bin", "openclaw");
+  const tools = path.join(stateDir, "tools");
+  const node = path.join(tools, "node");
+  const prefix = await realpathOrResolve(node);
+  if (
+    path.dirname(prefix) === tools &&
+    isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
+    (await lstatIfExists(launcher).catch(ignoreUnavailableLauncher))?.isFile() &&
+    (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
+  ) {
+    paths.add(launcher);
+    paths.add(node);
   }
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(kept?.preserveEntries ?? [])));
@@ -969,6 +986,23 @@ export async function removeStateAndLinkedPaths(
 ): Promise<boolean> {
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const preserveDefaultWorkspaces = opts?.preserveDefaultWorkspaces === true;
+  const resetLoginItems = async () => {
+    if (process.platform !== "win32" || opts?.preserveInstallation !== "cli") {
+      return [];
+    }
+    const env = { ...(cleanup.env ?? process.env), OPENCLAW_STATE_DIR: requestedStateDir };
+    const scriptPath = resolveTaskScriptPath(env);
+    if (!isPathInside(requestedStateDir, scriptPath)) {
+      return [];
+    }
+    const entries = await managedGatewayStartupEntries(env, scriptPath);
+    if (!entries) {
+      throw new Error(
+        "OpenClaw couldn’t verify the Windows login item. Check the Gateway launcher in your Startup folder before resetting.",
+      );
+    }
+    return entries;
+  };
   if (opts?.dryRun) {
     const stateDir = resolveIdentityPathViaExistingAncestorSync(requestedStateDir);
     const stateEntry = await captureCleanupPath(stateDir);
@@ -1009,6 +1043,9 @@ export async function removeStateAndLinkedPaths(
           terminalText`[dry-run] remove completion registration from ${shortenHomeInString(profilePath)}`,
         );
       }
+    }
+    for (const file of await resetLoginItems()) {
+      runtime.log(terminalText`[dry-run] remove Windows login item ${shortenHomeInString(file)}`);
     }
     const stateRemoval = await removePathPreserving(
       preservePaths.length > 0 || preserveEntries.length > 0 ? stateDir : cleanup.stateDir,
@@ -1127,6 +1164,10 @@ export async function removeStateAndLinkedPaths(
           terminalText`Removed completion registration from ${shortenHomeInString(profilePath)}`,
         );
       }
+    }
+    for (const file of await resetLoginItems()) {
+      admission.assertCurrent();
+      await fs.unlink(file);
     }
     await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     await assertSelectedCleanupEntriesCurrent(selected);

@@ -28,7 +28,6 @@ import {
   normalizeHookDispatchSessionKey,
   normalizeHookHeaders,
   normalizeWakePayload,
-  readJsonBody,
   resolveEffectiveHookTargetAgentId,
   resolveHookChannel,
   resolveHookDeliver,
@@ -37,10 +36,11 @@ import {
   resolveHookSessionKey,
 } from "../hooks.js";
 import type { HookAgentDispatchResult, HookAgentDispatchSuccess } from "../hooks.types.js";
-import { sendJson } from "../http-common.js";
+import { readJsonBody, sendJson } from "../http-common.js";
 import { readPreparedGatewayIngressAttribution } from "../ingress-attribution.js";
 import { resolveRequestClientIpFromHeaders } from "../net.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../server-constants.js";
+import { stageGatewayHttpRoute } from "../server-http-trace.js";
 import {
   HookWakeUnavailableError,
   sendAgentResult,
@@ -382,6 +382,8 @@ export function createHooksRequestHandler(
       }
     };
 
+    const hook = subPath === "wake" || subPath === "agent" ? subPath : "{name}";
+    stageGatewayHttpRoute(res, `/${basePath === "/hooks" ? "hooks" : "{hookBase}"}/${hook}`);
     if (subPath === "wake") {
       const normalized = normalizeWakePayload(payload);
       if (!normalized.ok) {

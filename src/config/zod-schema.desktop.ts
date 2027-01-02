@@ -11,7 +11,7 @@ const DesktopHostConfigSchema = z
     }),
     managed: z.boolean().optional().register(configUiMetadata, {
       label: "Managed Linux Host Desktop",
-      help: "Runs and supervises a loopback-only headless TigerVNC/XFCE desktop on Linux. An explicit port or existing default-port VNC server still takes precedence.",
+      help: "Runs and supervises a loopback-only headless TigerVNC/XFCE desktop on Linux. An explicit port or existing default-port VNC server still takes precedence. If the desktop responds slowly, turn off display compositing in XFCE's Window Manager Tweaks.",
     }),
     port: z.number().int().min(1).max(65_535).optional().register(configUiMetadata, {
       label: "Local VNC Port",

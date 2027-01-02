@@ -153,6 +153,41 @@ struct MacNodeOpenClawIDTransportTests {
             clientKey: keys.peer.peerKey)
     }
 
+    @Test(arguments: [OpenClawIDRetirementError.updateRequired, .unverified, .retired(.unlinked)], [true, false])
+    func `a live chat route retires when its claw's identity no longer holds`(
+        error: OpenClawIDRetirementError, live: Bool) async throws
+    {
+        let isLive = Mutex(live)
+        let invalidations = Mutex(0)
+        let count: @Sendable () -> Void = { invalidations.withLock { $0 += 1 } }
+        await #expect(throws: error) {
+            try await MacOpenClawIDOperatorRoute.recheck(live: isLive, onInvalidated: count) { () -> Int in throw error }
+        }
+        // Setup reports its own error; retiring there would prepare the route again without end.
+        #expect(invalidations.withLock { $0 } == (live ? 1 : 0))
+        await #expect(throws: URLError.self) {
+            try await MacOpenClawIDOperatorRoute.recheck(live: isLive, onInvalidated: count) { () -> Int in
+                throw URLError(.timedOut)
+            }
+        }
+        #expect(invalidations.withLock { $0 } == (live ? 1 : 0))
+    }
+
+    @Test(arguments: [true, false])
+    func `only a verified retirement ends a tunnel instead of redialing it`(verified: Bool) async throws {
+        let relay = try #require(URL(string: "https://relay-a.example.invalid/"))
+        let error = verified ? OpenClawIDRetirementError.retired(.unlinked) : .unverified
+        let invalidations = Mutex(0)
+        let tunnel = MacNodeOpenClawIDTransport.makeTunnel(
+            endpoint: RecordingEndpoint(),
+            relayURL: relay,
+            verifiedTarget: { throw error },
+            onInvalidated: { invalidations.withLock { $0 += 1 } })
+        await #expect(throws: (any Error).self) { _ = try await tunnel.openStream() }
+        #expect(invalidations.withLock { $0 } == (verified ? 1 : 0))
+        await tunnel.shutdown()
+    }
+
     @Test
     func `verified relay change retires the old route before dialing and permits a replacement`() async throws {
         let oldRelay = try #require(URL(string: "https://relay-a.example.invalid/"))

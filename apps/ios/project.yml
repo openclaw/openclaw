@@ -76,6 +76,9 @@ targets:
         buildPhase: resources
       - path: Sources/Fonts
         buildPhase: resources
+      # Control UI theme typefaces, registered on first use instead of through UIAppFonts.
+      - path: Resources/ThemeFonts
+        buildPhase: resources
       - path: Resources/Localizable.xcstrings
         buildPhase: resources
     dependencies:
@@ -490,6 +493,8 @@ targets:
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatComposerPanelControllerTests.swift
         group: Tests
+      - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatModelFavoritesTests.swift
+        group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatMediaImagePreviewTests.swift
@@ -498,6 +503,7 @@ targets:
         group: WatchApp/Sources
     dependencies:
       - target: OpenClaw
+      - package: WebRTC
       - package: ESPProvision
       - package: Swabble
         product: SwabbleKit

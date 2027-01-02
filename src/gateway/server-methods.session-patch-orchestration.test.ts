@@ -6,6 +6,7 @@ import { applySessionEntryCanonicalReplacements } from "../config/sessions/sessi
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { captureSelfSnooze } from "../sessions/session-self-snooze.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { gatewayHandlerRequest } from "./request-frame.test-support.js";
 import { sessionMutationHandlers } from "./server-methods/sessions-mutations.js";
@@ -40,8 +41,8 @@ async function patchMany(params: unknown) {
 
 const success = (key: string) => ({ ok: true, key });
 const failure = (key: string, error: unknown) => ({ ok: false, key, error });
-const expectOutcomes = (respond: ReturnType<typeof vi.fn>, outcomes: unknown[]) =>
-  expect(respond.mock.calls[0]).toEqual([true, { outcomes }, undefined]);
+const expectOutcomes = (respond: ReturnType<typeof vi.fn>, outcomes: unknown[], extra = {}) =>
+  expect(respond.mock.calls[0]).toEqual([true, { outcomes, ...extra }, undefined]);
 
 async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCanonical = false) {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -147,6 +148,7 @@ const patchContext = (overrides: Record<string, unknown> = {}) =>
     broadcastToConnIds: vi.fn(),
     getSessionEventSubscriberConnIds: () => new Set(),
     dedupe: new Map(),
+    trackExecution: trackAsyncWork,
     ...overrides,
   }) as never;
 
@@ -329,6 +331,7 @@ describe("sessions.patchMany orchestration", () => {
         keys.map((key, index) =>
           index === failedIndex ? failure(key, { code: "INVALID_REQUEST", message }) : success(key),
         ),
+        archived ? { automationPause: { status: "skipped", reason: "requires-admin" } } : {},
       );
       for (const [index, target] of targets.entries()) {
         const entry = readEntry(target.key);

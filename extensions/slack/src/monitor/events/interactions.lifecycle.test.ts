@@ -50,6 +50,34 @@ const interaction = () => ({
   action: button("pick", "choice", "yes", "Yes"),
 });
 
+function routingModal(metadata: Record<string, unknown>, installedTeamId?: string) {
+  return {
+    ack,
+    body: {
+      user: { id: "U123" },
+      view: {
+        callback_id: "openclaw:routing_form",
+        ...(installedTeamId === undefined ? {} : { app_installed_team_id: installedTeamId }),
+        private_metadata: JSON.stringify(metadata),
+      },
+    },
+  };
+}
+
+function privateRefusal() {
+  return {
+    text: "This action didn't reach the agent. Send your request as a message.",
+    response_type: "ephemeral",
+    replace_original: false,
+  };
+}
+
+function expectNoModalDispatch() {
+  expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
+  expect(captureInteraction).not.toHaveBeenCalled();
+  expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+}
+
 function inspectRoomBinding(id: string, sessionKey: () => string) {
   return vi
     .spyOn(getSessionBindingService(), "inspectByConversationAsync")
@@ -67,6 +95,20 @@ function inspectRoomBinding(id: string, sessionKey: () => string) {
             }
           : null,
     }));
+}
+
+function setupReload(options: { cfg: OpenClawConfig; teamId?: string }, accountId?: string) {
+  const { cfg } = options;
+  setRuntimeConfigSnapshot(cfg, cfg);
+  onTestFinished(() => clearRuntimeConfigSnapshot());
+  const { ctx, app, getHandler, getViewHandler } = createContext({ cfg });
+  const monitor = Object.assign(createMonitorTestContext(options), ctx);
+  if (accountId !== undefined) {
+    monitor.accountId = accountId;
+  }
+  monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
+  registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+  return { monitor, app, getHandler, getViewHandler };
 }
 
 function pauseDispatch() {
@@ -110,11 +152,7 @@ describe("Slack interaction lifecycle", () => {
       expect(enqueueSessionEventMock).toHaveBeenCalledOnce();
       expect(app.client.chat.update).not.toHaveBeenCalled();
       if (state === "full") {
-        expect(respond).toHaveBeenCalledExactlyOnceWith({
-          text: "This action didn't reach the agent. Send your request as a message.",
-          response_type: "ephemeral",
-          replace_original: false,
-        });
+        expect(respond).toHaveBeenCalledExactlyOnceWith(privateRefusal());
       } else {
         expect(respond).not.toHaveBeenCalled();
       }
@@ -216,12 +254,7 @@ describe("Slack interaction lifecycle", () => {
         settled: settled.promise,
       });
       const cfg = { channels: { slack: { groupPolicy: "open" as const } } };
-      setRuntimeConfigSnapshot(cfg, cfg);
-      onTestFinished(() => clearRuntimeConfigSnapshot());
-      const { ctx, app, getHandler } = createContext({ cfg });
-      const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx);
-      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      const { monitor, app, getHandler } = setupReload({ cfg, teamId: "T_TEST" });
       const tapped = await monitor.readRuntimeContext();
       await getHandler()({ ...interaction(), respond });
       expect(app.client.chat.update).toHaveBeenCalledOnce();
@@ -242,13 +275,7 @@ describe("Slack interaction lifecycle", () => {
       if (phase !== "before start" && phase !== "after logging reload") {
         expect(respond).not.toHaveBeenCalled();
       } else {
-        await vi.waitFor(() =>
-          expect(respond).toHaveBeenCalledExactlyOnceWith({
-            text: "This action didn't reach the agent. Send your request as a message.",
-            response_type: "ephemeral",
-            replace_original: false,
-          }),
-        );
+        await vi.waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith(privateRefusal()));
       }
       expect(app.client.chat.update).toHaveBeenCalledOnce();
     },
@@ -310,11 +337,7 @@ describe("Slack interaction lifecycle", () => {
       expect(resolveSessionKey).toHaveBeenLastCalledWith(
         expect.objectContaining({ interaction: "revalidate" }),
       );
-      expect(respond).toHaveBeenCalledExactlyOnceWith({
-        text: "This action didn't reach the agent. Send your request as a message.",
-        response_type: "ephemeral",
-        replace_original: false,
-      });
+      expect(respond).toHaveBeenCalledExactlyOnceWith(privateRefusal());
     } else {
       expect(respond).not.toHaveBeenCalled();
     }
@@ -325,12 +348,7 @@ describe("Slack interaction lifecycle", () => {
     async (state) => {
       await verifyInteractionSender();
       const cfg = { channels: { slack: { groupPolicy: "open" as const } } };
-      setRuntimeConfigSnapshot(cfg, cfg);
-      onTestFinished(() => clearRuntimeConfigSnapshot());
-      const { ctx, getHandler, app } = createContext({ cfg });
-      const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx);
-      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      const { getHandler, app } = setupReload({ cfg, teamId: "T_TEST" });
       if (state !== "captured") {
         captureInteraction.mockRejectedValueOnce(new Error("Capture unavailable"));
       }
@@ -353,11 +371,7 @@ describe("Slack interaction lifecycle", () => {
       expect(app.client.chat.update).not.toHaveBeenCalled();
       expect(enqueueSessionEventMock).not.toHaveBeenCalled();
       if (state === "logging") {
-        expect(respond).toHaveBeenCalledExactlyOnceWith({
-          text: "This action didn't reach the agent. Send your request as a message.",
-          response_type: "ephemeral",
-          replace_original: false,
-        });
+        expect(respond).toHaveBeenCalledExactlyOnceWith(privateRefusal());
       } else {
         expect(respond).not.toHaveBeenCalled();
       }
@@ -414,11 +428,7 @@ describe("Slack interaction lifecycle", () => {
       if (handled || missing === "binding inspection") {
         expect(respond).not.toHaveBeenCalled();
       } else {
-        expect(respond).toHaveBeenCalledExactlyOnceWith({
-          text: "This action didn't reach the agent. Send your request as a message.",
-          response_type: "ephemeral",
-          replace_original: false,
-        });
+        expect(respond).toHaveBeenCalledExactlyOnceWith(privateRefusal());
       }
     },
   );
@@ -559,29 +569,22 @@ describe("Slack interaction lifecycle", () => {
         state === "Grid" ? { kind: "enterprise", enterpriseId: "E1" } : undefined,
     });
     resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
-    await getViewHandler()({
-      ack,
-      body: {
-        user: { id: "U123" },
-        view: {
-          callback_id: "openclaw:routing_form",
-          app_installed_team_id: "T11111111",
-          private_metadata: JSON.stringify({
-            userId: state === "other user" ? "U456" : "U123",
-            sessionKey,
-            channelId: sessionOnly ? undefined : room,
-          }),
+    await getViewHandler()(
+      routingModal(
+        {
+          userId: state === "other user" ? "U456" : "U123",
+          sessionKey,
+          channelId: sessionOnly ? undefined : room,
         },
-      },
-    });
+        "T11111111",
+      ),
+    );
     expect(ack).toHaveBeenCalledOnce();
     if (state === "Grid") {
       expect(listed).not.toHaveBeenCalled();
     }
     if (state !== "active" && !(state === "session only" && kind !== "ordinary")) {
-      expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
-      expect(captureInteraction).not.toHaveBeenCalled();
-      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      expectNoModalDispatch();
       return;
     }
     expect(dispatchPluginInteractiveHandlerMock).toHaveBeenCalledExactlyOnceWith(
@@ -636,25 +639,16 @@ describe("Slack interaction lifecycle", () => {
       });
       Object.assign(ctx, { teamId });
       resolveSessionKey.mockResolvedValue({ agentId: "ops", sessionKey });
-      await getViewHandler()({
-        ack,
-        body: {
-          user: { id: "U123" },
-          view: {
-            callback_id: "openclaw:routing_form",
-            private_metadata: JSON.stringify({
-              userId: "U123",
-              sessionKey,
-              channelId: "C1",
-              channelType,
-            }),
-          },
-        },
-      });
+      await getViewHandler()(
+        routingModal({
+          userId: "U123",
+          sessionKey,
+          channelId: "C1",
+          channelType,
+        }),
+      );
       expect(ack).toHaveBeenCalledOnce();
-      expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
-      expect(captureInteraction).not.toHaveBeenCalled();
-      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      expectNoModalDispatch();
       expect(resolveChannelName).not.toHaveBeenCalled();
       expect(resolveSessionKey).not.toHaveBeenCalled();
     },
@@ -767,20 +761,13 @@ describe("Slack interaction lifecycle", () => {
             : {},
       }).resolveSlackSystemEventRoute,
     );
-    await getViewHandler()({
-      ack,
-      body: {
-        user: { id: "U123" },
-        view: {
-          callback_id: "openclaw:routing_form",
-          private_metadata: JSON.stringify({
-            userId: "U123",
-            sessionKey: requested,
-            channelId: "C1",
-          }),
-        },
-      },
-    });
+    await getViewHandler()(
+      routingModal({
+        userId: "U123",
+        sessionKey: requested,
+        channelId: "C1",
+      }),
+    );
     expect(ack).toHaveBeenCalledOnce();
     expect(inspected).toHaveBeenCalledWith({
       channel: "slack",
@@ -800,9 +787,7 @@ describe("Slack interaction lifecycle", () => {
         "wrong room",
       ].includes(state)
     ) {
-      expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
-      expect(captureInteraction).not.toHaveBeenCalled();
-      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      expectNoModalDispatch();
       return;
     }
     expect(dispatchPluginInteractiveHandlerMock).toHaveBeenCalledExactlyOnceWith(
@@ -842,16 +827,7 @@ describe("Slack interaction lifecycle", () => {
     using listed = vi.spyOn(getSessionBindingService(), "listBySessionAsync");
     const { getViewHandler, resolveSessionKey } = setupInteractions();
     resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
-    await getViewHandler()({
-      ack,
-      body: {
-        user: { id: "U123" },
-        view: {
-          callback_id: "openclaw:routing_form",
-          private_metadata: JSON.stringify({ userId: "U123", sessionKey, channelId: "C1" }),
-        },
-      },
-    });
+    await getViewHandler()(routingModal({ userId: "U123", sessionKey, channelId: "C1" }));
     expect(ack).toHaveBeenCalledOnce();
     expect(inspected).toHaveBeenCalledOnce();
     expect(listed).not.toHaveBeenCalled();
@@ -873,24 +849,15 @@ describe("Slack interaction lifecycle", () => {
       using touched = vi.spyOn(service, "touchAsync").mockResolvedValue(undefined);
       const { getViewHandler, resolveSessionKey } = setupInteractions();
       resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
-      await getViewHandler()({
-        ack,
-        body: {
-          user: { id: "U123" },
-          view: {
-            callback_id: "openclaw:routing_form",
-            private_metadata: JSON.stringify({
-              userId: "U123",
-              sessionKey: "agent:main:slack:channel:C1:thread:200.100",
-              channelId: id === "C1" ? undefined : "C1",
-            }),
-          },
-        },
-      });
+      await getViewHandler()(
+        routingModal({
+          userId: "U123",
+          sessionKey: "agent:main:slack:channel:C1:thread:200.100",
+          channelId: id === "C1" ? undefined : "C1",
+        }),
+      );
       expect(ack).toHaveBeenCalledOnce();
-      expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
-      expect(captureInteraction).not.toHaveBeenCalled();
-      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      expectNoModalDispatch();
       expect(inspection).toHaveBeenLastCalledWith(expect.objectContaining({ conversationId: id }));
       expect(touched).not.toHaveBeenCalled();
     },
@@ -950,12 +917,7 @@ describe("Slack interaction lifecycle", () => {
         ],
       };
       const cfg = bound ? configured : initial;
-      setRuntimeConfigSnapshot(cfg, cfg);
-      onTestFinished(() => clearRuntimeConfigSnapshot());
-      const { ctx, getHandler, getViewHandler } = createContext({ cfg });
-      const monitor = Object.assign(createMonitorTestContext({ cfg }), ctx);
-      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      const { monitor, getHandler, getViewHandler } = setupReload({ cfg });
       const current = await monitor.readRuntimeContext();
       await expect(current.resolveSlackSystemEventRoute({ channelId: "C1" })).resolves.toEqual({
         agentId: "main",
@@ -971,16 +933,7 @@ describe("Slack interaction lifecycle", () => {
         expect(respond).toHaveBeenCalledWith(
           expect.objectContaining({ response_type: "ephemeral" }),
         );
-        await getViewHandler()({
-          ack,
-          body: {
-            user: { id: "U123" },
-            view: {
-              callback_id: "openclaw:routing_form",
-              private_metadata: JSON.stringify({ userId: "U123", channelId: "C1", sessionKey }),
-            },
-          },
-        });
+        await getViewHandler()(routingModal({ userId: "U123", channelId: "C1", sessionKey }));
         expect(captureInteraction).not.toHaveBeenCalled();
         expect(enqueueSessionEventMock).not.toHaveBeenCalled();
         return;
@@ -999,14 +952,7 @@ describe("Slack interaction lifecycle", () => {
   );
 
   async function captureAccountButton(accountId: string, cfg: OpenClawConfig) {
-    setRuntimeConfigSnapshot(cfg, cfg);
-    onTestFinished(() => clearRuntimeConfigSnapshot());
-    const { ctx, getHandler } = createContext({ cfg });
-    const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx, {
-      accountId,
-    });
-    monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-    registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+    const { monitor, getHandler } = setupReload({ cfg, teamId: "T_TEST" }, accountId);
     await getHandler()(interaction());
     const source = captureInteraction.mock.calls[0]?.[2];
     expect(source?.context.AccountId).toBe(accountId);
@@ -1136,11 +1082,7 @@ describe("Slack interaction lifecycle", () => {
         expect.soft(info).toHaveBeenCalledTimes(1 + attempt + Number(initialOutage));
         expect(respond).toHaveBeenCalledTimes(privateReply ? attempt : 0);
         if (privateReply) {
-          expect(respond).toHaveBeenLastCalledWith({
-            text: "This action didn't reach the agent. Send your request as a message.",
-            response_type: "ephemeral",
-            replace_original: false,
-          });
+          expect(respond).toHaveBeenLastCalledWith(privateRefusal());
         }
       }
       expect(app.client.chat.update).not.toHaveBeenCalled();

@@ -49,6 +49,7 @@ type TranscriptAppendMessage = Message | CustomMessage | BashExecutionMessage;
 type TranscriptAppendInput<TMessage> = {
   target: SessionTranscriptTargetBinding & SessionTranscriptWriteScope;
   candidate?: SessionStoreReadCandidate;
+  admissionScope?: { chatKeys: readonly string[] };
   message: TMessage;
   config?: OpenClawConfig;
   cwd: string;
@@ -144,7 +145,7 @@ async function appendOwnedActorTranscriptMessage(
   prepared: PreparedTranscriptMessage,
   binding: NonNullable<ReturnType<typeof getOwnedSessionTranscriptActor>>,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>> {
-  const { actor, database: options, toolUsageRecorder } = binding;
+  const { actor, database: options, toolUsageRecorder, storageWait } = binding;
   const databasePath = options.path;
   const assertCurrent = () => {
     input.assertCurrent();
@@ -159,6 +160,7 @@ async function appendOwnedActorTranscriptMessage(
     const receipt = await appendSessionManagerActor({
       actor,
       toolUsageRecorder,
+      storageWait,
       toolResult: false,
       message: prepared.persistedMessage,
       preparedMessage: prepared.persistedMessage,
@@ -202,7 +204,7 @@ async function appendUnboundSdkTranscriptMessage(
   prepared: PreparedTranscriptMessage,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>> {
   const resolved = await prepareSqliteTranscriptReadScope(input.target);
-  const options = toDatabaseOptions(resolved);
+  const options = { ...toDatabaseOptions(resolved), admissionScope: input.admissionScope };
   const databasePath = resolveOpenClawAgentSqlitePath(options);
   const assertCurrent = () => {
     input.assertCurrent();

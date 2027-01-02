@@ -1,97 +1,162 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GatewayChannelAccountSummary
 import ai.openclaw.app.GatewayChannelSummary
 import ai.openclaw.app.GatewayChannelsSummary
 import ai.openclaw.app.GatewaySummaryState
+import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.design.ClawListItem
-import ai.openclaw.app.ui.design.ClawListPanel
+import ai.openclaw.app.i18n.resolveNativeTextResource
+import ai.openclaw.app.ui.design.ClawEmptyState
+import ai.openclaw.app.ui.design.ClawLoadingState
+import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatus
-import ai.openclaw.app.ui.design.ClawStatusPill
-import ai.openclaw.app.ui.design.ClawTextBadge
-import ai.openclaw.app.ui.design.badgeInitials
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 
-/** Settings screen for gateway channel readiness and account status. */
+@Composable
+internal fun ChannelsSettingsScreen(
+  viewModel: MainViewModel,
+  onBack: () -> Unit,
+) {
+  val state by viewModel.channelsState.collectAsState()
+  val isConnected by viewModel.isConnected.collectAsState()
+  ChannelsSettingsScreen(
+    state = state,
+    isConnected = isConnected,
+    gatewayName = rememberActiveGatewayName(viewModel),
+    onRefresh = viewModel::refreshChannels,
+    onReconnect = viewModel::refreshGatewayConnection,
+    onBack = onBack,
+  )
+}
+
+/** Shows every account of every channel with its own status. */
 @Composable
 internal fun ChannelsSettingsScreen(
   state: GatewaySummaryState<GatewayChannelsSummary>,
   isConnected: Boolean,
+  gatewayName: String,
   onRefresh: () -> Unit,
+  onReconnect: () -> Unit,
   onBack: () -> Unit,
 ) {
   SettingsRefreshOnConnect(isConnected, onRefresh)
+  val summary = state.summary
 
-  SettingsDetailFrame(
-    subtitle = nativeString("Messaging surfaces connected to this gateway."),
-    route = SettingsRoute.Channels,
+  SettingsPage(
+    title = nativeString("Channels"),
     onBack = onBack,
-  ) {
-    SettingsRefreshControls(isConnected, state.refreshing, state.errorText, onRefresh)
-    SettingsSummaryContent(state, isConnected, nativeString("Connect the gateway to load channels.")) { summary ->
-      val channels = summary.channels
-      SettingsMetricPanel(
-        rows =
-          listOf(
-            SettingsMetric(nativeString("Channels"), channels.size.toString()),
-            SettingsMetric(nativeString("Connected"), channels.count { it.connected }.toString()),
-            SettingsMetric(nativeString("Configured"), channels.count { it.configured }.toString()),
-            SettingsMetric(nativeString("Issues"), channels.count { it.error != null }.toString()),
-          ),
+    actions = {
+      ClawPlainIconButton(
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh),
+        contentDescription = nativeString("Refresh"),
+        onClick = onRefresh,
+        enabled = isConnected && !state.refreshing,
       )
-      if (summary.partial || summary.warnings.isNotEmpty()) {
-        // Partial scans still contain useful rows; keep them visible beside the warning.
-        SettingsMessagePanel(text = channelsWarningText(summary))
+    },
+  ) {
+    when {
+      !isConnected -> {
+        GatewayOfflineStrip(gatewayName, onRetry = onReconnect)
       }
-      if (channels.isEmpty()) {
-        SettingsMessagePanel(
-          title = nativeString("No channels found."),
-          text = nativeString("Telegram, WhatsApp, email, and other channels appear here after setup."),
+
+      summary == null && state.errorText != null -> {
+        ClawEmptyState(
+          title = state.errorText.resolveNativeTextResource(),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+          status = ClawStatus.Danger,
+          action = { ClawSecondaryButton(text = nativeString("Try again"), onClick = onRefresh) },
         )
-      } else {
-        ClawListPanel(items = channels) { channel -> ChannelRow(channel) }
+      }
+
+      summary == null -> {
+        ClawLoadingState(nativeString("Loading channels"))
+      }
+
+      else -> {
+        // An incomplete check still returns useful accounts; keep them beside the warning.
+        if (state.errorText != null || summary.partial || summary.warnings.isNotEmpty()) {
+          ClawStatusStrip(
+            text = nativeString("Some accounts couldn’t be checked."),
+            modifier = Modifier.settingsPageStrip(),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+            status = ClawStatus.Danger,
+            actionLabel = nativeString("Retry"),
+            onAction = onRefresh,
+          )
+          summary.warnings.firstOrNull { it.isNotBlank() }?.let { SettingsNote(it) }
+        }
+        if (summary.channels.isEmpty()) {
+          ClawEmptyState(title = nativeString("No channels found"))
+        } else {
+          // Counts from an incomplete check would read as totals.
+          if (!summary.partial) {
+            SettingsMetrics(
+              listOf(
+                nativeString("Channels") to summary.channels.size.toString(),
+                nativeString("Connected") to summary.channels.count { it.connected }.toString(),
+                nativeString("Configured") to summary.channels.count { it.configured }.toString(),
+                nativeString("Issues") to summary.channels.count { it.error != null }.toString(),
+              ),
+            )
+          }
+          summary.channels.forEach { channel -> key(channel.id) { ChannelAccounts(channel) } }
+        }
       }
     }
   }
 }
 
 @Composable
-private fun ChannelRow(channel: GatewayChannelSummary) {
-  val (statusText, status) =
-    when {
-      channel.error != null -> nativeString("Issue") to ClawStatus.Danger
-      channel.connected -> nativeString("Connected") to ClawStatus.Success
-      channel.running -> nativeString("Running") to ClawStatus.Success
-      channel.linked || channel.configured -> nativeString("Ready") to ClawStatus.Neutral
-      channel.enabled -> nativeString("Setup") to ClawStatus.Warning
-      else -> nativeString("Off") to ClawStatus.Neutral
+private fun ChannelAccounts(channel: GatewayChannelSummary) {
+  SettingsGroup(channel.label) {
+    if (channel.accounts.isEmpty()) {
+      SettingsRow(
+        title = nativeString("No accounts"),
+        detail = channel.error,
+        value = channelStatus(channel.error, channel.connected, channel.running, channel.linked || channel.configured, channel.enabled),
+      )
     }
-  ClawListItem(
-    title = channel.label,
-    subtitle = channelSubtitle(channel),
-    leading = { ClawTextBadge(text = badgeInitials(channel.label, fallback = "C")) },
-    trailing = { ClawStatusPill(text = statusText, status = status) },
-  )
+    channel.accounts.forEach { account ->
+      key(account.id) {
+        SettingsRow(
+          title = account.name ?: if (account.id == "default") nativeString("Default account") else account.id,
+          detail = accountDetail(account),
+          value = channelStatus(account.error, account.connected, account.running, account.linked || account.configured, account.enabled),
+        )
+      }
+    }
+  }
 }
 
-private fun channelSubtitle(channel: GatewayChannelSummary): String {
-  val accounts =
-    when (channel.accountCount) {
-      0 -> null
-      1 -> nativeString("1 account")
-      else -> nativeString("\${channel.accountCount} accounts", channel.accountCount)
-    }
-  val lifecycle =
-    when {
-      channel.connected -> nativeString("Connected")
-      channel.running -> nativeString("Running")
-      channel.linked -> nativeString("Linked")
-      channel.configured -> nativeString("Configured")
-      channel.enabled -> nativeString("Enabled")
-      else -> nativeString("Off")
-    }
-  return listOfNotNull(accounts, lifecycle, channel.error).joinToString(" · ")
-}
+private fun channelStatus(
+  error: String?,
+  connected: Boolean,
+  running: Boolean,
+  ready: Boolean,
+  enabled: Boolean,
+): String =
+  when {
+    error != null -> nativeString("Issue")
+    connected -> nativeString("Connected")
+    running -> nativeString("Running")
+    ready -> nativeString("Ready")
+    enabled -> nativeString("Setup")
+    else -> nativeString("Off")
+  }
 
-/** Chooses the first gateway warning or a generic partial-scan message. */
-private fun channelsWarningText(summary: GatewayChannelsSummary): String = summary.warnings.firstOrNull()?.takeIf { it.isNotBlank() } ?: nativeString("Some channel status checks did not complete.")
+private fun accountDetail(account: GatewayChannelAccountSummary): String? =
+  account.error
+    ?: listOfNotNull(
+      nativeString("Linked").takeIf { account.linked },
+      nativeString("Running").takeIf { account.running && account.connected },
+    ).joinToString(" · ").ifEmpty { null }

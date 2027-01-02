@@ -131,13 +131,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       pendingSources -= 1;
       // Keep an existing warning until every independent source has answered.
       if (isCurrent() && (storageFailed || pendingSources === 0)) {
-        setError(
-          storageFailed
-            ? t("chat.outboxRecoveryStorageFailed")
-            : recovery?.blocked
-              ? t("chat.outboxRecoveryFull")
-              : "",
-        );
+        setError(storageFailed ? t("chat.outboxRecoveryStorageFailed") : "");
       }
     };
     try {

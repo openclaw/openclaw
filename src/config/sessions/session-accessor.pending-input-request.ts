@@ -1,6 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
@@ -10,7 +11,7 @@ import {
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionPendingInputRow } from "./session-accessor.sqlite-pending-inputs.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
-import { readOwedKind, withPendingInputContextExclusion } from "./session-pending-input-value.js";
+import { readOwedKind, pendingInputWithStoredProjection } from "./session-pending-input-value.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
 function resolvePendingInputRequestHash(
@@ -54,6 +55,33 @@ export function sourceTurnMediaRequestHash(
     ...message,
     __openclaw: { ...message["__openclaw"], media: identities },
   }).requestHash;
+}
+
+export function matchRedeliveredVoiceTranscript(
+  message: PersistedUserTurnMessage,
+  transcript: string,
+  identities: readonly unknown[],
+  accepted: PersistedUserTurnMessage["content"],
+  acceptedHash: string,
+): string | undefined {
+  const fact = asOptionalRecord(asOptionalRecord(identities[0])?.metadata);
+  if (
+    fact?.kind !== "audio" ||
+    fact.transcribed !== true ||
+    fact.audioCaption ||
+    (message.content !== accepted &&
+      message.content !== formatAudioTranscriptForDisplay({ transcript })) ||
+    typeof accepted !== "string"
+  ) {
+    return undefined;
+  }
+  const original = accepted.slice("Transcript:\n".length);
+  return original &&
+    !/\n\r?\n/u.test(original) &&
+    formatAudioTranscriptForDisplay({ transcript: original }) === accepted &&
+    sourceTurnMediaRequestHash({ ...message, content: accepted }, identities) === acceptedHash
+    ? original
+    : undefined;
 }
 
 function matchAcceptedPendingInputMessage(
@@ -214,7 +242,7 @@ export function resolveCommittedPendingInputRequestHash(
   if (!prepared) {
     return undefined;
   }
-  const storedPrepared = withPendingInputContextExclusion(
+  const storedPrepared = pendingInputWithStoredProjection(
     sanitizeTranscriptMessageForStorage(prepared),
     committedMessage,
   );

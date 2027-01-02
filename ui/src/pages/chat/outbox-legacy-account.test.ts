@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { assert, beforeEach, expect, it, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import * as durableStore from "../../lib/chat/composer-draft-store.runtime.ts";
@@ -17,6 +17,7 @@ import {
   storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -37,10 +38,7 @@ import {
 } from "./composer-queue-persistence.ts";
 
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 const legacy = { id: "legacy", text: "legacy private input", createdAt: 1 };
 function fixture(requestHandlers: Record<string, unknown> = {}) {
   const host = makeChatHost({

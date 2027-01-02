@@ -4,8 +4,10 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
   hasActiveSessionRuns,
+  isInternalSessionEffectsKey,
   listWorkshopChanges,
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
+import { noteUnusedArchiveTurn } from "./cleanup-baseline.js";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import {
   createSkillExperienceReviewScheduler,
@@ -156,12 +158,19 @@ export function registerSkillWorkshopReview(api: OpenClawPluginApi): void {
       }
     },
   });
-  api.on("agent_end", (event, ctx) => {
+  api.on("agent_end", async (event, ctx) => {
     const agentId = ctx.agentId;
     if (!agentId) {
       return;
     }
+    const rawSessionKey = ctx.sessionKey?.trim();
+    const skipBaselineNote = Boolean(rawSessionKey && isInternalSessionEffectsKey(rawSessionKey));
     try {
+      if (!skipBaselineNote) {
+        await noteUnusedArchiveTurn(agentId, ctx).catch((error: unknown) => {
+          workshopLog().warn(`unused skill archive turn note failed: ${formatErrorMessage(error)}`);
+        });
+      }
       const config = readWorkshopRuntimeConfig();
       scheduleDailyWorkshopMaintenance(config, agentId);
       const { completedTurn, sessionKey } = ctx;

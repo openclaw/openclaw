@@ -5,6 +5,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   opendirSync,
   readdirSync,
@@ -136,6 +137,7 @@ const receiptSchema = z.strictObject({
       slotIdentity: identitySchema,
       idle: z.boolean(),
       disposing: z.literal(true).optional(),
+      detached: z.literal(true).optional(),
       lastUsed: z.number().int().nonnegative(),
       payloadBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
       database: z
@@ -369,7 +371,7 @@ function upgradeReceiptIdentities(root: string, receipt: Receipt) {
   if (lstatSync(payload, { throwIfNoEntry: false })) {
     receipt.payloadIdentity = upgradeDirectoryIdentity(payload, receipt.payloadIdentity, deadline);
   }
-  if (receipt.mirror) {
+  if (receipt.mirror && !receipt.mirror.detached) {
     receipt.mirror.slotIdentity = upgradeDirectoryIdentity(
       join(dirname(root), "mirrors", receipt.mirror.key),
       receipt.mirror.slotIdentity,
@@ -858,9 +860,24 @@ function mirrorSlot(syncRoot: string, key: string, expectedId?: string) {
   return { slot, slotIdentity, root, receipt, disposal, id };
 }
 
+function holdsMirrorSlot(syncRoot: string, receipt: Receipt) {
+  if (!receipt.mirror) {
+    return false;
+  }
+  const stage = join(syncRoot, "mirrors", receipt.mirror.key, "stage");
+  return (
+    !receipt.mirror.detached ||
+    Boolean(
+      lstatSync(stage, { throwIfNoEntry: false }) &&
+      readBounded(stage, 128).toString("utf8").trim() === receipt.id,
+    )
+  );
+}
+
 function idleMirror(receipt: Receipt) {
   return Boolean(
     receipt.mirror?.idle &&
+    !receipt.mirror.detached &&
     receipt.durable &&
     receipt.manifest &&
     !receipt.hold &&
@@ -1200,6 +1217,75 @@ function allocateMirrorSlot(syncRoot: string, key: string) {
   }
 }
 
+function mirrorSourceMatches(receipt: Receipt) {
+  return (
+    isAbsolute(receipt.repository) &&
+    resolve(receipt.repository) === receipt.repository &&
+    createHash("sha256").update(receipt.repository).digest("hex") === receipt.mirror?.key
+  );
+}
+
+function deadMirror({ root, receipt, disposal }: ReturnType<typeof mirrorSlot>) {
+  return receipt?.mirror &&
+    !disposal &&
+    !receipt.mirror.disposing &&
+    !idleMirror(receipt) &&
+    mirrorSourceMatches(receipt) &&
+    ownerState(receipt) === "absent" &&
+    !lstatSync(join(root, "recovery.lock"), { throwIfNoEntry: false })
+    ? { receipt, mirror: receipt.mirror }
+    : undefined;
+}
+
+function releaseDeadMirrorSlot(syncRoot: string, key: string) {
+  const release = mirrorLock(join(syncRoot, "mirrors", key, "lock"));
+  if (!release) {
+    return false;
+  }
+  let allocation: ReturnType<typeof mirrorLock>;
+  try {
+    const current = mirrorSlot(syncRoot, key);
+    const dead = deadMirror(current);
+    if (!dead) {
+      return false;
+    }
+    const { slot, slotIdentity, root } = current;
+    const { receipt, mirror } = dead;
+    const detached: Receipt = {
+      ...receipt,
+      identityRecordedAtNs: receiptDeadline(receipt)?.toString(),
+      mirror: { ...mirror, detached: true },
+    };
+    const bytes = JSON.stringify(receiptSchema.parse(detached)) + "\n";
+    if (Buffer.byteLength(bytes) > headerLimit) {
+      return false;
+    }
+    const temporary = "." + receiptName + ".";
+    for (const name of readdirSync(root)) {
+      if (name.startsWith(temporary) && z.uuid().safeParse(name.slice(temporary.length)).success) {
+        rmSync(join(root, name));
+      }
+    }
+    if (!writeAtomic(root, receiptName, bytes)) {
+      return false;
+    }
+    allocation = mirrorLock(join(syncRoot, "mirrors", ".allocation.lock"));
+    if (!allocation) {
+      return false;
+    }
+    release.assertOwned();
+    assertIdentity(slot, slotIdentity);
+    const released = mkdtempSync(join(syncRoot, ".released-mirror-slot-"));
+    renameSync(slot, join(released, "slot"));
+    release();
+    rmSync(released, { recursive: true, force: true });
+    return true;
+  } finally {
+    release();
+    allocation?.();
+  }
+}
+
 function missingMirrorRepository(repository: string) {
   if (!isAbsolute(repository) || resolve(repository) !== repository) {
     return false;
@@ -1232,24 +1318,26 @@ export async function trimMirrorStaging(
     }
     privateMirrorDirectory(mirrors);
     const requested = createHash("sha256").update(realpathSync(repository)).digest("hex");
+    const deadline = performance.now() + 5_000;
+    let released = 0;
     const slots = readdirSync(mirrors).filter((name) => name !== ".allocation.lock");
     const candidates = slots
       .flatMap((key) => {
         try {
-          if (!/^[a-f0-9]{64}$/u.test(key)) {
+          if (signal?.aborted || performance.now() >= deadline || !/^[a-f0-9]{64}$/u.test(key)) {
             return [];
           }
           const current = mirrorSlot(syncRoot, key);
+          if (deadMirror(current)) {
+            released += Number(releaseDeadMirrorSlot(syncRoot, key));
+            return [];
+          }
           const receipt = current.receipt;
           if (
             current.disposal ||
             lstatSync(join(current.root, "recovery.lock"), { throwIfNoEntry: false }) ||
             (receipt &&
-              (!idleMirror(receipt) ||
-                receipt.mirror?.disposing ||
-                !isAbsolute(receipt.repository) ||
-                resolve(receipt.repository) !== receipt.repository ||
-                createHash("sha256").update(receipt.repository).digest("hex") !== key))
+              (!idleMirror(receipt) || receipt.mirror?.disposing || !mirrorSourceMatches(receipt)))
           ) {
             return [];
           }
@@ -1276,9 +1364,13 @@ export async function trimMirrorStaging(
           Number(a.key === requested) - Number(b.key === requested) ||
           a.lastUsed - b.lastUsed,
       );
+    if (released) {
+      console.error(
+        `[crabbox] freed ${released} source mirror slots held by stopped commands; their copies are retained for recovery`,
+      );
+    }
     let idleBytes = candidates.reduce((total, entry) => total + entry.bytes, 0);
-    let slotCount = slots.length;
-    const deadline = performance.now() + 5_000;
+    let slotCount = slots.length - released;
     let stats = statfsSync(syncRoot);
     for (const candidate of candidates) {
       if (signal?.aborted || performance.now() >= deadline || report.removed >= 4) {
@@ -1661,6 +1753,33 @@ type StagingStatus = {
   leases?: string[];
 };
 
+function writerSettlement(root: string, receipt: Receipt): Receipt | undefined {
+  if (receipt.users !== "admitted" || receipt.state !== "admitted") {
+    return undefined;
+  }
+  let hold = receipt.hold;
+  if (receipt.writerGeneration) {
+    if (!writerClosureRecorded(root, receipt.writerGeneration)) {
+      return undefined;
+    }
+  } else {
+    const recorded = receipt.ownerProvenance;
+    const current = currentProcessProvenance();
+    if (
+      recorded?.platform !== "darwin" ||
+      !current ||
+      !sameHost(recorded, current) ||
+      recorded.bootId === current.bootId
+    ) {
+      return undefined;
+    }
+    if (hold === "writers") {
+      hold = undefined;
+    }
+  }
+  return { ...receipt, users: "settled", state: "settled", hold };
+}
+
 function metadataStatus(
   root: string,
   receipt: Receipt,
@@ -1726,20 +1845,15 @@ function metadataStatus(
         "Preparation or durable recovery metadata is incomplete; preserve this copy for inspection.",
     };
   }
-  const writerClosed =
-    receipt.users === "admitted" &&
-    receipt.state === "admitted" &&
-    receipt.writerGeneration &&
-    writerClosureRecorded(root, receipt.writerGeneration);
-  const state = writerClosed ? "settled" : receipt.state;
-  if ((!writerClosed && receipt.users === "admitted") || state === "preparing") {
+  const { users, state, hold } = writerSettlement(root, receipt) ?? receipt;
+  if (users === "admitted" || state === "preparing") {
     return {
       ...base,
       status: "protected",
       reason: "Writer settlement was not recorded; PID absence does not authorize removal.",
     };
   }
-  if (receipt.hold === "writers" || receipt.hold === "registration") {
+  if (hold === "writers" || hold === "registration") {
     return {
       ...base,
       status: "protected",
@@ -1747,10 +1861,7 @@ function metadataStatus(
         "Writer or registration settlement is unverified; inspect and preserve this copy before manual disposition.",
     };
   }
-  if (
-    !explicit &&
-    (receipt.hold || ((writerClosed || receipt.users === "settled") && state === "settled"))
-  ) {
+  if (!explicit && (hold || (users === "settled" && state === "settled"))) {
     return {
       ...base,
       status: "protected",
@@ -1811,7 +1922,10 @@ function inspectStaging(
   const deadline = performance.now() + (options.budgetMs ?? 250);
   try {
     for (;;) {
-      if (entries.length >= (options.limit ?? 64) || performance.now() >= deadline) {
+      if (
+        entries.length >= (options.limit ?? 64) ||
+        (entries.length > 0 && performance.now() >= deadline)
+      ) {
         incomplete = true;
         break;
       }
@@ -2035,7 +2149,9 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
   const checkUsers = async (
     receipt: Receipt | undefined,
     heldMirror = false,
-    key = receipt?.mirror?.key ?? options.foreground?.key,
+    key = receipt?.mirror && !holdsMirrorSlot(syncRoot, receipt)
+      ? undefined
+      : (receipt?.mirror?.key ?? options.foreground?.key),
   ) => {
     const slot = key ? join(syncRoot, "mirrors", key) : undefined;
     const result = await verifyNoStagingUsers({
@@ -2191,7 +2307,11 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       ? readArtifactRecord(root, before.artifactManifest)
       : initialManifest.artifacts;
     recoveryMetadata(root, source, initialArtifacts);
-    if (before.mirror && mirrorSlot(syncRoot, before.mirror.key).root !== root) {
+    if (
+      before.mirror &&
+      holdsMirrorSlot(syncRoot, before) &&
+      mirrorSlot(syncRoot, before.mirror.key).root !== root
+    ) {
       throw new Error("Source mirror staging ownership changed before recovery.");
     }
     if (!options.dryRun) {
@@ -2202,7 +2322,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       throw new Error("staging receipt changed during live-user inspection");
     }
     assertProducerAbsent(before);
-    if (before.mirror && !options.dryRun) {
+    if (before.mirror && holdsMirrorSlot(syncRoot, before) && !options.dryRun) {
       const allocation = mirrorLock(join(syncRoot, "mirrors", ".allocation.lock"), true);
       if (!allocation) {
         return {
@@ -2267,10 +2387,10 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       currentSignature = receiptSignature(receipt);
     };
     if (receipt.users === "admitted") {
-      if (!receipt.writerGeneration || !writerClosureRecorded(root, receipt.writerGeneration)) {
+      const settled = writerSettlement(root, receipt);
+      if (!settled) {
         throw new Error("Staging writer settlement changed while acquiring recovery.");
       }
-      const settled: Receipt = { ...receipt, users: "settled", state: "settled" };
       if (options.dryRun) {
         receipt = settled;
       } else {

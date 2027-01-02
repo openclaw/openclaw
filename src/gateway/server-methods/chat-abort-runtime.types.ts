@@ -1,6 +1,7 @@
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import type { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import type { SessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import type {
@@ -36,8 +37,13 @@ export type ChatSessionAbortParams = {
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;
   keepQueued?: true;
+  onStopAuthorized?: (
+    queued: readonly SessionControllerInput[],
+    senders?: readonly string[],
+  ) => void;
   yieldedRequesterRunId?: string;
   includeProtectedRuns?: boolean;
+  onSessionQueueClearApplied?: () => void;
   onControllerTargets?: (targets: Array<{ runId: string; entry: RpcSourceRef }>) => void;
   onCancellationStarted?: () => void;
   markPhase?: (phase: ChatAbortPhase) => void;
@@ -58,6 +64,10 @@ export type ChatAbortLifecycle = {
   ) => void;
   cascadeDescendants?: true;
   keepQueued?: true;
+  onStopAuthorized?: (
+    queued: readonly SessionControllerInput[],
+    senders?: readonly string[],
+  ) => void;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
   markPhase?: (phase: ChatAbortPhase) => void;

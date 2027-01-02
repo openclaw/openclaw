@@ -88,6 +88,7 @@ export function createChatComposerContext(
   const isBusy = props.sending || streaming;
   const canAbort = Boolean(props.canAbort);
   const showAbortableUi = canAbort && !hasTerminalRunStatus(props.runStatus);
+  const turnOpen = showAbortableUi || Boolean(props.onQueueSteer);
   const onStop = props.onCancelScheduledRetry ?? (showAbortableUi ? props.onAbort : undefined);
   const { submittedProgress, sendingForCurrentSession, runWorking } = progress;
   const composerRunStatus = isSessionRunVisuallyActive(
@@ -125,11 +126,7 @@ export function createChatComposerContext(
     }
     state.composerTextarea = nextTextarea;
     if (nextTextarea) {
-      observeTextareaOverflow(
-        nextTextarea,
-        () => props.getTranscriptElement?.() ?? null,
-        () => state.composerContext,
-      );
+      observeTextareaOverflow(nextTextarea, () => state.composerContext);
       scheduleTextareaHeightAdjustment(nextTextarea);
       if (state.restoreComposerFocus) {
         state.restoreComposerFocus = false;
@@ -143,13 +140,11 @@ export function createChatComposerContext(
   const assistantName = props.assistantName || "OpenClaw";
   const inProgressLabel = props.waitingApproval
     ? t("chat.waitingForApproval")
-    : submittedProgress?.sendState === "waiting-model"
-      ? t("chat.composer.preparingModel")
-      : streaming
-        ? t("chat.composer.responding", { name: assistantName })
-        : sendingForCurrentSession || submittedProgress
-          ? t("chat.composer.sendingMessage")
-          : t("chat.composer.working", { name: assistantName });
+    : streaming
+      ? t("chat.composer.responding", { name: assistantName })
+      : sendingForCurrentSession || submittedProgress
+        ? t("chat.composer.sendingMessage")
+        : t("chat.composer.working", { name: assistantName });
   const cancellationCaveat =
     composerRunStatus?.phase === "interrupted" && composerRunStatus.localModelMayStillBeFinishing
       ? t("chat.composer.localCancellationCaveat")
@@ -248,9 +243,10 @@ export function createChatComposerContext(
   const alternateFollowUpMode: ChatFollowUpMode | undefined =
     props.connected &&
     sendShortcut === "enter" &&
-    showAbortableUi &&
+    turnOpen &&
     !props.suggestionComposer &&
     props.canSteerNow !== false &&
+    !props.steersPastQuestion &&
     props.followUpMode !== undefined &&
     props.followUpMode !== "interrupt"
       ? props.followUpMode === "steer"
@@ -368,7 +364,6 @@ export function createChatComposerContext(
     canSubmitDraft,
     submitDraft,
     queueSubmit: queuedSubmit.queueSubmit,
-    showAbortableUi,
     onStop,
     alternateFollowUpMode,
     goalComposer,
@@ -500,6 +495,7 @@ export function createChatComposerContext(
     state.emojiMenu.close();
     // SAFETY: The identity check above requires the current composer textarea.
     const target = event.target as HTMLTextAreaElement;
+    state.skillMenu.handleBlur(target);
     state.composerComposing = false;
     interaction.setComposition(null);
     if (!state.dictation?.locksComposer) {
@@ -574,6 +570,8 @@ export function createChatComposerContext(
   const runControlsProps = {
     mobileComposer: props.mobileComposer,
     canAbort: showAbortableUi,
+    stopping: props.stopping,
+    turnOpen,
     canStop: showAbortableUi || Boolean(onStop),
     waitingForState: props.startupStatus?.phase === "waiting_for_state",
     canSend: canSubmitDraft(visibleDraft),

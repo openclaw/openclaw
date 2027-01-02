@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { RealtimeTalkMediaStreamMeter, RealtimeTalkPcmOutputQueue } from "./audio.ts";
 import {
   createPcmAudioContext,
@@ -56,11 +57,7 @@ function silentPcmBase64(sampleCount: number): string {
 }
 
 describe("RealtimeTalkMediaStreamMeter", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ realTimers: true, unstubGlobals: true });
 
   it("samples a WebRTC input stream and resets its level when stopped", () => {
     vi.useFakeTimers();

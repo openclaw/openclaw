@@ -40,6 +40,7 @@ type FileCommand =
       extraPaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[1];
       multimodal?: Parameters<MemoryWorkspaceFiles["listFiles"]>[2];
       excludePaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[4];
+      reportUnreadable?: boolean;
     }
   | {
       operation: "inspect";
@@ -143,7 +144,13 @@ export async function serveMemoryFiles(options: {
   const workspace = path.resolve(options.workspace);
   let result: unknown;
   let failure:
-    | { message: string; name?: string; code?: string; publication?: "uncertain" | "committed" }
+    | {
+        message: string;
+        name?: string;
+        code?: string;
+        publication?: "uncertain" | "committed";
+        memoryPath?: string;
+      }
     | undefined;
   try {
     switch (request.operation) {
@@ -152,14 +159,17 @@ export async function serveMemoryFiles(options: {
         break;
       case "list": {
         const skipped: string[] = [];
+        const unreadable: Array<{ path: string; code?: string }> = [];
         const files = await listMemoryFiles(
           workspace,
           request.extraPaths,
           request.multimodal,
           (p) => skipped.push(p),
           request.excludePaths,
+          undefined,
+          request.reportUnreadable ? (p, code) => unreadable.push({ path: p, code }) : undefined,
         );
-        result = { files, skipped };
+        result = { files, skipped, ...(unreadable.length ? { unreadable } : {}) };
         break;
       }
       case "inspect":
@@ -193,6 +203,9 @@ export async function serveMemoryFiles(options: {
     failure = {
       message: error instanceof Error ? error.message : String(error),
       ...(error instanceof Error ? { name: error.name } : {}),
+      ...(request.operation === "inspect"
+        ? { memoryPath: path.relative(workspace, request.filePath).replace(/\\/g, "/") }
+        : {}),
       ...(error &&
       typeof error === "object" &&
       "publication" in error &&

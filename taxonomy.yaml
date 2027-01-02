@@ -79,21 +79,26 @@ profiles:
       - plugins.publishing-plugins
       - plugins.testing-plugins
       - agent-runtime.agent-turn-execution
+      - agent-runtime.managed-worktrees
       - agent-runtime.external-runtimes-and-subagents
+      - agent-runtime.delegated-work
       - agent-runtime.hosted-provider-execution
       - agent-runtime.local-and-self-hosted-providers
       - agent-runtime.model-and-runtime-selection
       - agent-runtime.provider-auth
       - agent-runtime.streaming-and-progress
       - agent-runtime.tool-calls-and-response-handling
+      - agent-runtime.code-mode
       - agent-runtime.tool-execution-controls
       - session-memory.cli-session-and-transcript-management
+      - session-memory.session-search
       - session-memory.token-management
       - session-memory.context-engine
       - session-memory.cross-client-history-and-session-parity
       - session-memory.diagnostics-maintenance-and-recovery
       - session-memory.core-prompts-and-context
       - session-memory.memory
+      - session-memory.knowledge-integration
       - session-memory.session-routing
       - session-memory.transcript-persistence
       - channels.channel-actions-commands-and-approvals
@@ -123,10 +128,14 @@ profiles:
       - automation.polling-controls
       - media.media-understanding
       - media.media-generation
+      - media.video-tool-delivery
+      - media.music-tool-delivery
       - control-ui.browser-realtime-talk
       - control-ui.browser-access-and-trust
       - control-ui.configuration
       - control-ui.browser-ui
+      - control-ui.screen-layout
+      - control-ui.dashboards-and-widgets
       - control-ui.webchat-conversations
       - control-ui.operator-console
       - macos-host.cli-setup
@@ -157,16 +166,22 @@ profiles:
       - wsl.browser-and-control-ui
       - windows.cli
       - small-linux.setup-and-compatibility
+      - small-linux.chromeos-crostini
       - small-linux.remote-access-and-auth
       - small-linux.gateway-runtime
       - small-linux.performance-and-diagnostics
       - containers.container-setup
+      - containers.worker-setup
       - containers.container-operations
+      - containers.cloud-sessions
       - containers.image-release-and-validation
+      - containers.worker-images
       - containers.agent-sandbox-and-tooling
+      - containers.worker-placement
       - discord.channel-setup-and-operations
       - discord.access-and-identity
       - discord.conversation-routing-and-delivery
+      - discord.thread-delegation
       - discord.media-and-rich-content
       - discord.native-controls-and-approvals
       - discord.realtime-voice-and-calls
@@ -186,6 +201,7 @@ profiles:
       - slack.media-and-rich-content
       - slack.native-controls-and-approvals
       - imessage-bluebubbles.channel-setup-and-operations
+      - imessage-bluebubbles.bluebubbles-migration
       - imessage-bluebubbles.access-and-identity
       - imessage-bluebubbles.conversation-routing-and-delivery
       - imessage-bluebubbles.media-and-rich-content
@@ -1011,6 +1027,29 @@ surfaces:
           - updates and upgrades
         category_note: update-channel-and-core-upgrade-flow.md
         human_lts_override: true
+      - name: Import from Other Agents
+        id: agent-import
+        features:
+          - name: Import preview
+            coverageIds: [cli.import-preview]
+            description: A dry run lists proposed changes, skipped items and conflicts without applying instructions, credentials or plugin settings.
+          - name: Conflicts and consent
+            coverageIds: [cli.import-consent]
+            description: Existing files are retained without explicit overwrite. Sensitive imports require opt-in and reports redact secret values.
+          - name: Import recovery
+            coverageIds: [cli.import-recovery]
+            description: Verify the pre-import backup, interrupt an import and resume or undo it. Repeating the operation must not silently duplicate state.
+        docs:
+          - docs/cli/migrate.md
+          - docs/install/migrating.md
+          - docs/install/migrating-claude.md
+          - docs/install/migrating-hermes.md
+        search_anchors:
+          - Import preview
+          - Conflicts and consent
+          - Import recovery
+        category_note: agent-import.md
+        human_lts_override: false
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -1457,6 +1496,53 @@ surfaces:
           - codex harness
         category_note: developer-testing-and-fixtures.md
         human_lts_override: false
+      - name: Agent Templates
+        id: agent-templates
+        features:
+          - name: Template inspection
+            coverageIds: [plugins.template-inspection]
+            description: Inspect and validate a package and compare the dry run with the proposed files, plugins, MCP servers and automations.
+          - name: Dependency consent
+            coverageIds: [plugins.template-consent]
+            description: Adding a Template requires explicit acceptance of requested capabilities and reports blocked or partial requirements.
+          - name: Repeat additions
+            coverageIds: [plugins.template-repeat]
+            description: Adding the same Template twice creates distinct agents. Retrying a retained partial addition targets only the requested agent.
+          - name: Agent removal
+            coverageIds: [plugins.template-removal]
+            description: Deleting a created agent explains which shared dependencies remain and does not remove unrelated agents or their requirements.
+        docs:
+          - docs/cli/templates.md
+          - docs/concepts/agents-and-templates.md
+        search_anchors:
+          - Template inspection
+          - Dependency consent
+          - Repeat additions
+          - Agent removal
+        category_note: agent-templates.md
+        human_lts_override: false
+      - name: Personal and Shared Skills
+        id: skill-library
+        features:
+          - name: Revision conflicts
+            coverageIds: [plugins.skill-revision]
+            description: An update based on a stale skill revision leaves the latest revision intact and requests reconciliation.
+          - name: Sharing and transfer
+            coverageIds: [plugins.skill-sharing]
+            description: Share, unshare and transfer a skill, verifying who can use and edit it and when team ownership requires administrator approval.
+          - name: Skill rollback
+            coverageIds: [plugins.skill-rollback]
+            description: Restore a retained revision and verify that a fresh session selects the intended skill without changing unrelated skills.
+        docs:
+          - docs/tools/skills.md
+          - docs/cli/skills.md
+          - docs/tools/skill-workshop.md
+        search_anchors:
+          - Revision conflicts
+          - Sharing and transfer
+          - Skill rollback
+        category_note: skill-library.md
+        human_lts_override: false
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -1468,15 +1554,12 @@ surfaces:
     family: core
     level: beta
     level_code: M3
-    rationale: Main loop, models, provider routing, and tool streaming are first-class, but provider behavior shifts weekly and needs scenario proof per release.
+    rationale: Core turns and tool handling are distinct from external runtimes, subagents, managed worktrees and Code Mode. Verify cancellation, restart and result collection independently of model selection.
     completeness_instructions: references/completeness/agent-runtime-and-provider-execution.md
     categories:
       - name: Agent Turn Execution
         id: agent-turn-execution
         features:
-          - name: Archived worktree recovery
-            coverageIds: [agent-runtime.archived-worktree-recovery]
-            description: Restoring an archived session recovers its dirty snapshot and provisioned inputs in the original checkout without unarchiving the conversation.
           - name: "Turn startup and runtime choice — Create"
             coverageIds: [agent-runtime.startup-create]
             description: "Exact coverage for create within Turn startup and runtime choice."
@@ -1561,27 +1644,17 @@ surfaces:
           - name: "Abort and terminal outcomes — Long run stability"
             coverageIds: [agent-runtime.terminal-long-run-stability]
             description: "Exact coverage for long run stability within Abort and terminal outcomes."
-          - name: Managed worktrees
-            coverageIds: [agent-runtime.managed-worktrees-lifecycle]
-            description: Managed worktree create with ignored-file provisioning and repository setup hooks, dirty-removal snapshots, snapshot restore, and manual-owner gc retention.
-          - name: "Managed worktrees — Session owner"
-            coverageIds: [agent-runtime.managed-worktrees-session-lifecycle]
-            description: Session worktree creation through sessions.create, persisted session worktree metadata, gc owner protection while the session is live, session-delete snapshot removal, and worktreePreserved reporting for locked checkouts.
-          - name: "Managed worktrees — Workboard owner"
-            coverageIds: [agent-runtime.managed-worktrees-workboard-lifecycle]
-            description: Workboard card workspace materialization as wb-<card-id> worktrees, card workspace writeback, run-end lossless removal, and dirty-checkout retention with a recorded cleanup outcome.
         docs:
           - docs/concepts/agent-loop.md
           - docs/cli/agent.md
           - docs/concepts/agent-runtimes.md
-          - docs/concepts/managed-worktrees.md
         search_anchors:
           - agent RPC shape and event stream
           - executeAgentTurn
           - agent.wait timeout and terminal outcomes
         category_note: agent-turn-orchestration-and-runtime-lifecycle.md
         human_lts_override: true
-      - name: External Runtimes and Subagents
+      - name: External Runtimes
         id: external-runtimes-and-subagents
         features:
           - name: "External harness selection — Openclaw harness"
@@ -1593,49 +1666,15 @@ surfaces:
           - name: CLI runtime aliases
             coverageIds: [agent-runtime.cli-runtime-aliases]
             description: Runtime aliases and CLI-based execution paths such as Claude CLI and Gemini CLI.
-          - name: "Subagent turns — Subagents"
-            coverageIds: [agent-runtime.subagent-turns-subagents]
-            description: "Exact coverage for subagents within Subagent turns."
-          - name: "Subagent turns — Synthesis"
-            coverageIds: [agent-runtime.subagent-turns-synthesis]
-            description: "Exact coverage for synthesis within Subagent turns."
-          - name: "Subagent turns — QA channel"
-            coverageIds: [agent-runtime.subagent-turns-qa-channel]
-            description: "Exact coverage for qa channel within Subagent turns."
-          - name: "Subagent turns — Sessions list"
-            coverageIds: [agent-runtime.subagent-turns-sessions-list]
-            description: "Exact coverage for sessions list within Subagent turns."
-          - name: "Subagent turns — Delivery"
-            coverageIds: [agent-runtime.subagent-turns-delivery]
-            description: Deliver a child result to the intended requester without replaying completion announcements.
-          - name: "Subagent turns — Sessions spawn"
-            coverageIds: [agent-runtime.subagent-turns-sessions-spawn]
-            description: "Exact coverage for sessions spawn within Subagent turns."
           - name: Runtime recovery
             coverageIds: [agent-runtime.runtime-recovery]
             description: Cleanup, timeout, and liveness behavior for external runtimes and subagents.
-          - name: Cross-agent session dispatch
-            coverageIds: [agent-runtime.cross-agent-dispatch]
-            description: An allowed sessions_send creates or resumes the intended agent session and dispatches the requested turn.
-          - name: Cross-agent dispatch denial
-            coverageIds: [agent-runtime.cross-agent-denial]
-            description: Disabled messaging or an excluded target stops sessions_send before any target session or work is created.
-          - name: Cross-agent reply deduplication
-            coverageIds: [agent-runtime.cross-agent-mirror-deduplication]
-            description: A nested message-tool reply reaches the requester exactly once without a second announcement from the transcript mirror.
-          - name: Bounded swarm collection
-            coverageIds: [agent-runtime.swarm-collection]
-            description: Code Mode limits concurrent child runs and collects structured results and failures under the correct task identities.
         docs:
           - docs/concepts/agent-runtimes.md
           - docs/providers/anthropic.md
           - docs/providers/google.md
-          - docs/tools/subagents.md
-          - docs/concepts/session-tool.md
-          - docs/tools/swarm.md
         search_anchors:
           - agent runtimes
-          - subagent turns
           - CLI runtime aliases
         category_note: cli-harnesses-external-runtimes-and-subagents.md
         human_lts_override: false
@@ -1937,9 +1976,6 @@ surfaces:
           - name: Tool Search discovery and invocation
             coverageIds: [agent-runtime.tool-search-discovery]
             description: A compact tool directory supports batched discovery and a typed call to the selected plugin tool without exposing the full catalog.
-          - name: Code Mode failure continuation
-            coverageIds: [agent-runtime.code-mode-failure-continuation]
-            description: A failed inner tool result reaches the next ordinary model turn without replaying the call or claiming success.
         docs:
           - docs/concepts/agent-loop.md
           - docs/providers/ollama.md
@@ -2005,6 +2041,131 @@ surfaces:
           - approval flow
         category_note: tool-execution-approvals-and-sandbox-policy.md
         human_lts_override: true
+      - name: Managed Worktrees
+        id: managed-worktrees
+        features:
+          - name: Archived worktree recovery
+            coverageIds: [agent-runtime.archived-worktree-recovery]
+            description: Restoring an archived session recovers its dirty snapshot and provisioned inputs in the original checkout without unarchiving the conversation.
+          - name: Managed worktrees
+            coverageIds: [agent-runtime.managed-worktrees-lifecycle]
+            description: Managed worktree create with ignored-file provisioning and repository setup hooks, dirty-removal snapshots, snapshot restore, and manual-owner gc retention.
+          - name: "Managed worktrees — Session owner"
+            coverageIds: [agent-runtime.managed-worktrees-session-lifecycle]
+            description: Session worktree creation through sessions.create, persisted session worktree metadata, gc owner protection while the session is live, session-delete snapshot removal, and worktreePreserved reporting for locked checkouts.
+          - name: "Managed worktrees — Workboard owner"
+            coverageIds: [agent-runtime.managed-worktrees-workboard-lifecycle]
+            description: Workboard card workspace materialization as wb-<card-id> worktrees, card workspace writeback, run-end lossless removal, and dirty-checkout retention with a recorded cleanup outcome.
+        docs:
+          - docs/concepts/managed-worktrees.md
+        search_anchors:
+          - Session worktrees
+          - Restore a removed workspace
+        category_note: managed-worktrees.md
+        human_lts_override: true
+      - name: Subagents and Result Collection
+        id: delegated-work
+        features:
+          - name: "Subagent turns — Subagents"
+            coverageIds: [agent-runtime.subagent-turns-subagents]
+            description: "Exact coverage for subagents within Subagent turns."
+          - name: "Subagent turns — Synthesis"
+            coverageIds: [agent-runtime.subagent-turns-synthesis]
+            description: "Exact coverage for synthesis within Subagent turns."
+          - name: "Subagent turns — QA channel"
+            coverageIds: [agent-runtime.subagent-turns-qa-channel]
+            description: "Exact coverage for qa channel within Subagent turns."
+          - name: "Subagent turns — Sessions list"
+            coverageIds: [agent-runtime.subagent-turns-sessions-list]
+            description: "Exact coverage for sessions list within Subagent turns."
+          - name: "Subagent turns — Delivery"
+            coverageIds: [agent-runtime.subagent-turns-delivery]
+            description: Deliver a child result to the intended requester without replaying completion announcements.
+          - name: "Subagent turns — Sessions spawn"
+            coverageIds: [agent-runtime.subagent-turns-sessions-spawn]
+            description: "Exact coverage for sessions spawn within Subagent turns."
+          - name: Cross-agent session dispatch
+            coverageIds: [agent-runtime.cross-agent-dispatch]
+            description: An allowed sessions_send creates or resumes the intended agent session and dispatches the requested turn.
+          - name: Cross-agent dispatch denial
+            coverageIds: [agent-runtime.cross-agent-denial]
+            description: Disabled messaging or an excluded target stops sessions_send before any target session or work is created.
+          - name: Cross-agent reply deduplication
+            coverageIds: [agent-runtime.cross-agent-mirror-deduplication]
+            description: A nested message-tool reply reaches the requester exactly once without a second announcement from the transcript mirror.
+          - name: Bounded swarm collection
+            coverageIds: [agent-runtime.swarm-collection]
+            description: Code Mode limits concurrent child runs and collects structured results and failures under the correct task identities.
+        docs:
+          - docs/tools/subagents.md
+          - docs/tools/swarm.md
+          - docs/tools/subagents/operations.md
+          - docs/concepts/session-tool.md
+        search_anchors:
+          - Delegate a task
+          - How collector children behave
+          - Stop a Swarm
+        category_note: delegated-work.md
+        human_lts_override: false
+      - name: Code Mode Execution and Continuation
+        id: code-mode
+        features:
+          - name: Code Mode failure continuation
+            coverageIds: [agent-runtime.code-mode-failure-continuation]
+            description: A failed inner tool result reaches the next ordinary model turn without replaying the call or claiming success.
+        docs:
+          - docs/tools/code-mode.md
+          - docs/tools/code-mode/troubleshooting.md
+        search_anchors:
+          - OpenClaw Code Mode
+          - wait
+          - runId
+        category_note: code-mode.md
+        human_lts_override: true
+      - name: Delegation Limits and Recovery
+        id: delegation-recovery
+        features:
+          - name: Bounded fan-out
+            coverageIds: [agent-runtime.child-concurrency]
+            description: Exceeding a configured child limit reports the constraint without starting extra workers or losing accepted results.
+          - name: Child cancellation
+            coverageIds: [agent-runtime.child-cancellation]
+            description: Stopping a parent terminates affected child work and leaves a distinct cancelled outcome rather than reporting success.
+          - name: Collection after restart
+            coverageIds: [agent-runtime.collector-restart]
+            description: After a parent restart, reconcile completed and pending work without replaying a result or claiming a missing child succeeded.
+        docs:
+          - docs/tools/subagents/operations.md
+          - docs/tools/swarm.md
+          - docs/concepts/managed-worktrees.md
+        search_anchors:
+          - Bounded fan-out
+          - Child cancellation
+          - Collection after restart
+        category_note: delegation-recovery.md
+        human_lts_override: false
+      - name: Code Mode Discovery and Limits
+        id: code-mode-tools
+        features:
+          - name: Tool discovery
+            coverageIds: [agent-runtime.code-mode-discovery]
+            description: Discover available tools in a cell and distinguish direct tools from those that can be called through the guest API.
+          - name: Waiting cells
+            coverageIds: [agent-runtime.code-mode-wait]
+            description: Continue a waiting cell by run ID, without confusing it with a shell session or repeating completed side effects.
+          - name: Bounded output
+            coverageIds: [agent-runtime.code-mode-output]
+            description: Report truncated output explicitly and preserve the documented recovery path for oversized results.
+        docs:
+          - docs/tools/code-mode.md
+          - docs/tools/code-mode/tool-surface.md
+          - docs/tools/code-mode/output.md
+        search_anchors:
+          - Tool discovery
+          - Waiting cells
+          - Bounded output
+        category_note: code-mode-tools.md
+        human_lts_override: false
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -2016,7 +2177,7 @@ surfaces:
     family: core
     level: beta
     level_code: M3
-    rationale: OpenClaw has durable sessions, memory, backup and restore, state migrations, and cross-client attachment. Maturity still depends on portability guarantees, recovery discipline, transcript durability, compaction quality, and cross-client parity.
+    rationale: This surface covers transcript continuity, search, compaction, session recovery and agent memory integration. Knowledge vault operations and database administration have separate review scopes.
     completeness_instructions: references/completeness/session-memory-and-context-engine.md
     categories:
       - name: CLI Session and Transcript Management
@@ -2031,14 +2192,10 @@ surfaces:
           - name: Session trajectory export and inspection
             coverageIds: [session-memory.session-trajectory-export-and-inspection]
             description: Operator export of bounded session trajectory bundles for inspection, diagnostics, and support handoff.
-          - name: Transcript search and reopening
-            coverageIds: [session-memory.session-search-context]
-            description: Search returns matching transcript excerpts and reopens the corresponding context within the visible session scope.
         docs:
           - docs/concepts/session.md
           - docs/reference/session-management-compaction.md
           - docs/cli/sessions.md
-          - docs/concepts/session-search.md
         search_anchors:
           - CLI Session
           - Transcript Management
@@ -2334,25 +2491,12 @@ surfaces:
           - name: Memory provenance, promotion, and forgetting
             coverageIds: [session-memory.memory-provenance-promotion-and-forgetting]
             description: Source lineage, admission, review, durable promotion, exclusion, and end-to-end forgetting for retained memory.
-          - name: Evidence-backed Knowledge capture
-            coverageIds: [session-memory.knowledge-evidence]
-            description: A saved claim retains the source excerpt and attribution and can be reopened from the linked record.
-          - name: Knowledge correction and history
-            coverageIds: [session-memory.knowledge-correction]
-            description: A correction replaces the active claim while retaining its predecessor and evidence for historical lookup.
-          - name: Knowledge store isolation
-            coverageIds: [session-memory.knowledge-scope]
-            description: Reads and writes respect the selected store, agent scope and configured access mode.
         docs:
           - docs/reference/memory-config.md
           - docs/concepts/memory.md
           - docs/channels/discord.md
           - docs/concepts/memory-provenance.md
           - docs/concepts/active-memory.md
-          - docs/plugins/knowledge.md
-          - docs/plugins/knowledge/retrieval.md
-          - docs/plugins/knowledge/corrections.md
-          - docs/plugins/knowledge/stores-and-access.md
         search_anchors:
           - Memory Backend Storage
           - Embedding Search
@@ -2422,6 +2566,59 @@ surfaces:
           - transcript persistence and durability
         category_note: transcript-persistence-and-durability.md
         human_lts_override: true
+      - name: Transcript Search and Reopening
+        id: session-search
+        features:
+          - name: Transcript search and reopening
+            coverageIds: [session-memory.session-search-context]
+            description: Search returns matching transcript excerpts and reopens the corresponding context within the visible session scope.
+        docs:
+          - docs/concepts/session-search.md
+        search_anchors:
+          - Agent search
+          - Control UI search
+          - Visibility
+        category_note: session-search.md
+        human_lts_override: false
+      - name: Knowledge Memory Integration
+        id: knowledge-integration
+        features:
+          - name: Evidence-backed Knowledge capture
+            coverageIds: [session-memory.knowledge-evidence]
+            description: A saved claim retains the source excerpt and attribution and can be reopened from the linked record.
+          - name: Knowledge correction and history
+            coverageIds: [session-memory.knowledge-correction]
+            description: A correction replaces the active claim while retaining its predecessor and evidence for historical lookup.
+          - name: Knowledge store isolation
+            coverageIds: [session-memory.knowledge-scope]
+            description: Reads and writes respect the selected store, agent scope and configured access mode.
+        docs:
+          - docs/plugins/knowledge/memory-provider.md
+          - docs/plugins/knowledge/corrections.md
+          - docs/plugins/knowledge/stores-and-access.md
+        search_anchors:
+          - Knowledge
+          - Memory provider
+          - Agent membership
+        category_note: knowledge-integration.md
+        human_lts_override: false
+      - name: Search Visibility and Index Lifecycle
+        id: transcript-index
+        features:
+          - name: Search visibility
+            coverageIds: [session-memory.search-scope]
+            description: Search excludes incognito conversations and respects the visibility of spawned sessions and archived transcripts.
+          - name: Index freshness
+            coverageIds: [session-memory.search-index-freshness]
+            description: Check imported, rewound and deleted conversations for stale hits and verify index repair behavior for each supported engine.
+        docs:
+          - docs/concepts/session-search.md
+          - docs/gateway/postgresql.md
+        search_anchors:
+          - Search visibility
+          - Index freshness
+        category_note: transcript-index.md
+        human_lts_override: false
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -3765,11 +3962,11 @@ surfaces:
       source_ref: null
       process_version: 3
   - id: media
-    name: Media understanding and media generation
+    name: Media intake, understanding and delivery
     family: core
     level: alpha
     level_code: M2
-    rationale: Broad capability surface exists, but provider variance, file limits, and node/app parity make this not stable yet.
+    rationale: Assess input handling, understanding, speech and delivery to a conversation. Generation checks here stop at the tool and message boundary. Provider behavior and shared job processing are reviewed separately.
     completeness_instructions: references/completeness/media-understanding-and-media-generation.md
     categories:
       - name: Media Intake and Access
@@ -3961,100 +4158,106 @@ surfaces:
           - video understanding and direct video analysis
         category_note: image-understanding-and-vision-routing.md
         human_lts_override: false
-      - name: Media Generation
+      - name: Image Tool Invocation and Delivery
         id: media-generation
         features:
-          - name: "Image generation tool invocation — QA channel"
+          - name: Image generation tool invocation — QA channel
             coverageIds: [media.image-tool-qa-channel]
-            description: "Exact coverage for qa channel within Image generation tool invocation."
-          - name: "Image generation tool invocation — Image generation"
+            description: A request in the QA channel invokes the image tool and returns a reply to the same conversation.
+          - name: Image generation tool invocation — Image generation
             coverageIds: [media.image-tool-image-generation]
-            description: "Exact coverage for image generation within Image generation tool invocation."
-          - name: "Image generation tool invocation — Image generate"
+            description: A text request reaches the image generation tool with its prompt intact.
+          - name: Image generation tool invocation — Image generate
             coverageIds: [media.image-tool-image-generate]
-            description: "Exact coverage for image generate within Image generation tool invocation."
-          - name: "Image generation tool invocation — Native image generation"
+            description: The image_generate tool accepts the requested operation and exposes the result to the calling agent.
+          - name: Image generation tool invocation — Native image generation
             coverageIds: [media.image-tool-native-image-generation]
-            description: "Exact coverage for native image generation within Image generation tool invocation."
-          - name: "Image generation provider routing"
+            description: A native image request reaches the selected tool without a duplicate tool invocation.
+          - name: Image generation provider routing
             coverageIds: [media.image-routing]
-            description: "Covers image generation provider and model routing across `image_generate`, provider registration, provider capability listing, and related image generation tool behavior."
-          - name: "Image generation provider routing — Native image generation"
+            description: A caller-selected image model reaches the dispatch boundary without losing the model or provider preference.
+          - name: Image generation provider routing — Native image generation
             coverageIds: [media.image-routing-native-image-generation]
-            description: "Exact coverage for native image generation within Image generation provider routing."
+            description: The conversation distinguishes native image generation from an explicit image tool call.
           - name: Reference image editing
             coverageIds: [media.reference-image-editing]
-            description: Covers Reference image editing across `image_generate`, model selection, provider registration, provider capability listing, and related image generation tool and provider routing behavior.
+            description: The tool resolves the attached reference from the conversation and passes it to the editor. Provider-side parsing is assessed separately.
           - name: Generated image task lifecycle
             coverageIds: [media.generated-image-task-lifecycle]
-            description: Covers Generated image task lifecycle across `image_generate`, model selection, provider registration, provider capability listing, and related image generation tool and provider routing behavior.
+            description: The conversation shows the status and terminal outcome of the requested image task.
           - name: Generated image persistence and delivery
             coverageIds: [media.generated-image-persistence-and-delivery]
-            description: Covers Generated image persistence and delivery across `image_generate`, model selection, provider registration, provider capability listing, and related image generation tool and provider routing behavior.
-          - name: Music generation tool invocation
-            coverageIds: [media.music-generation-tool-invocation]
-            description: Covers Music generation tool invocation across `music_generate`, provider/model config, lyrics/instrumental/duration/format controls, image reference inputs where supported, and related music generation tool and provider routing behavior.
-          - name: Music generation provider controls
-            coverageIds: [media.music-generation-provider-controls]
-            description: Covers music generation provider and model controls across `music_generate`, provider/model config, lyrics/instrumental/duration/format controls, image reference inputs where supported, and related music generation routing behavior.
-          - name: Lyrics, instrumental, duration, and format controls
-            coverageIds: [media.lyrics-instrumental-duration-and-format-controls]
-            description: Covers Lyrics, instrumental, duration, and format controls across `music_generate`, provider/model config, lyrics/instrumental/duration/format controls, image reference inputs where supported, and related music generation tool and provider routing behavior.
-          - name: Reference inputs where supported
-            coverageIds: [media.reference-inputs-where-supported]
-            description: Covers Reference inputs where supported across `music_generate`, provider/model config, lyrics/instrumental/duration/format controls, image reference inputs where supported, and related music generation tool and provider routing behavior.
-          - name: Music task lifecycle and duplicate status
-            coverageIds: [media.music-task-lifecycle-and-duplicate-status]
-            description: Covers Music task lifecycle and duplicate status across `music_generate`, provider/model config, lyrics/instrumental/duration/format controls, image reference inputs where supported, and related music generation tool and provider routing behavior.
-          - name: Generated audio persistence and delivery
-            coverageIds: [media.generated-audio-persistence-and-delivery]
-            description: Covers Generated audio persistence and delivery across `music_generate`, provider/model config, lyrics/instrumental/duration/format controls, image reference inputs where supported, and related music generation tool and provider routing behavior.
-          - name: Video generation tool invocation
-            coverageIds: [media.video-generation-tool-invocation]
-            description: Covers Video generation tool invocation across `video_generate`, mode resolution, provider capabilities, reference image/video/audio inputs, and related video generation tool and provider routing behavior.
-          - name: Mode and provider capability selection
-            coverageIds: [media.mode-and-provider-capability-selection]
-            description: Covers Mode and provider capability selection across `video_generate`, mode resolution, provider capabilities, reference image/video/audio inputs, and related video generation tool and provider routing behavior.
-          - name: Reference image, video, and audio inputs
-            coverageIds: [media.reference-image-video-and-audio-inputs]
-            description: Covers Reference image, video, and audio inputs across `video_generate`, mode resolution, provider capabilities, reference image/video/audio inputs, and related video generation tool and provider routing behavior.
-          - name: Provider option validation
-            coverageIds: [media.provider-option-validation]
-            description: Covers Provider option validation across `video_generate`, mode resolution, provider capabilities, reference image/video/audio inputs, and related video generation tool and provider routing behavior.
-          - name: Video task lifecycle and status
-            coverageIds: [media.video-task-lifecycle-and-status]
-            description: Covers Video task lifecycle and status across `video_generate`, mode resolution, provider capabilities, reference image/video/audio inputs, and related video generation tool and provider routing behavior.
-          - name: Generated video persistence and delivery
-            coverageIds: [media.generated-video-persistence-and-delivery]
-            description: Covers Generated video persistence and delivery across `video_generate`, mode resolution, provider capabilities, reference image/video/audio inputs, and related video generation tool and provider routing behavior.
+            description: The user can reopen the generated image from the original conversation after the turn completes.
         docs:
           - docs/tools/image-generation.md
           - docs/tools/media-overview.md
-          - docs/tools/skills.md
-          - docs/tools/music-generation.md
-          - docs/tools/video-generation.md
         search_anchors:
           - Image generation tool invocation
           - Image generation provider routing
           - Reference image editing
           - Generated image task lifecycle
           - Generated image persistence and delivery
-          - Media understanding (audio)
-          - Provider + CLI fallback
-          - Mention detection in groups
-          - Music generation tool invocation
-          - Music generation provider controls
-          - Lyrics, instrumental, duration, and format controls
-          - Reference inputs where supported
-          - Music task lifecycle and duplicate status
-          - Generated audio persistence and delivery
-          - Video generation tool invocation
-          - Mode and provider capability selection
-          - Reference image, video, and audio inputs
-          - Provider option validation
-          - Video task lifecycle and status
-          - Generated video persistence and delivery
         category_note: image-generation-tool-and-provider-routing.md
+        human_lts_override: false
+      - name: Music Tool Invocation and Delivery
+        id: music-tool-delivery
+        features:
+          - name: Music generation tool invocation
+            coverageIds: [media.music-generation-tool-invocation]
+            description: A request in a conversation invokes the music tool and returns the outcome to the originating chat.
+          - name: Music generation provider controls
+            coverageIds: [media.music-generation-provider-controls]
+            description: The music tool passes the selected provider and model to dispatch.
+          - name: Lyrics, instrumental, duration, and format controls
+            coverageIds: [media.lyrics-instrumental-duration-and-format-controls]
+            description: The tool forwards the requested lyrics, instrumental mode, duration and output format without silently discarding controls.
+          - name: Reference inputs where supported
+            coverageIds: [media.reference-inputs-where-supported]
+            description: The music tool resolves user-supplied references and explains unsupported input types before dispatch.
+          - name: Music task lifecycle and duplicate status
+            coverageIds: [media.music-task-lifecycle-and-duplicate-status]
+            description: The chat shows a single terminal status when the music task finishes.
+          - name: Generated audio persistence and delivery
+            coverageIds: [media.generated-audio-persistence-and-delivery]
+            description: The user can play the generated audio from the originating conversation after the task ends.
+        docs:
+          - docs/tools/music-generation.md
+          - docs/tools/media-overview.md
+        search_anchors:
+          - Music generation
+          - Task status
+          - Attachment delivery
+        category_note: music-tool-delivery.md
+        human_lts_override: false
+      - name: Video Tool Invocation and Delivery
+        id: video-tool-delivery
+        features:
+          - name: Video generation tool invocation
+            coverageIds: [media.video-generation-tool-invocation]
+            description: The video tool receives a generation request from the agent and replies to the originating conversation.
+          - name: Mode and provider capability selection
+            coverageIds: [media.mode-and-provider-capability-selection]
+            description: The video tool offers compatible input modes for the selected provider before submission.
+          - name: Reference image, video, and audio inputs
+            coverageIds: [media.reference-image-video-and-audio-inputs]
+            description: The tool resolves conversation attachments and forwards their requested roles to video generation.
+          - name: Provider option validation
+            coverageIds: [media.provider-option-validation]
+            description: The video tool reports invalid user options before starting a job.
+          - name: Video task lifecycle and status
+            coverageIds: [media.video-task-lifecycle-and-status]
+            description: Users can follow a video request to completion or failure without a duplicate final reply.
+          - name: Generated video persistence and delivery
+            coverageIds: [media.generated-video-persistence-and-delivery]
+            description: A completed video remains accessible from the originating conversation after the turn.
+        docs:
+          - docs/tools/video-generation.md
+          - docs/tools/media-overview.md
+        search_anchors:
+          - Video generation
+          - Task status
+          - Attachment delivery
+        category_note: video-tool-delivery.md
         human_lts_override: false
     last_score_run:
       status: complete
@@ -4276,7 +4479,7 @@ surfaces:
     family: core
     level: beta
     level_code: M3
-    rationale: Web UI is documented with pairing, chat, PWA, Talk, push, and remote Gateway flows. Promote after cross-browser and mobile-PWA scorecards.
+    rationale: Check WebChat, operator configuration, browser access, dashboards, connected screens and Talk independently. A successful configuration edit does not demonstrate conversation recovery or mobile browser support.
     completeness_instructions: references/completeness/browser-control-ui-and-webchat.md
     categories:
       - name: Browser Realtime Talk
@@ -4423,19 +4626,11 @@ surfaces:
           - name: Test notifications
             coverageIds: [control-ui.test-notifications]
             description: Covers Test notifications across browser PWA install metadata, production service-worker registration, push event handling, notification-click behavior, and related pwa install and web push notifications behavior.
-          - name: Connected screen layout
-            coverageIds: [control-ui.screen-layout]
-            description: The screen tool arranges the intended connected Control UI without redirecting another client.
-          - name: Inline widgets and dashboard reports
-            coverageIds: [control-ui.widget-presentation]
-            description: A supported chat renders inline HTML widgets and preserves pinned native data reports on the selected dashboard.
         docs:
           - docs/web/control-ui.md
           - docs/web/index.md
           - docs/web/dashboard.md
           - docs/gateway/protocol.md
-          - docs/tools/screen.md
-          - docs/tools/show-widget.md
         search_anchors:
           - Gateway-hosted UI
           - Dashboard open/auth bootstrap
@@ -4605,6 +4800,55 @@ surfaces:
           - Exec approvals/agents
         category_note: diagnostics-logs-update-and-activity.md
         human_lts_override: false
+      - name: Dashboards and Widgets
+        id: dashboards-and-widgets
+        features:
+          - name: Inline widgets and dashboard reports
+            coverageIds: [control-ui.widget-presentation]
+            description: A supported chat renders inline HTML widgets and preserves pinned native data reports on the selected dashboard.
+        docs:
+          - docs/web/dashboards.md
+          - docs/tools/show-widget.md
+        search_anchors:
+          - The board
+          - What widgets are allowed to do
+        category_note: dashboards-and-widgets.md
+        human_lts_override: false
+      - name: Connected Screen Layout
+        id: screen-layout
+        features:
+          - name: Connected screen layout
+            coverageIds: [control-ui.screen-layout]
+            description: The screen tool arranges the intended connected Control UI without redirecting another client.
+        docs:
+          - docs/tools/screen.md
+        search_anchors:
+          - Screen layout
+          - Connected screen
+        category_note: screen-layout.md
+        human_lts_override: false
+      - name: Dashboard Access and Continuity
+        id: dashboard-continuity
+        features:
+          - name: Board persistence
+            coverageIds: [control-ui.dashboard-refresh]
+            description: Refresh the client and reconnect to the Gateway. Verify that the intended dashboard and widget state remain available.
+          - name: Writer access
+            coverageIds: [control-ui.dashboard-access]
+            description: Check who can modify a shared board and whether a revoked writer can still submit a change.
+          - name: Keyboard navigation
+            coverageIds: [control-ui.dashboard-keyboard]
+            description: Use keyboard focus and accessible labels to activate a widget and return to the conversation without a pointer.
+        docs:
+          - docs/web/dashboards.md
+          - docs/tools/screen.md
+          - docs/tools/show-widget.md
+        search_anchors:
+          - Board persistence
+          - Writer access
+          - Keyboard navigation
+        category_note: dashboard-continuity.md
+        human_lts_override: false
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -4616,7 +4860,7 @@ surfaces:
     family: core
     level: alpha
     level_code: M2
-    rationale: Present in docs and source, but less visible as a primary user workflow. Needs explicit scenario definition.
+    rationale: The terminal client supports local and Gateway sessions. Commands, rendering, shell execution and session management have scenario coverage. Beta also requires reliable Gateway authentication, history loading and reconnects in a packaged client.
     completeness_instructions: references/completeness/tui-and-terminal-ux.md
     categories:
       - name: Runtime Modes
@@ -5074,7 +5318,7 @@ surfaces:
     family: core
     level: alpha
     level_code: M2
-    rationale: External apps can use the public SDK, attach to sessions, or interoperate through ACP/ACPX, MCP, and A2A. These paths are real but still have uneven packaging, discovery, transport, approval, and compatibility guarantees.
+    rationale: Evaluate the public SDK and its version compatibility separately from ACP and ACPX sessions, MCP client and server behavior, and A2A peers. Passing a conversation test does not establish transport or approval compatibility.
     completeness_instructions: references/completeness/openclaw-app-sdk.md
     categories:
       - name: Client API
@@ -5234,7 +5478,7 @@ surfaces:
           - Managed environment provider
         category_note: resource-helpers.md
         human_lts_override: false
-      - name: Compatibility
+      - name: SDK Compatibility
         id: compatibility
         features:
           - name: Generated client
@@ -5252,26 +5496,10 @@ surfaces:
           - name: Public package contract
             coverageIds: [app-sdk.public-package-contract]
             description: Package publication and reusable-client expectations tracked explicitly.
-          - name: ACP and ACPX harness sessions
-            coverageIds: [app-sdk.acp-acpx-harness-sessions]
-            description: Persistent and one-shot harness sessions across the ACP bridge, ACPX clients, IDEs, and configured coding agents.
-          - name: MCP server exposure
-            coverageIds: [app-sdk.mcp-server-exposure]
-            description: Deliberate exposure of OpenClaw tools and resources through supported MCP server transports.
-          - name: MCP client registry, transport, OAuth, and apps
-            coverageIds: [app-sdk.mcp-client-registry-transport-oauth-apps]
-            description: Registered MCP clients with bounded transports, authentication, app surfaces, and operator diagnostics.
-          - name: A2A discovery, tasks, and peers
-            coverageIds: [app-sdk.a2a-discovery-tasks-and-peers]
-            description: A2A 1.0 Agent Card discovery, inbound and outbound task lifecycle, polling, peer configuration, and session isolation.
         docs:
           - docs/gateway/external-apps.md
           - docs/concepts/typebox.md
           - docs/gateway/protocol.md
-          - docs/cli/acp.md
-          - docs/cli/mcp.md
-          - docs/tools/mcp.md
-          - docs/channels/a2a.md
         search_anchors:
           - Generated client strategy
           - Gateway schemas
@@ -5279,10 +5507,72 @@ surfaces:
           - Explicitly unsupported today
           - unsupported environment mutations
           - future per-run overrides
-          - ACP ACPX harness sessions
-          - MCP server client registry transport OAuth apps
-          - A2A discovery tasks outbound peers
         category_note: compatibility.md
+        human_lts_override: false
+      - name: ACP and ACPX Sessions
+        id: acp-harness
+        features:
+          - name: ACP and ACPX harness sessions
+            coverageIds: [app-sdk.acp-acpx-harness-sessions]
+            description: Persistent and one-shot harness sessions across the ACP bridge, ACPX clients, IDEs, and configured coding agents.
+          - name: Harness reconnection
+            coverageIds: [app-sdk.acp-resume]
+            description: After the external harness reconnects, resume the intended session and retain its approval requirements.
+        docs:
+          - docs/cli/acp.md
+          - docs/tools/acp-agents.md
+        search_anchors:
+          - ACP
+          - ACPX
+        category_note: acp-harness.md
+        human_lts_override: false
+      - name: MCP Client
+        id: mcp-client
+        features:
+          - name: MCP client registry, transport, OAuth, and apps
+            coverageIds: [app-sdk.mcp-client-registry-transport-oauth-apps]
+            description: Registered MCP clients with bounded transports, authentication, app surfaces, and operator diagnostics.
+          - name: Client recovery
+            coverageIds: [app-sdk.mcp-recovery]
+            description: Recover tools after a server outage or renewed authorization without re-enabling tools that policy denies.
+        docs:
+          - docs/tools/mcp.md
+          - docs/cli/mcp.md
+        search_anchors:
+          - Connect MCP servers
+          - OAuth
+        category_note: mcp-client.md
+        human_lts_override: false
+      - name: MCP Server
+        id: mcp-server
+        features:
+          - name: MCP server exposure
+            coverageIds: [app-sdk.mcp-server-exposure]
+            description: Deliberate exposure of OpenClaw tools and resources through supported MCP server transports.
+          - name: External client compatibility
+            coverageIds: [app-sdk.mcp-peer-compatibility]
+            description: Connect a supported external client, discover the available operations and verify that an unsupported request fails clearly.
+        docs:
+          - docs/cli/mcp.md
+        search_anchors:
+          - OpenClaw as an MCP server
+        category_note: mcp-server.md
+        human_lts_override: false
+      - name: A2A Peers and Tasks
+        id: a2a
+        features:
+          - name: A2A discovery, tasks, and peers
+            coverageIds: [app-sdk.a2a-discovery-tasks-and-peers]
+            description: A2A 1.0 Agent Card discovery, inbound and outbound task lifecycle, polling, peer configuration, and session isolation.
+          - name: Peer and task continuity
+            coverageIds: [app-sdk.a2a-peer-isolation]
+            description: Poll an existing task after reconnect and distinguish separate sessions initiated by the same peer.
+        docs:
+          - docs/channels/a2a.md
+        search_anchors:
+          - Discover the Agent Card
+          - Session isolation
+        category_note: a2a.md
         human_lts_override: false
     last_score_run:
       status: complete
@@ -6103,7 +6393,7 @@ surfaces:
     family: platform-app
     level: beta
     level_code: M3
-    rationale: Recommended Windows path with systemd/user-service guidance and boot-chain docs. Promote after repeated install/update scorecards.
+    rationale: WSL2 provides a Linux-compatible Gateway on Windows. Verify boot, service recovery and network access in a user-managed distribution separately from the distribution that Windows Hub manages.
     completeness_instructions: references/completeness/windows-via-wsl2.md
     categories:
       - name: WSL Setup
@@ -6360,7 +6650,7 @@ surfaces:
     family: platform-app
     level: alpha
     level_code: M2
-    rationale: Core CLI/Gateway flows work, but docs still recommend WSL2 for the full experience and list native caveats.
+    rationale: The PowerShell installer supports native CLI and Gateway use. Check Scheduled Task startup, networking, upgrades and uninstall independently of Windows Hub and WSL2.
     completeness_instructions: references/completeness/native-windows-cli-and-gateway.md
     categories:
       - name: CLI
@@ -6519,25 +6809,25 @@ surfaces:
       source_ref: null
       process_version: 3
   - id: windows-app
-    name: Windows App / Node
+    name: Windows Hub
     family: platform-app
     level: beta
     level_code: M3
-    rationale: The Windows App ships signed x64 and ARM64 installers from openclaw/openclaw-windows-node with local or remote Gateway setup, native chat, diagnostics, updates, and opt-in Windows node capabilities.
+    rationale: Windows Hub is the recommended Windows desktop app. Its x64 and ARM64 installers support local, remote and SSH connections, native chat, diagnostics and optional node commands. Paused Tauri downloads are outside this assessment.
     completeness_instructions: references/completeness/native-windows-companion-app.md
     categories:
       - name: Installation and Updates
         id: installation-and-updates
         features:
-          - name: Official app download
+          - name: Windows Hub download
             coverageIds: [windows-app.official-app-download]
-            description: Official Windows App download and installer path.
-          - name: MSI/MSIX/App Installer/winget-style packaging
+            description: Find the Windows Hub installer for the current architecture in the separate Windows Hub release, not the paused Tauri distribution.
+          - name: Per-user setup and servicing
             coverageIds: [windows-app.installer-packaging]
-            description: MSI/MSIX/App Installer/winget-style packaging, signing, update, rollback, uninstall, and desktop entries
-          - name: Windows architecture handling for x64
+            description: Verify the signed installer, installation without administrator privileges, desktop entries, updates, rollback and uninstall independently of the Store-managed Gateway.
+          - name: x64 and ARM64 installers
             coverageIds: [windows-app.windows-architecture-handling-for-x64]
-            description: Windows architecture handling for x64 and ARM64
+            description: Select the matching Windows Hub installer and verify launch on each supported architecture.
           - name: App release channel
             coverageIds: [windows-app.app-release-channel]
             description: App release channel, architecture handling, and update availability.
@@ -6545,21 +6835,21 @@ surfaces:
           - docs/platforms/windows.md
           - docs/install/index.md
         search_anchors:
-          - Windows App
-          - Windows Node
-          - App Installer
-          - winget
+          - Windows Hub
+          - OpenClaw Companion
+          - OpenClawCompanion-Setup
+          - Windows node mode
         category_note: packaging-install-update-desktop-integration.md
         human_lts_override: false
       - name: Gateway Connection
         id: gateway-connection
         features:
-          - name: App-managed local Gateway attach/start
+          - name: Local Gateway setup
             coverageIds: [windows-app.local-gateway-start]
-            description: App-managed local Gateway attach/start and status
-          - name: Remote Gateway connection modes
+            description: Distinguish the native Store install, an app-owned WSL distribution and attachment to an existing Gateway. Verify startup and status for each path.
+          - name: Remote Gateway connections
             coverageIds: [windows-app.remote-gateway-connection-modes]
-            description: Remote Gateway connection modes, token/TLS handling, and reconnect
+            description: Check remote and SSH-tunneled connections, saved credentials, TLS settings and reconnect behavior.
           - name: Device/node pairing
             coverageIds: [windows-app.device-node-pairing]
             description: Device/node pairing, pending approval UX, and pairing recovery
@@ -6671,6 +6961,26 @@ surfaces:
           - app secrets
         category_note: node-host-capabilities-exec-approvals.md
         human_lts_override: false
+      - name: Hub-Managed Gateway Installation
+        id: gateway-install-modes
+        features:
+          - name: Store-managed Gateway
+            coverageIds: [windows-app.store-install]
+            description: Verify the native support check, WinGet installation and Store update path separately from the Hub installer.
+          - name: App-owned WSL distribution
+            coverageIds: [windows-app.managed-wsl]
+            description: Install and reconnect to the Hub-managed distribution without changing a user-managed distribution.
+          - name: Existing Gateway
+            coverageIds: [windows-app.existing-gateway]
+            description: Attach to an existing Gateway without installing a second local service.
+        docs:
+          - docs/platforms/windows.md
+        search_anchors:
+          - Store-managed Gateway
+          - App-owned WSL distribution
+          - Existing Gateway
+        category_note: gateway-install-modes.md
+        human_lts_override: false
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -6682,7 +6992,7 @@ surfaces:
     family: platform-app
     level: stable
     level_code: M4
-    rationale: Official Google Play distribution exists, source build/run docs are maintained, and the Android app is documented as a normal companion node for users.
+    rationale: Google Play distribution and everyday companion use are established. Check device permissions, background behavior and voice on physical devices independently of installation.
     completeness_instructions: references/completeness/android-app.md
     categories:
       - name: Media Capture
@@ -6812,7 +7122,7 @@ surfaces:
     family: platform-app
     level: stable
     level_code: M4
-    rationale: Official App Store distribution exists, relay-backed push is documented, and the iOS app is documented as a normal companion node for users.
+    rationale: App Store distribution and relay-backed push are documented. Evaluate pairing recovery, background notifications, device commands and voice on physical devices, not from distribution alone.
     completeness_instructions: references/completeness/ios-app.md
     categories:
       - name: Media and Sharing
@@ -6962,9 +7272,10 @@ surfaces:
   - id: watchos
     name: watchOS companion surfaces
     family: platform-app
+    ranking: preview
     level: experimental
     level_code: M1
-    rationale: Source has Watch app/extension surfaces; public docs do not yet present this as a user feature.
+    rationale: The iOS app distributes the watch companion. Review standalone Talk and direct node connections separately from paired notifications, approvals and recovery.
     completeness_instructions: references/completeness/watchos-companion-surfaces.md
     categories:
       - name: Delivery and Recovery
@@ -7113,10 +7424,10 @@ surfaces:
     family: platform-app
     level: beta
     level_code: M3
-    rationale: Raspberry Pi and ChromeOS/Crostini guides cover supported Linux-based Gateway paths. Needs platform-specific release smoke proof to move higher.
+    rationale: Evaluate Raspberry Pi and other small Linux hosts for ARM compatibility, boot persistence and memory limits. ChromeOS has a separate Crostini lifecycle check because the Linux environment does not always start at boot.
     completeness_instructions: references/completeness/raspberry-pi-small-linux-devices.md
     categories:
-      - name: Setup and Compatibility
+      - name: Raspberry Pi and ARM Linux Setup
         id: setup-and-compatibility
         features:
           - name: Hardware and 64-bit OS requirements
@@ -7155,11 +7466,7 @@ surfaces:
           - name: Fallback/build guidance
             coverageIds: [small-linux.fallback-build-guidance]
             description: Defines Fallback/build guidance setup, credential, configuration, and operator verification behavior for Package Manager and ARM Binary Compatibility.
-          - name: ChromeOS Crostini lifecycle
-            coverageIds: [small-linux.chromeos-crostini-lifecycle]
-            description: Crostini enablement, native installation, Node compatibility, service environment, and post-reboot Gateway recovery on ChromeOS.
         docs:
-          - docs/platforms/chromeos.md
           - docs/install/raspberry-pi.md
           - docs/install/index.md
           - docs/help/faq-first-run.md
@@ -7183,9 +7490,6 @@ surfaces:
           - Installer architecture detection
           - Optional ARM binary checks
           - Fallback/build guidance
-          - Enable the Linux container
-          - Prefer the native install over Docker
-          - Crostini is not always on
         category_note: arm-linux-install-and-runtime-prerequisites.md
         human_lts_override: false
       - name: Remote Access and Auth
@@ -7332,6 +7636,20 @@ surfaces:
           - API keys are recommended over OAuth
         category_note: resource-tuning-diagnostics-and-low-memory-behavior.md
         human_lts_override: false
+      - name: ChromeOS and Crostini
+        id: chromeos-crostini
+        features:
+          - name: ChromeOS Crostini lifecycle
+            coverageIds: [small-linux.chromeos-crostini-lifecycle]
+            description: Crostini enablement, native installation, Node compatibility, service environment, and post-reboot Gateway recovery on ChromeOS.
+        docs:
+          - docs/platforms/chromeos.md
+        search_anchors:
+          - Enable the Linux container
+          - Prefer the native install over Docker
+          - Crostini is not always on
+        category_note: chromeos-crostini.md
+        human_lts_override: false
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -7343,7 +7661,7 @@ surfaces:
     family: platform-app
     level: beta
     level_code: M3
-    rationale: OpenClaw supports local container hosting and cloud-worker execution. The main workflows exist, but cloud lifecycle, recovery, placement, and image guarantees remain less mature than the local Docker and Podman path.
+    rationale: Docker and Podman hosting depend on persistent state, upgrades and image validation. Assess cloud allocation, session recovery and worker images separately from local containers and agent sandboxes.
     completeness_instructions: references/completeness/docker-podman-hosting.md
     categories:
       - name: Container Setup
@@ -7367,28 +7685,19 @@ surfaces:
           - name: Rootless Podman image setup
             coverageIds: [containers.rootless-podman-image-setup]
             description: Rootless Podman image setup, launch, setup/onboarding, host CLI routing, Quadlet autostart, and owner/permission checks
-          - name: Cloud worker profiles and runtime bootstrap
-            coverageIds: [containers.cloud-worker-profiles-and-runtime-bootstrap]
-            description: Cloud worker profile configuration, machine prerequisites, verified runtime and worker bundle installation, and fail-closed enrollment.
         docs:
           - docs/install/docker.md
           - docs/install/podman.md
-          - docs/gateway/cloud-workers.md
-          - docs/gateway/cloud-workers/setup-and-bundle-installation.md
         search_anchors:
           - docker / podman hosting docker install, compose, and first-run setup
           - docker install, compose, and first-run setup
           - docker / podman hosting podman rootless, quadlet, and host cli
           - podman rootless, quadlet, and host cli
-          - cloud worker profiles and runtime bootstrap
         category_note: docker-install-compose-and-first-run-setup.md
         human_lts_override: false
       - name: Container Operations
         id: container-operations
         features:
-          - name: Worker loss across restarts
-            coverageIds: [containers.worker-loss-persistence]
-            description: An unexpected worker disappearance leaves a durable failure reason and timestamp isolated from other sessions across Gateway replacements.
           - name: Host CLI routing into running Docker/Podman
             coverageIds: [containers.host-cli-routing]
             description: Host CLI routing into running Docker/Podman containers
@@ -7422,18 +7731,12 @@ surfaces:
           - name: Operator-facing update
             coverageIds: [containers.operator-facing-update]
             description: Operator-facing update, backup, persistence, low-memory, and troubleshooting guidance
-          - name: Cloud session lifecycle and recovery
-            coverageIds: [containers.cloud-session-lifecycle-and-recovery]
-            description: Dispatch, status, sleep, wake, teardown, replay, recovery, and replacement behavior for cloud-backed sessions.
         docs:
           - docs/install/podman.md
           - docs/install/docker-vm-runtime.md
           - docs/install/docker.md
           - docs/install/hetzner.md
           - docs/install/hostinger.md
-          - docs/cli/worker.md
-          - docs/gateway/cloud-sessions.md
-          - docs/gateway/cloud-workers/session-lifecycle.md
         search_anchors:
           - docker / podman hosting host cli container targeting and update lifecycle
           - host cli container targeting and update lifecycle
@@ -7443,7 +7746,6 @@ surfaces:
           - networking, control ui, health, and observability
           - docker / podman hosting provider-hosted vps and operator runbooks
           - provider-hosted vps and operator runbooks
-          - cloud session lifecycle and recovery
         category_note: runtime-configuration-state-volumes-and-secrets.md
         human_lts_override: false
       - name: Image Release and Validation
@@ -7470,23 +7772,14 @@ surfaces:
           - name: Release-path install
             coverageIds: [containers.release-path-install]
             description: Release-path install, update, upgrade survivor, live-provider, plugin, Open WebUI, and cleanup scenario planning
-          - name: Worker image preparation and retention
-            coverageIds: [containers.worker-image-preparation-and-retention]
-            description: Prepared worker images, runtime identity, bounded retention, replacement, deletion obligations, and operator recovery.
-          - name: Warm image reuse and refresh
-            coverageIds: [containers.warm-image-reuse-and-refresh]
-            description: Deterministic cold-versus-warm allocation, checkpoint reuse, refresh boundaries, and safe cleanup across supported providers.
         docs:
           - docs/install/docker.md
           - docs/install/docker-vm-runtime.md
-          - docs/gateway/cloud-workers/warm-images.md
         search_anchors:
           - docker / podman hosting image build, release packaging, and attestations
           - image build, release packaging, and attestations
           - docker / podman hosting docker e2e release smoke and scheduler
           - docker e2e release smoke and scheduler
-          - worker image preparation and retention
-          - warm image reuse and refresh
         category_note: image-build-release-packaging-and-attestations.md
         human_lts_override: false
       - name: Agent Sandbox and Tooling
@@ -7501,6 +7794,65 @@ surfaces:
           - name: Container image dependency baking
             coverageIds: [containers.container-image-dependency-baking]
             description: Container image dependency baking for skills/plugins/tools
+        docs:
+          - docs/install/docker.md
+          - docs/install/docker-vm-runtime.md
+        search_anchors:
+          - docker / podman hosting containerized agents, sandbox, and tooling support
+          - containerized agents, sandbox, and tooling support
+        category_note: containerized-agents-sandbox-and-tooling-support.md
+        human_lts_override: false
+      - name: Cloud Worker Setup
+        id: worker-setup
+        features:
+          - name: Cloud worker profiles and runtime bootstrap
+            coverageIds: [containers.cloud-worker-profiles-and-runtime-bootstrap]
+            description: Cloud worker profile configuration, machine prerequisites, verified runtime and worker bundle installation, and fail-closed enrollment.
+        docs:
+          - docs/gateway/cloud-workers.md
+          - docs/gateway/cloud-workers/setup-and-bundle-installation.md
+        search_anchors:
+          - Cloud workers
+          - Runtime bootstrap
+        category_note: worker-setup.md
+        human_lts_override: false
+      - name: Cloud Session Recovery
+        id: cloud-sessions
+        features:
+          - name: Worker loss across restarts
+            coverageIds: [containers.worker-loss-persistence]
+            description: An unexpected worker disappearance leaves a durable failure reason and timestamp isolated from other sessions across Gateway replacements.
+          - name: Cloud session lifecycle and recovery
+            coverageIds: [containers.cloud-session-lifecycle-and-recovery]
+            description: Dispatch, status, sleep, wake, teardown, replay, recovery, and replacement behavior for cloud-backed sessions.
+        docs:
+          - docs/gateway/cloud-sessions.md
+          - docs/gateway/cloud-workers/session-lifecycle.md
+          - docs/cli/worker.md
+        search_anchors:
+          - Session lifecycle
+          - Recovery
+        category_note: cloud-sessions.md
+        human_lts_override: false
+      - name: Worker Images and Retention
+        id: worker-images
+        features:
+          - name: Worker image preparation and retention
+            coverageIds: [containers.worker-image-preparation-and-retention]
+            description: Prepared worker images, runtime identity, bounded retention, replacement, deletion obligations, and operator recovery.
+          - name: Warm image reuse and refresh
+            coverageIds: [containers.warm-image-reuse-and-refresh]
+            description: Deterministic cold-versus-warm allocation, checkpoint reuse, refresh boundaries, and safe cleanup across supported providers.
+        docs:
+          - docs/gateway/cloud-workers/warm-images.md
+        search_anchors:
+          - Warm images
+          - Retention
+        category_note: worker-images.md
+        human_lts_override: false
+      - name: Cloud Placement and Desktop Control
+        id: worker-placement
+        features:
           - name: Cloud placement and machine admission
             coverageIds: [containers.cloud-placement-and-machine-admission]
             description: Session placement, provider admission, machine-class selection, capacity, and project-default routing for remote workers.
@@ -7508,17 +7860,13 @@ surfaces:
             coverageIds: [containers.cloud-desktop-and-computer-control]
             description: Authenticated observation and control of desktop-capable cloud workers without public desktop ingress.
         docs:
-          - docs/install/docker.md
-          - docs/install/docker-vm-runtime.md
           - docs/gateway/cloud-workers/placement-and-machine-selection.md
           - docs/gateway/cloud-workers/per-project-default-profiles.md
           - docs/gateway/cloud-workers/desktop.md
         search_anchors:
-          - docker / podman hosting containerized agents, sandbox, and tooling support
-          - containerized agents, sandbox, and tooling support
-          - cloud placement and machine admission
-          - cloud desktop and computer control
-        category_note: containerized-agents-sandbox-and-tooling-support.md
+          - Placement
+          - Desktop
+        category_note: worker-placement.md
         human_lts_override: false
     last_score_run:
       status: complete
@@ -7667,9 +8015,10 @@ surfaces:
   - id: nix
     name: Nix install path
     family: platform-app
+    ranking: external
     level: experimental
     level_code: M1
-    rationale: Optional install flow. Needs clearer support promise before alpha/beta promotion.
+    rationale: OpenClaw maintains the Nix installation path in a separate repository. Verify activation, updates and rollback there rather than treating it as a core installer.
     completeness_instructions: references/completeness/nix-install-path.md
     categories:
       - name: Install Handoff
@@ -7852,7 +8201,7 @@ surfaces:
     family: channel
     level: stable
     level_code: M4
-    rationale: Deep docs and broad feature coverage. Voice/delegation paths should stay separately scored as beta/alpha.
+    rationale: Stable applies to core messaging and routing. Evaluate thread delegation, native controls and realtime voice separately, including reconnects, call recovery and approval delivery.
     completeness_instructions: references/completeness/discord.md
     categories:
       - name: Channel Setup and Operations
@@ -7974,22 +8323,11 @@ surfaces:
           - name: Thread context resolution
             coverageIds: [discord.thread-context-resolution]
             description: "Covers Thread context resolution across Discord forum/media channel posts created as threads from parent channel targets. CLI and message-tool thread actions: `thread-create`, `thread-list`, and `thread-reply`. Discord target parsing for `channel:<id>`, user targets, and related threads, forums, and delegated-agent bindings behavior."
-          - name: Thread-bound session routing
-            coverageIds: [discord.thread-bound-session-routing]
-            description: "Covers Thread-bound session routing across Discord forum/media channel posts created as threads from parent channel targets. CLI and message-tool thread actions: `thread-create`, `thread-list`, and `thread-reply`. Discord target parsing for `channel:<id>`, user targets, and related threads, forums, and delegated-agent bindings behavior."
-          - name: ACP agent routing
-            coverageIds: [discord.acp-agent-routing]
-            description: "Covers ACP bindings across Discord forum/media channel posts created as threads from parent channel targets. CLI and message-tool thread actions: `thread-create`, `thread-list`, and `thread-reply`. Discord target parsing for `channel:<id>`, user targets, and related threads, forums, and delegated-agent bindings behavior."
-          - name: Routing lifecycle
-            coverageIds: [discord.routing-lifecycle]
-            description: "Covers Binding lifecycle across Discord forum/media channel posts created as threads from parent channel targets. CLI and message-tool thread actions: `thread-create`, `thread-list`, and `thread-reply`. Discord target parsing for `channel:<id>`, user targets, and related threads, forums, and delegated-agent bindings behavior."
         docs:
           - docs/channels/discord.md
           - docs/channels/channel-routing.md
           - docs/channels/groups.md
           - docs/channels/access-groups.md
-          - docs/tools/acp-agents.md
-          - docs/tools/subagents.md
         search_anchors:
           - Guild and channel admission
           - Mention gating
@@ -8000,9 +8338,6 @@ surfaces:
           - Thread actions
           - Target parsing
           - Thread context resolution
-          - Thread-bound session routing
-          - ACP bindings
-          - Binding lifecycle
         category_note: guild-channel-routing-and-session-isolation.md
         human_lts_override: true
       - name: Media and Rich Content
@@ -8076,6 +8411,28 @@ surfaces:
           - Voice codec and DAVE recovery
         category_note: realtime-discord-voice-channels.md
         human_lts_override: false
+      - name: Thread-Bound Agent Delegation
+        id: thread-delegation
+        features:
+          - name: Thread-bound session routing
+            coverageIds: [discord.thread-bound-session-routing]
+            description: "Covers Thread-bound session routing across Discord forum/media channel posts created as threads from parent channel targets. CLI and message-tool thread actions: `thread-create`, `thread-list`, and `thread-reply`. Discord target parsing for `channel:<id>`, user targets, and related threads, forums, and delegated-agent bindings behavior."
+          - name: ACP agent routing
+            coverageIds: [discord.acp-agent-routing]
+            description: "Covers ACP bindings across Discord forum/media channel posts created as threads from parent channel targets. CLI and message-tool thread actions: `thread-create`, `thread-list`, and `thread-reply`. Discord target parsing for `channel:<id>`, user targets, and related threads, forums, and delegated-agent bindings behavior."
+          - name: Routing lifecycle
+            coverageIds: [discord.routing-lifecycle]
+            description: "Covers Binding lifecycle across Discord forum/media channel posts created as threads from parent channel targets. CLI and message-tool thread actions: `thread-create`, `thread-list`, and `thread-reply`. Discord target parsing for `channel:<id>`, user targets, and related threads, forums, and delegated-agent bindings behavior."
+        docs:
+          - docs/channels/discord.md
+          - docs/tools/acp-agents.md
+          - docs/tools/subagents/thread-bound-sessions.md
+        search_anchors:
+          - Thread-bound sessions
+          - ACP bindings
+          - Binding lifecycle
+        category_note: thread-delegation.md
+        human_lts_override: true
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -8610,15 +8967,6 @@ surfaces:
       - name: Channel Setup and Operations
         id: channel-setup-and-operations
         features:
-          - name: Translate legacy config
-            coverageIds: [imessage-bluebubbles.translate-legacy-config]
-            description: Covers Translate legacy config across removal announcement, migration guide, config reference, old `channels.bluebubbles` key translation, group registry footgun, session caveats, attachment/action parity notes, and operator cutover checklist.
-          - name: Cut over safely
-            coverageIds: [imessage-bluebubbles.cut-over-safely]
-            description: Covers Cut over safely across removal announcement, migration guide, config reference, old `channels.bluebubbles` key translation, group registry footgun, session caveats, attachment/action parity notes, and operator cutover checklist.
-          - name: Handle migration caveats
-            coverageIds: [imessage-bluebubbles.handle-migration-caveats]
-            description: Covers Handle migration caveats across removal announcement, migration guide, config reference, old `channels.bluebubbles` key translation, group registry footgun, session caveats, attachment/action parity notes, and operator cutover checklist.
           - name: Run local imsg
             coverageIds: [imessage-bluebubbles.run-local-imsg]
             description: Covers Run local imsg across local and remote `imsg rpc`, `cliPath`, `dbPath`, `remoteHost`, and related imsg transport, host requirements, and permissions behavior.
@@ -8644,14 +8992,9 @@ surfaces:
             coverageIds: [imessage-bluebubbles.account-config]
             description: Covers Account Config across setup prompts, policy writes, account merging, default account selection, and related setup, status, doctor, and account config behavior.
         docs:
-          - docs/announcements/bluebubbles-imessage.md
-          - docs/channels/imessage-from-bluebubbles.md
-          - docs/gateway/config-channels.md
           - docs/channels/imessage.md
+          - docs/gateway/config-channels.md
         search_anchors:
-          - Translate legacy config
-          - Cut over safely
-          - Handle migration caveats
           - Run local imsg
           - Run through SSH wrapper
           - Grant macOS permissions
@@ -8786,6 +9129,27 @@ surfaces:
           - iMessage native approvals, reactions, and operator control
           - native approvals, reactions, and operator control
         category_note: native-approvals-reactions-and-operator-control.md
+        human_lts_override: false
+      - name: Legacy BlueBubbles Migration
+        id: bluebubbles-migration
+        features:
+          - name: Translate legacy config
+            coverageIds: [imessage-bluebubbles.translate-legacy-config]
+            description: Covers Translate legacy config across removal announcement, migration guide, config reference, old `channels.bluebubbles` key translation, group registry footgun, session caveats, attachment/action parity notes, and operator cutover checklist.
+          - name: Cut over safely
+            coverageIds: [imessage-bluebubbles.cut-over-safely]
+            description: Covers Cut over safely across removal announcement, migration guide, config reference, old `channels.bluebubbles` key translation, group registry footgun, session caveats, attachment/action parity notes, and operator cutover checklist.
+          - name: Handle migration caveats
+            coverageIds: [imessage-bluebubbles.handle-migration-caveats]
+            description: Covers Handle migration caveats across removal announcement, migration guide, config reference, old `channels.bluebubbles` key translation, group registry footgun, session caveats, attachment/action parity notes, and operator cutover checklist.
+        docs:
+          - docs/channels/imessage-from-bluebubbles.md
+          - docs/announcements/bluebubbles-imessage.md
+        search_anchors:
+          - Translate legacy config
+          - Cut over safely
+          - Handle migration caveats
+        category_note: bluebubbles-migration.md
         human_lts_override: false
     last_score_run:
       status: complete
@@ -9241,7 +9605,7 @@ surfaces:
     family: channel
     level: alpha
     level_code: M2
-    rationale: Supported via bundled plugin. Needs bridge, auth, and room lifecycle scorecards.
+    rationale: The downloadable Matrix plugin supports direct messages, rooms, threads, media and encrypted conversations. Live scenarios cover approvals, verification and recovery. Beta still needs fresh installation and upgrade checks across homeservers.
     completeness_instructions: references/completeness/matrix.md
     categories:
       - name: Channel Setup and Operations
@@ -9595,9 +9959,10 @@ surfaces:
   - id: community-channels
     name: Community channel cohort
     family: channel
+    ranking: directory
     level: alpha
     level_code: M2
-    rationale: Supported surfaces exist, but maturity likely varies by upstream and maintainer coverage. Score individually later.
+    rationale: Use the channel directory to find setup instructions. Compare setup, delivery and recovery for the specific integration, not a shared community score.
     completeness_instructions: references/completeness/mattermost-line-irc-nextcloud-talk-nostr-twitch-tlon-synology-chat.md
     categories:
       - name: Channel Setup and Operations
@@ -9704,9 +10069,10 @@ surfaces:
   - id: regional-channels
     name: Regional channel cohort
     family: channel
+    ranking: directory
     level: alpha
     level_code: M2
-    rationale: Important regional coverage, but public support level should be calibrated per account type, upstream approval, and maintainer proof.
+    rationale: Account types, enrollment rules and delivery guarantees differ by integration. Check the specific channel and account type rather than relying on a regional score.
     completeness_instructions: references/completeness/feishu-qq-bot-wechat-yuanbao-zalo-zalo-personal-regional-channels.md
     categories:
       - name: Channel Setup and Operations
@@ -10129,7 +10495,7 @@ surfaces:
     family: provider-tool
     level: beta
     level_code: M3
-    rationale: Deep docs, OAuth/subscription path, realtime voice, image, and compatibility behavior. Provider churn keeps this from Stable without release-scorecard proof.
+    rationale: The native Codex harness has its own lifecycle and recovery checks. Review API transport, model authentication, multimodal input and realtime audio independently of harness success.
     completeness_instructions: references/completeness/openai-codex-provider-path.md
     categories:
       - name: Model and Auth
@@ -11015,7 +11381,7 @@ surfaces:
     family: provider-tool
     level: alpha
     level_code: M2
-    rationale: Useful and documented, but environment variance is high.
+    rationale: Compare native Ollama and LM Studio behavior separately from vLLM and SGLang compatibility. Discovery, tool handling, streaming and memory limits depend on the backend and host.
     completeness_instructions: references/completeness/local-model-providers-ollama-vllm-sglang-lm-studio.md
     categories:
       - name: Provider Setup, Lifecycle, and Diagnostics
@@ -11083,7 +11449,7 @@ surfaces:
           - Provider troubleshooting docs
         category_note: provider-selection-and-onboarding.md
         human_lts_override: false
-      - name: Native Provider Plugins
+      - name: Ollama
         id: native-provider-plugins
         features:
           - name: Ollama setup and model pulling
@@ -11101,38 +11467,17 @@ surfaces:
           - name: Web-search support
             coverageIds: [local-models.web-search-support]
             description: Covers Web-search support across native Ollama chat/model discovery, cloud+local/local-only setup, local auth markers, model pulling, and related ollama native provider behavior.
-          - name: LM Studio setup
-            coverageIds: [local-models.lm-studio-setup]
-            description: Covers LM Studio setup across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
-          - name: Model discovery and auth
-            coverageIds: [local-models.model-discovery-and-auth]
-            description: Covers Model discovery and auth across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
-          - name: Model preload and JIT loading
-            coverageIds: [local-models.model-preload-and-jit-loading]
-            description: Covers Model preload and JIT loading across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
-          - name: Streaming compatibility
-            coverageIds: [local-models.streaming-compatibility]
-            description: Covers Streaming compatibility across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
-          - name: LM Studio embeddings
-            coverageIds: [local-models.lm-studio-embeddings]
-            description: Covers LM Studio embeddings across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
         docs:
           - docs/providers/ollama.md
-          - docs/providers/lmstudio.md
         search_anchors:
           - Ollama setup and model pulling
           - Model discovery
           - Streaming and vision
           - Ollama embeddings
           - Web-search support
-          - LM Studio setup
-          - Model discovery and auth
-          - Model preload and JIT loading
-          - Streaming compatibility
-          - LM Studio embeddings
         category_note: ollama-native-provider.md
         human_lts_override: false
-      - name: OpenAI-Compatible Runtime Compatibility
+      - name: Shared OpenAI-Compatible Server Contract
         id: openai-compatible-runtime-compatibility
         features:
           - name: Bundled provider setup
@@ -11144,15 +11489,9 @@ surfaces:
           - name: Non-interactive configuration
             coverageIds: [local-models.non-interactive-configuration]
             description: Covers Non-interactive configuration across bundled `vllm` and `sglang` provider plugins, docs, default env/base URL behavior, `/v1/models` discovery, and related vllm and sglang openai-compatible providers behavior.
-          - name: vLLM thinking controls
-            coverageIds: [local-models.vllm-thinking-controls]
-            description: Covers vLLM thinking controls across bundled `vllm` and `sglang` provider plugins, docs, default env/base URL behavior, `/v1/models` discovery, and related vllm and sglang openai-compatible providers behavior.
           - name: OpenAI-compatible chat and tool semantics
             coverageIds: [local-models.openai-chat-tools]
             description: Covers OpenAI-compatible chat and tool semantics across bundled `vllm` and `sglang` provider plugins, docs, default env/base URL behavior, `/v1/models` discovery, and related vllm and sglang openai-compatible providers behavior.
-          - name: SGLang compatibility guidance
-            coverageIds: [local-models.sglang-compatibility-guidance]
-            description: Covers SGLang compatibility guidance across bundled `vllm` and `sglang` provider plugins, docs, default env/base URL behavior, `/v1/models` discovery, and related vllm and sglang openai-compatible providers behavior.
           - name: Request Stream Compatibility
             coverageIds: [local-models.request-stream-compatibility]
             description: Covers Request Stream Compatibility across chat and Responses-style request shaping, streaming normalization, tool-call compatibility, local-model reasoning controls, and related request stream compatibility and tool calling behavior.
@@ -11168,9 +11507,7 @@ surfaces:
           - Bundled provider setup
           - /v1/models discovery
           - Non-interactive configuration
-          - vLLM thinking controls
           - OpenAI-compatible chat and tool semantics
-          - SGLang compatibility guidance
           - Request Stream Compatibility
           - Tool Calling
           - "local model providers: ollama, vllm, sglang, lm studio request stream compatibility and tool calling"
@@ -11222,6 +11559,56 @@ surfaces:
           - safety network and prompt pressure controls
         category_note: safety-network-and-prompt-pressure-controls.md
         human_lts_override: false
+      - name: LM Studio
+        id: lm-studio
+        features:
+          - name: LM Studio setup
+            coverageIds: [local-models.lm-studio-setup]
+            description: Covers LM Studio setup across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
+          - name: Model discovery and auth
+            coverageIds: [local-models.model-discovery-and-auth]
+            description: Covers Model discovery and auth across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
+          - name: Model preload and JIT loading
+            coverageIds: [local-models.model-preload-and-jit-loading]
+            description: Covers Model preload and JIT loading across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
+          - name: Streaming compatibility
+            coverageIds: [local-models.streaming-compatibility]
+            description: Covers Streaming compatibility across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
+          - name: LM Studio embeddings
+            coverageIds: [local-models.lm-studio-embeddings]
+            description: Covers LM Studio embeddings across LM Studio provider plugin, `/providers/lmstudio` docs, model discovery from LM Studio APIs, auth behavior for local and authenticated instances, preload/JIT behavior, OpenAI-compatible streaming, and LM Studio memory embeddings.
+        docs:
+          - docs/providers/lmstudio.md
+        search_anchors:
+          - LM Studio setup
+          - Model preload and JIT loading
+          - LM Studio embeddings
+        category_note: lm-studio.md
+        human_lts_override: false
+      - name: vLLM Thinking Controls
+        id: vllm
+        features:
+          - name: vLLM thinking controls
+            coverageIds: [local-models.vllm-thinking-controls]
+            description: Covers vLLM thinking controls across bundled `vllm` and `sglang` provider plugins, docs, default env/base URL behavior, `/v1/models` discovery, and related vllm and sglang openai-compatible providers behavior.
+        docs:
+          - docs/providers/vllm.md
+        search_anchors:
+          - vLLM thinking controls
+        category_note: vllm.md
+        human_lts_override: false
+      - name: SGLang Compatibility
+        id: sglang
+        features:
+          - name: SGLang compatibility guidance
+            coverageIds: [local-models.sglang-compatibility-guidance]
+            description: Covers SGLang compatibility guidance across bundled `vllm` and `sglang` provider plugins, docs, default env/base URL behavior, `/v1/models` discovery, and related vllm and sglang openai-compatible providers behavior.
+        docs:
+          - docs/providers/sglang.md
+        search_anchors:
+          - SGLang compatibility guidance
+        category_note: sglang.md
+        human_lts_override: false
     last_score_run:
       status: complete
       completed_at: "2026-05-30"
@@ -11231,9 +11618,10 @@ surfaces:
   - id: hosted-providers
     name: Long-tail hosted providers
     family: provider-tool
+    ranking: directory
     level: alpha
     level_code: M2
-    rationale: Many docs/reference pages exist; score should be generated from provider metadata plus live smoke coverage.
+    rationale: Provider capabilities vary by endpoint, model and account. Check individual provider setup, tool calls, streaming and recovery rather than applying a shared reliability rating.
     completeness_instructions: references/completeness/long-tail-hosted-providers.md
     categories:
       - name: Hosted LLM Providers
@@ -11656,7 +12044,7 @@ surfaces:
     family: provider-tool
     level: beta
     level_code: M3
-    rationale: Core tools are documented, but host security and permission UX should stay under active scorecard review.
+    rationale: Browser control, command execution and sandbox policy have separate review criteria. Check browser reconnects, approval round trips and sandbox lifecycle independently.
     completeness_instructions: references/completeness/browser-automation-and-exec-sandbox-tools.md
     categories:
       - name: Browser Automation
@@ -11811,11 +12199,11 @@ surfaces:
       source_ref: null
       process_version: 3
   - id: media-generation
-    name: Image, video, and music generation tools
+    name: Image, video and music providers
     family: provider-tool
     level: alpha
     level_code: M2
-    rationale: Capability exists across providers, but quality, latency, and parameter compatibility vary too much for beta without per-provider proof.
+    rationale: Assess image, video and music providers separately after tool dispatch. Shared model selection, job processing and asset handoff have one owner here. A successful provider response does not prove delivery to a conversation.
     completeness_instructions: references/completeness/image-video-music-generation-tools.md
     categories:
       - name: Media Routing and Discovery
@@ -12040,3 +12428,237 @@ surfaces:
       by: codex
       source_ref: null
       process_version: 3
+  - id: knowledge
+    name: Knowledge
+    completeness_instructions: references/completeness/knowledge.md
+    family: core
+    ranking: unscored
+    level: unscored
+    rationale: Review evidence, retrieval, store access and maintenance as vault operations. Session memory checks cover how an agent consumes the resulting records.
+    categories:
+      - name: Capture and Source Ingestion
+        id: capture-and-ingestion
+        features:
+          - name: Repeat source imports
+            coverageIds: [knowledge.source-replay]
+            description: Replaying an unchanged source does not duplicate claims. Changed content requires reconciliation with the prior import.
+          - name: Interrupted batch recovery
+            coverageIds: [knowledge.batch-recovery]
+            description: A retry with the original request identity resolves an uncertain import without publishing a partial batch.
+          - name: Scribe checkpoints
+            coverageIds: [knowledge.scribe-checkpoint]
+            description: A resumed Scribe continues from confirmed source coverage rather than silently skipping unread material.
+        docs:
+          - docs/plugins/knowledge/ingestion.md
+          - docs/plugins/knowledge/evidence.md
+          - docs/plugins/knowledge/scribes.md
+        search_anchors:
+          - Repeat source imports
+          - Interrupted batch recovery
+          - Scribe checkpoints
+        category_note: capture-and-ingestion.md
+        human_lts_override: false
+      - name: Retrieval and Citation Accuracy
+        id: retrieval-and-evidence
+        features:
+          - name: Record identity
+            coverageIds: [knowledge.record-identity]
+            description: Ambiguous aliases remain distinguishable from a missing record. Exact lookup does not silently choose a similar entity.
+          - name: Citation locators
+            coverageIds: [knowledge.citation-locators]
+            description: Follow an evidence reference from a retrieved claim to the correct source passage and distinguish an unavailable source from an unsupported claim.
+          - name: Search completeness
+            coverageIds: [knowledge.search-completeness]
+            description: A failed index or partial result is not reported as an exhaustive search with no matches.
+        docs:
+          - docs/plugins/knowledge/retrieval.md
+          - docs/plugins/knowledge/evidence.md
+          - docs/plugins/knowledge/control-ui.md
+        search_anchors:
+          - Record identity
+          - Citation locators
+          - Search completeness
+        category_note: retrieval-and-evidence.md
+        human_lts_override: false
+      - name: Corrections and History
+        id: revision-history
+        features:
+          - name: Concurrent edits
+            coverageIds: [knowledge.stale-revision]
+            description: Editing a stale revision preserves the newer text and requires an explicit reconciliation.
+          - name: Correction visibility
+            coverageIds: [knowledge.correction-visibility]
+            description: Default retrieval follows a replacement without treating withdrawn information as current. Historical retrieval preserves attribution.
+          - name: Merge reversal
+            coverageIds: [knowledge.merge-reversal]
+            description: After a merge, references resolve to the surviving page. A supported undo restores the absorbed page without losing unrelated edits.
+        docs:
+          - docs/plugins/knowledge/corrections.md
+          - docs/plugins/knowledge/local-history.md
+        search_anchors:
+          - Concurrent edits
+          - Correction visibility
+          - Merge reversal
+        category_note: revision-history.md
+        human_lts_override: false
+      - name: Store Access and Maintenance
+        id: access-and-maintenance
+        features:
+          - name: Store membership changes
+            coverageIds: [knowledge.membership-change]
+            description: Membership changes take effect for subsequent store reads and writes without granting access to unrelated stores.
+          - name: Ambiguous relinking
+            coverageIds: [knowledge.relink-ambiguity]
+            description: Scheduled maintenance links an unambiguous subject but leaves competing matches unresolved and does not rewrite claim text.
+          - name: Local history recovery
+            coverageIds: [knowledge.history-recovery]
+            description: Recover an earlier page revision with its source links intact and verify the result through a new lookup.
+        docs:
+          - docs/plugins/knowledge/stores-and-access.md
+          - docs/plugins/knowledge/maintenance.md
+          - docs/plugins/knowledge/local-history.md
+        search_anchors:
+          - Store membership changes
+          - Ambiguous relinking
+          - Local history recovery
+        category_note: access-and-maintenance.md
+        human_lts_override: false
+  - id: state-storage
+    name: State storage and portability
+    completeness_instructions: references/completeness/state-storage.md
+    family: core
+    ranking: unscored
+    level: unscored
+    rationale: Check database selection, migration and disaster recovery independently of a session restart. PostgreSQL qualification depends on platform, store family and version.
+    categories:
+      - name: SQLite and PostgreSQL Operation
+        id: storage-engines
+        features:
+          - name: Engine selection
+            coverageIds: [state-storage.engine-selection]
+            description: Report the effective SQLite or PostgreSQL engine for each store family, including mixed configurations and local-only data.
+          - name: Gateway ownership
+            coverageIds: [state-storage.gateway-ownership]
+            description: A second active Gateway cannot silently take ownership of an already active store.
+          - name: Storage health
+            coverageIds: [state-storage.storage-health]
+            description: Doctor distinguishes missing local state, unavailable database connections and unsupported configurations without exposing credentials.
+        docs:
+          - docs/gateway/postgresql.md
+          - docs/concepts/storage-locations.md
+        search_anchors:
+          - Engine selection
+          - Gateway ownership
+          - Storage health
+        category_note: storage-engines.md
+        human_lts_override: false
+      - name: Database Migration and Upgrade
+        id: port-and-upgrade
+        features:
+          - name: Database port
+            coverageIds: [state-storage.database-port]
+            description: Port a stopped SQLite installation to PostgreSQL and verify retained session history, agent state and rebuilt indexes.
+          - name: Interrupted port recovery
+            coverageIds: [state-storage.interrupted-port]
+            description: Interrupt a port and recover from the documented checkpoint or original source without combining partial states.
+          - name: Schema upgrade compatibility
+            coverageIds: [state-storage.upgrade-compatibility]
+            description: Verify update behavior on an existing database, including recovery from an incomplete migration. Installation success alone is insufficient.
+          - name: Return to SQLite
+            coverageIds: [state-storage.return-to-sqlite]
+            description: Move a PostgreSQL-backed installation back to SQLite and reopen the resulting session history without the server.
+        docs:
+          - docs/gateway/postgresql.md
+          - docs/install/updating.md
+        search_anchors:
+          - Database port
+          - Interrupted port recovery
+          - Schema upgrade compatibility
+          - Return to SQLite
+        category_note: port-and-upgrade.md
+        human_lts_override: false
+      - name: Backup and Disaster Recovery
+        id: disaster-recovery
+        features:
+          - name: Coordinated backups
+            coverageIds: [state-storage.coordinated-backup]
+            description: Capture local anchors and matching server data together and detect incomplete backup sets before restore.
+          - name: Isolated restore drill
+            coverageIds: [state-storage.restore-drill]
+            description: Restore into an isolated installation and verify store ownership, search and session continuity without contacting the source Gateway.
+          - name: Unknown write outcome
+            coverageIds: [state-storage.connection-loss]
+            description: After a dropped database connection, distinguish committed work from unknown outcomes before retrying a write.
+        docs:
+          - docs/gateway/postgresql.md
+          - docs/install/backups.md
+          - docs/cli/backup.md
+        search_anchors:
+          - Coordinated backups
+          - Isolated restore drill
+          - Unknown write outcome
+        category_note: disaster-recovery.md
+        human_lts_override: false
+  - id: shared-agents
+    name: Shared agents and collaboration
+    completeness_instructions: references/completeness/shared-agents.md
+    family: core
+    ranking: unscored
+    level: unscored
+    rationale: Assess collaboration among trusted operators. Session ownership and visibility are not tenant isolation. Operators requiring separate trust boundaries need separate agents or Gateways.
+    categories:
+      - name: Session Ownership and Handoff
+        id: ownership
+        features:
+          - name: Owner handoff
+            coverageIds: [shared-agents.owner-handoff]
+            description: Assign a session to a person or agent, refresh the client and verify the owner filter and turn attribution reflect the handoff.
+          - name: Delegated session attribution
+            coverageIds: [shared-agents.child-attribution]
+            description: A child session identifies the initiating agent and participating person without transferring ownership of unrelated conversations.
+        docs:
+          - docs/concepts/multi-user.md
+          - docs/concepts/user-model.md
+        search_anchors:
+          - Owner handoff
+          - Delegated session attribution
+        category_note: ownership.md
+        human_lts_override: false
+      - name: Mentions, Drafts and Visibility
+        id: participation
+        features:
+          - name: Mention membership
+            coverageIds: [shared-agents.mention-membership]
+            description: Mentions reach the intended participant and grant only the membership allowed by the current role.
+          - name: Unsent drafts
+            coverageIds: [shared-agents.draft-lifetime]
+            description: Typing indicators distinguish unsent text from messages and leave drafts out of transcripts and model input.
+          - name: Public link lifecycle
+            coverageIds: [shared-agents.public-link-lifecycle]
+            description: Signed-in sharing does not create public access. Disabling an explicitly public link stops subsequent public reads.
+        docs:
+          - docs/concepts/multi-user.md
+          - docs/web/control-ui/sessions-and-sidebar.md
+        search_anchors:
+          - Mention membership
+          - Unsent drafts
+          - Public link lifecycle
+        category_note: participation.md
+        human_lts_override: false
+      - name: Personal Accounts and Role Changes
+        id: personal-accounts
+        features:
+          - name: Personal account selection
+            coverageIds: [shared-agents.account-selection]
+            description: A conversation uses the intended personal account and respects pin and default rules when participants change.
+          - name: Role reduction
+            coverageIds: [shared-agents.role-reduction]
+            description: Removing send access stops affected work and rechecks queued requests without interrupting unrelated participants.
+        docs:
+          - docs/concepts/multi-user.md
+          - docs/gateway/operator-scopes.md
+        search_anchors:
+          - Personal account selection
+          - Role reduction
+        category_note: personal-accounts.md
+        human_lts_override: false

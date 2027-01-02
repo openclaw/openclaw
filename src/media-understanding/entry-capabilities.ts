@@ -4,6 +4,7 @@ import {
   normalizeMediaProviderId,
 } from "../../packages/media-understanding-common/src/provider-id.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
+import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
 import { stripRedundantProviderPrefix } from "../shared/model-key.js";
 import type {
   MediaUnderstandingCapability,
@@ -72,6 +73,17 @@ export function mediaModelMatchRank(
   if (configured === wanted) {
     return 2;
   }
+  if (provider === "ollama" && (/:latest$/iu.test(configured) || /:latest$/iu.test(wanted))) {
+    const ollama = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
+      getOllamaLatestDedupeKey?: (name: string) => string;
+    }>({ dirName: "ollama", artifactCandidates: ["provider-policy-api.js"] });
+    if (
+      typeof ollama?.getOllamaLatestDedupeKey === "function" &&
+      ollama.getOllamaLatestDedupeKey(configured) === ollama.getOllamaLatestDedupeKey(wanted)
+    ) {
+      return 1;
+    }
+  }
   return normalizeConfiguredProviderCatalogModelId(provider, configured) ===
     normalizeConfiguredProviderCatalogModelId(provider, wanted)
     ? 1
@@ -81,25 +93,26 @@ export function mediaModelMatchRank(
 export function preferredMediaModelRank(
   entry: MediaUnderstandingModelConfig,
   preferred: string,
+  pinned = false,
 ): number {
   if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 5 : 0;
+    return preferred === `cli:${entry.command ?? ""}` ? 6 : 0;
   }
   const model = entry.model?.trim();
   if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 5 : 0;
+    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 6 : 0;
   }
   const configuredProvider = entry.provider?.trim() ?? "";
   if (preferred === `${configuredProvider}/${model}`) {
-    return 5;
+    return 6;
   }
   const provider = normalizeMediaExecutionProviderId(configuredProvider);
   const slash = preferred.indexOf("/");
   if (slash !== -1 && normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider) {
     const match = mediaModelMatchRank(provider, model, preferred.slice(slash + 1));
     if (match) {
-      return 2 + match;
+      return 3 + match;
     }
   }
-  return mediaModelMatchRank(provider, model, preferred);
+  return !pinned && preferred === model ? 3 : mediaModelMatchRank(provider, model, preferred);
 }

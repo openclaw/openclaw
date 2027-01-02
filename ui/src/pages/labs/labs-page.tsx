@@ -46,6 +46,7 @@ export function LabsPage() {
   const [receipt, setReceipt] = createSignal({ completion: Promise.resolve() });
   const page = useGatewayPage({
     getGateway: () => latest(() => context.gateway),
+    ensureInitialData: () => void context.runtimeConfig.ensureLoaded(),
     invalidateRequests: () => {
       admittedFeatureId = null;
       lifetime.resolve();
@@ -68,7 +69,6 @@ export function LabsPage() {
     return admittedFeatureId ?? expected?.featureId ?? null;
   };
   onSettled(() => {
-    void context.runtimeConfig.ensureLoaded();
     const stopRoute = context.router.subscribe(() => {
       const route = context.router.getState();
       if ((route.pendingMatches[0] ?? route.matches[0])?.routeId !== "labs") {
@@ -136,8 +136,14 @@ export function LabsPage() {
     const retired = lifetime.promise;
     const work = (async () => {
       try {
-        const patched = await runtimeConfig.patch({ raw, note: `labs: update ${featureId}` });
-        if (isCurrent() && !patched) {
+        let reported = false;
+        const patched = await runtimeConfig.patch(
+          { raw, note: `labs: update ${featureId}` },
+          () => {
+            reported = true;
+          },
+        );
+        if (isCurrent() && !patched && !reported) {
           throw new Error(runtimeConfig.state.lastError ?? t("labsPage.saveFailed"));
         }
       } finally {

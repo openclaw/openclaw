@@ -26,7 +26,7 @@ import * as materialize from "./checkout-materialize.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
-import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
+import { RECENT_TEMPLATE_MAX_AGE_MS, recentWorktreeTemplates } from "./run-end-lifecycle.js";
 import { ManagedWorktreeService, managedWorktrees } from "./service.js";
 import { git, useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
@@ -35,7 +35,10 @@ import * as registry from "./template-registry-async.js";
 
 // mock-isolation: real Git, state, leases and scheduling; portable filesystem clone backend.
 vi.mock("./filesystem-backend.js", () => ({ detectWorktreeFilesystemBackend: vi.fn() }));
-const initializeRepository = useManagedWorktreeTestRepository();
+const initializeRepository = useManagedWorktreeTestRepository(async (repo) => {
+  await git(repo, "config", "maintenance.auto", "false");
+  await git(repo, "config", "gc.auto", "0");
+});
 const roots = useWorktreeStateRoots();
 
 async function fixture() {
@@ -45,8 +48,6 @@ async function fixture() {
   await fs.mkdir(path.join(root, "state"), { recursive: true });
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
-  await git(repo, "config", "maintenance.auto", "false");
-  await git(repo, "config", "gc.auto", "0");
   const config: OpenClawConfig = {};
   setRuntimeConfigSnapshot(config, config);
   const backend = createCopyWorktreeBackend();
@@ -418,7 +419,7 @@ async function treeSnapshot(root: string) {
   return entries.toSorted();
 }
 
-it("clones a stale sandbox template into the exact tree of the session commit", async () => {
+async function prewarmedSandboxFixture() {
   const f = await sandboxFixture();
   {
     using _ = await f.send(await f.createSession("a"));
@@ -426,6 +427,11 @@ it("clones a stale sandbox template into the exact tree of the session commit", 
   await f.pass();
   await f.pass();
   const session = await f.createSession("b");
+  return { f, session };
+}
+
+it("clones a stale sandbox template into the exact tree of the session commit", async () => {
+  const { f, session } = await prewarmedSandboxFixture();
   const workspace = session.workspaceDir;
   await fs.writeFile(path.join(workspace, "README.md"), "changed\r\nlines\n");
   await fs.rm(path.join(workspace, ".gitignore"));
@@ -453,13 +459,7 @@ it("clones a stale sandbox template into the exact tree of the session commit", 
 });
 
 it("clones a ready sandbox template when the session changed a dependency input", async () => {
-  const f = await sandboxFixture();
-  {
-    using _ = await f.send(await f.createSession("a"));
-  }
-  await f.pass();
-  await f.pass();
-  const session = await f.createSession("b");
+  const { f, session } = await prewarmedSandboxFixture();
   await fs.mkdir(path.join(session.workspaceDir, "extra"));
   await fs.writeFile(path.join(session.workspaceDir, "extra/package.json"), "{}\n");
   const clone = vi.mocked(f.backend.cloneTemplate);
@@ -477,13 +477,7 @@ it("clones a ready sandbox template when the session changed a dependency input"
 });
 
 it("does not clone a sandbox template across a .gitattributes change", async () => {
-  const f = await sandboxFixture();
-  {
-    using _ = await f.send(await f.createSession("a"));
-  }
-  await f.pass();
-  await f.pass();
-  const session = await f.createSession("b");
+  const { f, session } = await prewarmedSandboxFixture();
   await fs.writeFile(path.join(session.workspaceDir, ".gitattributes"), "*.md text eol=crlf\n");
   await git(session.workspaceDir, "add", ".gitattributes");
   await git(session.workspaceDir, "commit", "-m", "line endings");
@@ -949,6 +943,223 @@ it("keeps the failed discovery deadline when a successful create registers a new
   const f = await fixture();
   await f.create("seed");
   expect(recentWorktreeTemplates(process.env).size).toBe(1);
+  await expectDiscoveryCooldownAfterFailure(f, f.create);
+});
+
+async function discoveryFixture() {
+  const f = await fixture();
+  // The lease worker uses real time. Start behind it so simulated cooldowns cannot expire a new lease.
+  f.tick(-3 * 60_000);
+  return f;
+}
+
+it("rearms discovery when a new chat resolves the default to the same commit as a pin", async () => {
+  const f = await discoveryFixture();
+  await f.create("seed");
+  const checkoutCommit = await git(f.repo, "rev-parse", "HEAD");
+  const pinned = { repoRoot: f.repo, baseRef: "origin/main", checkoutCommit };
+  await f.service.create({ ...pinned, name: "pinned" });
+  await expectDiscoveryCooldownAfterFailure(f, async (name) => {
+    f.tick(31_000);
+    const base = await resolveWorktreeBase(f.repo, pinned.baseRef);
+    expect(base).toMatchObject({ commit: checkoutCommit, fetchSucceeded: true });
+    await f.service.create({ ...pinned, name, checkoutFromRef: true });
+  });
+});
+
+it("keeps the failed discovery deadline for a source template restored after restart", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("previous");
+  const recipes = recentWorktreeTemplates(process.env);
+  expect(recipes.size).toBe(1);
+  recipes.clear();
+
+  await expectDiscoveryCooldownAfterFailure(f, f.createSession);
+});
+
+it("skips the pin lookup when the filesystem cannot clone a template", async () => {
+  const f = await fixture();
+  vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(null);
+  const oid = (await f.advance("second commit\n")).slice(0, 12);
+  const expected = await git(f.repo, "rev-parse", "HEAD~1");
+  const run = vi.spyOn(gitExec, "executeGitCommand");
+  const created = await f.service.create({ repoRoot: f.repo, name: "plain", baseRef: `${oid}~1` });
+  expect(await git(created.path, "rev-parse", "HEAD")).toBe(expected);
+  expect(
+    run.mock.calls.some(([, args]) => args.includes("--symbolic-full-name") && args.includes(oid)),
+  ).toBe(false);
+});
+
+it("leaves no checkout when a parent revision lookup is cancelled", async () => {
+  const f = await fixture();
+  const oid = (await f.advance("second commit\n")).slice(0, 12);
+  await f.create("seed");
+  const listed = () => git(f.repo, "worktree", "list", "--porcelain");
+  const before = await listed();
+  const branches = await git(f.repo, "branch", "--list");
+  const controller = new AbortController();
+  const run = gitExec.executeGitCommand;
+  vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+    const result = await run(cwd, args, options);
+    if (args.includes("rev-parse") && args.includes(oid)) {
+      controller.abort(new Error("cancel revision lookup"));
+    }
+    return result;
+  });
+  await expect(
+    f.service.create({
+      repoRoot: f.repo,
+      name: "parent",
+      baseRef: `${oid}~1`,
+      signal: controller.signal,
+    }),
+  ).rejects.toThrow("managed worktree allocation lease operation was aborted");
+  expect(controller.signal.aborted).toBe(true);
+  expect(await listed()).toBe(before);
+  expect(await git(f.repo, "branch", "--list")).toBe(branches);
+});
+
+it.each(["hexadecimal", "describe"])(
+  "keeps discovery active for a parent selected through a moving %s branch",
+  async (kind) => {
+    const f = await discoveryFixture();
+    const tip = await f.advance("second commit\n");
+    const branch = kind === "hexadecimal" ? "facecafe" : `v1.0-3-g${tip.slice(0, 12)}`;
+    await git(f.repo, "branch", branch, "HEAD");
+    const create = (name: string) =>
+      f.service.create({ repoRoot: f.repo, name, baseRef: `${branch}~1` });
+    await create("first");
+    await expectDiscoveryCooldownAfterFailure(f, create);
+  },
+);
+
+it.each([
+  ["abbreviated", "a different pin"],
+  ["describe", "a different pin"],
+  ["peeled", "a different pin"],
+  ["parent", "a different pin"],
+  ["tag object", "a different pin"],
+  ["full", "a default checkout"],
+  ["source-only", "expiry"],
+] as const)(
+  "resumes failed discovery for a pinned checkout (%s) after %s",
+  async (kind, resume) => {
+    const f = await discoveryFixture();
+    f.tick(-RECENT_TEMPLATE_MAX_AGE_MS);
+    const pinned = await git(f.repo, "rev-parse", "HEAD");
+    const newer = await f.advance("newer template\n");
+    await f.create("seed");
+    let baseRef = pinned;
+    if (kind === "abbreviated") {
+      baseRef = pinned.slice(0, 12);
+    } else if (kind === "peeled") {
+      baseRef = `${pinned.slice(0, 12)}^{commit}`;
+    } else if (kind === "parent") {
+      baseRef = `${newer.slice(0, 12)}~1`;
+    } else if (kind === "tag object") {
+      await git(f.repo, "tag", "-a", "prior", "-m", "retained base", pinned);
+      baseRef = await git(f.repo, "rev-parse", "refs/tags/prior");
+    }
+    await f.service.create({
+      repoRoot: f.repo,
+      name: "first-pin",
+      baseRef,
+      provisionIgnoredFiles: kind !== "source-only",
+    });
+    const retryAt = await failBackgroundDiscovery(f);
+    const expiresAt = Date.now() + RECENT_TEMPLATE_MAX_AGE_MS;
+
+    const tip = await f.advance("recovered\n");
+    if (resume === "a default checkout") {
+      const latest = await f.create("latest");
+      expect(await git(latest.path, "rev-parse", "HEAD")).toBe(tip);
+    }
+    const observed: string[] = [];
+    using _ = observeWorktreeBase((repo, commit) => {
+      if (repo === f.repo) {
+        observed.push(commit);
+      }
+    });
+    if (kind === "describe") {
+      baseRef = `v1.0-3-g${pinned.slice(0, 12)}`;
+    }
+    const again = await f.service.create({
+      repoRoot: f.repo,
+      name: "same-pin",
+      ...(resume === "expiry" ? { baseRef: "main" } : {}),
+      ...(kind === "parent" || kind === "tag object" || kind === "describe"
+        ? { baseRef }
+        : { checkoutCommit: pinned }),
+    });
+    expect(await git(again.path, "rev-parse", "HEAD")).toBe(pinned);
+    f.tick(retryAt - Date.now() - 1);
+    await f.pass();
+    expect(observed).toEqual([]);
+    f.tick(1);
+    if (resume !== "a default checkout") {
+      await f.pass();
+      expect(observed).toEqual([]);
+    }
+    if (resume === "a different pin") {
+      await f.service.create({ repoRoot: f.repo, name: "new-pin", baseRef: newer });
+    } else if (resume === "expiry") {
+      f.tick(expiresAt - Date.now() - 1);
+      await f.pass();
+      expect(observed).toEqual([]);
+      f.tick(1);
+    }
+    await f.pass();
+    expect(observed).toEqual([tip]);
+  },
+);
+
+it("keeps a newer pin eligible when an earlier refresh fails", async ({ signal }) => {
+  const f = await discoveryFixture();
+  const first = await git(f.repo, "rev-parse", "HEAD");
+  const next = await f.advance("next\n");
+  await f.create("seed");
+  await f.service.create({ repoRoot: f.repo, name: "first-pin", baseRef: first });
+  f.tick(31_000);
+
+  const entered = createDeferred();
+  const release = createDeferred();
+  const run = processExec.runCommandWithTimeout;
+  const commands = vi
+    .spyOn(processExec, "runCommandWithTimeout")
+    .mockImplementation(async (argv, options) => {
+      if (argv.includes("ls-remote")) {
+        entered.resolve();
+        await release.promise;
+        throw new Error("origin unavailable");
+      }
+      return run(argv, options);
+    });
+  const pass = f.pass();
+  try {
+    await awaitGateBeforeSettlement(entered.promise, pass, "background fetch did not start");
+    await withinTest(
+      f.service.create({ repoRoot: f.repo, name: "new-pin", baseRef: next }),
+      signal,
+    );
+  } finally {
+    release.resolve();
+    await pass;
+    commands.mockRestore();
+  }
+
+  const tip = await f.advance("back online\n");
+  const observed: string[] = [];
+  using _ = observeWorktreeBase((repo, commit) => {
+    if (repo === f.repo) {
+      observed.push(commit);
+    }
+  });
+  f.tick(120_000);
+  await f.pass();
+  expect(observed).toEqual([tip]);
+});
+
+async function failBackgroundDiscovery(f: Awaited<ReturnType<typeof fixture>>) {
   f.tick(31_000);
   const retryAt = Date.now() + 120_000;
   const origin = path.join(f.root, "remote.git");
@@ -960,8 +1171,15 @@ it("keeps the failed discovery deadline when a successful create registers a new
   } finally {
     await fs.rename(offline, origin);
   }
+  return retryAt;
+}
 
-  await f.create("resumed");
+async function expectDiscoveryCooldownAfterFailure(
+  f: Awaited<ReturnType<typeof fixture>>,
+  create: (name: string) => Promise<unknown>,
+) {
+  const retryAt = await failBackgroundDiscovery(f);
+  await create("resumed");
   expect(recentWorktreeTemplates(process.env).size).toBe(1);
   const tip = await f.advance("after recovery\n");
   const observed: string[] = [];
@@ -976,7 +1194,7 @@ it("keeps the failed discovery deadline when a successful create registers a new
   f.tick(1);
   await f.pass();
   expect(observed).toEqual([tip]);
-});
+}
 
 it("bounds discovery to recent successful creates, idle admission and a repository cooldown", async () => {
   const f = await fixture();

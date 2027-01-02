@@ -14,6 +14,8 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import * as packageFilesystem from "../infra/package-update-filesystem.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -29,6 +31,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import * as launcherAttachment from "./attach-launcher.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import * as prepareGitModule from "./prepare-git.js";
@@ -90,6 +93,23 @@ async function selectedRelease(failBuild = false) {
 afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
+});
+
+it("names the unwritable releases folder when the update lock cannot be created", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  openOpenClawStateDatabase({ env: process.env });
+  const { runId } = await createUpdateRunAsync({ trigger: "control-ui" });
+  vi.spyOn(updateStore, "acquireUpdateLock").mockRejectedValueOnce({ code: "EACCES" });
+  await prepareUpdate({
+    runId,
+    runningRoot: root,
+    runningVersion: servingVersion,
+    channel: "stable",
+  });
+  expect(await getUpdateRunAsync(runId)).toMatchObject({
+    reason: "prefix-not-writable",
+    origin: { nextAction: expect.stringContaining(path.join("git-install", "releases")) },
+  });
 });
 
 it.each([
@@ -350,25 +370,37 @@ it.each(["unbuildable", "older-schema"] as const)(
   },
 );
 
-it("replaces an unstarted first dev switch when the package switches to dev again", async () => {
+it.each([
+  ["an unstarted first dev switch", "pending", false],
+  ["an unstarted first dev switch whose package folder is gone", "pending", true],
+  ["a rolled-back first dev switch whose package folder is gone", "rolled-back", true],
+] as const)("replaces %s when the package switches to dev again", async (_name, phase, moved) => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const service = createMockGatewayService({ hasInstalledDefinition: async () => false });
   vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
   vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(service);
   const { checkout, sha } = await repository(false, ">=1", true);
   vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
-  const serving = path.join(root, "npm-package");
-  await fs.mkdir(serving);
-  await writeFixtureFiles(serving, {
-    "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
-  });
+  let serving = path.join(await fs.realpath(root), "npm-package");
+  const installPackage = async () => {
+    await fs.mkdir(serving);
+    await writeFixtureFiles(serving, {
+      "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
+    });
+  };
+  await installPackage();
   openOpenClawStateDatabase({ env: process.env });
   vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
+    if (runs.length === 2) {
+      expect(await fs.realpath(slot)).toBe(serving);
+      expect((await readTrial())?.runId).toBe(runs[0]);
+    }
     const releaseRoot = path.join(params.staging, "openclaw");
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
     return { ok: true, releaseRoot, version: targetVersion };
   });
-  const runs = [];
+  const runs: string[] = [];
+  const slot = path.join(root, "state", "git-install", "openclaw");
   for (let attempt = 0; attempt < 2; attempt++) {
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
     runs.push(runId);
@@ -382,12 +414,26 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
         node,
       }),
     ).toMatchObject({ status: "pending" });
+    if (attempt === 0 && moved) {
+      const trial = (await readTrial())!;
+      expect(await fs.realpath(slot)).toBe(serving);
+      await fs.rm(serving, { recursive: true });
+      serving = path.join(path.dirname(serving), "other-npm-package");
+      await installPackage();
+      await expect(fs.realpath(slot)).rejects.toMatchObject({ code: "ENOENT" });
+      if (phase === "rolled-back") {
+        await writeTrial({ ...trial, phase, outcome: { status: phase, at: Date.now() } });
+      }
+    }
   }
+  expect(await fs.realpath(slot)).toBe(serving);
   expect(await readTrial()).toMatchObject({ runId: runs[1], phase: "pending" });
-  expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
-    status: "failed",
-    reason: "interrupted",
-  });
+  if (phase === "pending") {
+    expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
+      status: "failed",
+      reason: "interrupted",
+    });
+  }
 });
 
 describe("preparing the selected Git release", () => {
@@ -439,6 +485,75 @@ describe("preparing the selected Git release", () => {
       expect((await fs.stat(configPath)).mtimeMs).toBe(before.mtimeMs);
     },
   );
+
+  it.each([
+    { target: "serving", restart: true, reason: "already-current" },
+    { target: "newer", restart: true, reason: "gateway-credentials-unavailable" },
+    { target: "newer", restart: false, reason: undefined },
+  ])(
+    "needs the Gateway credential only for a pin that restarts it ($target, restart=$restart)",
+    async ({ target, restart, reason }) => {
+      const fixture = await selectedRelease();
+      const configPath = path.join(root, "state", "openclaw.json");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+      vi.stubEnv("UPDATE_TEST_GATEWAY_TOKEN", undefined);
+      const gateway = { auth: { mode: "token", token: "${UPDATE_TEST_GATEWAY_TOKEN}" } };
+      const raw = `// kept\n${JSON.stringify({ gateway, update: { channel: "stable" } })}`;
+      await fs.writeFile(configPath, raw);
+      const refused = reason === "gateway-credentials-unavailable";
+      const previousExit = process.exitCode;
+      try {
+        await runReleaseUpdateCli({
+          runningRoot: fixture.serving,
+          channel: "dev",
+          storedChannel: "stable",
+          sha: target === "serving" ? fixture.servingSha : fixture.targetSha,
+          yes: true,
+          json: true,
+          restart,
+          timeoutMs: 60_000,
+        });
+        expect(process.exitCode).toBe(refused ? 1 : 0);
+      } finally {
+        process.exitCode = previousExit;
+      }
+      const [record] = await listUpdateRunsAsync();
+      expect(record?.reason ?? undefined).toBe(reason);
+      expect(record?.steps.some(({ step }) => step.startsWith("prepare:"))).toBe(!restart);
+      expect((await readTrial())?.phase).toBe(restart ? undefined : "pending");
+      const config = await fs.readFile(configPath, "utf8");
+      if (refused) {
+        expect(config).toBe(raw);
+        expect(await fs.readdir(path.join(fixture.prefix, "releases"))).toEqual(["serving"]);
+        expect(record?.origin.nextAction).toContain("UPDATE_TEST_GATEWAY_TOKEN");
+      } else {
+        expect(JSON.parse(config)).toMatchObject({ gateway, update: { channel: "dev" } });
+      }
+    },
+  );
+
+  it("records a timeout from the admission check before it prepares a release", async () => {
+    const fixture = await selectedRelease();
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+
+    const outcome = await prepareUpdate({
+      runId: run.runId,
+      runningRoot: fixture.serving,
+      runningVersion: servingVersion,
+      channel: "dev",
+      node,
+      admitTarget: async () => {
+        throw new UpdatePreMutationError("timeout", "Out of time.");
+      },
+    });
+
+    expect(outcome).toMatchObject({
+      status: "failed",
+      reason: "timeout",
+      message: "The update timed out. No new version was activated. Run the update again.",
+    });
+    expect(await fs.readdir(path.join(fixture.prefix, "releases"))).toEqual(["serving"]);
+  });
 
   it("records the checkout version after resolving a first local pin", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -751,7 +866,8 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["switched", "unreadable", "confirmed", "late answer", "slow channel write"])(
+  const pinScenarios = ["switched", "unreadable", "confirmed", "late answer", "slow channel write"];
+  it.each([...pinScenarios, "slow channel write without --timeout"])(
     "decides Git pin consent after the locked tag lookup (%s)",
     async (scenario) => {
       const fixture = await selectedRelease();
@@ -763,9 +879,11 @@ describe("preparing the selected Git release", () => {
       await fixture.git("push", "origin", `refs/tags/${tag}`);
       const next = path.join(fixture.prefix, "releases", "next", "openclaw");
       let lockedRunId: string | undefined;
-      const timeoutMs = 60_000;
+      const slowWrite = scenario.startsWith("slow channel write");
+      const timeoutMs = scenario.endsWith("without --timeout") ? undefined : 60_000;
+      const limitMs = timeoutMs ?? 45 * 60_000;
       const now = Date.now;
-      const expire = () => vi.spyOn(Date, "now").mockImplementation(() => now() + timeoutMs + 1);
+      const expire = () => vi.spyOn(Date, "now").mockImplementation(() => now() + limitMs + 1);
       const mutate = configMutation.mutateConfigFileWithRetry;
       const channelWrite = vi.spyOn(configMutation, "mutateConfigFileWithRetry");
       if (scenario === "late answer") {
@@ -773,7 +891,7 @@ describe("preparing the selected Git release", () => {
           expire();
           return "confirmed";
         });
-      } else if (scenario === "slow channel write") {
+      } else if (slowWrite) {
         channelWrite.mockImplementationOnce(async (...args) => {
           const result = await mutate(...args);
           expire();
@@ -807,7 +925,7 @@ describe("preparing the selected Git release", () => {
           channel: "dev",
           storedChannel: "stable",
           gitTag: tag,
-          yes: scenario === "confirmed" || scenario === "slow channel write",
+          yes: scenario === "confirmed" || slowWrite,
           json: true,
           restart: false,
           timeoutMs,
@@ -821,7 +939,7 @@ describe("preparing the selected Git release", () => {
         expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("dev");
         return;
       }
-      if (scenario === "slow channel write") {
+      if (slowWrite) {
         const config = JSON.parse(await fs.readFile(configPath, "utf8"));
         expect(config.update.channel).toBe("stable");
       } else {
@@ -833,9 +951,7 @@ describe("preparing the selected Git release", () => {
         expect(record?.before.version).toBeNull();
       }
       expect(record?.reason).toBe(
-        scenario === "late answer" || scenario === "slow channel write"
-          ? "timeout"
-          : "downgrade-confirmation-required",
+        scenario === "late answer" || slowWrite ? "timeout" : "downgrade-confirmation-required",
       );
       expect(await readTrial()).toBeNull();
     },
@@ -1066,86 +1182,153 @@ describe("preparing the selected Git release", () => {
     expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
   });
 
-  it.each(["owned-marker", "foreign-marker", "missing-slot", "first-pending"] as const)(
-    "handles a source rollback with %s without adopting the updater",
-    async (state) => {
-      const fixture = await selectedRelease();
-      vi.stubEnv("GIT_COMMIT", fixture.targetSha);
-      let restored = path.join(root, "restored");
-      await fixture.git("worktree", "add", "--detach", restored, fixture.servingSha);
-      restored = await fs.realpath(restored);
-      await fs.cp(path.join(fixture.serving, "dist"), path.join(restored, "dist"), {
-        recursive: true,
+  it.each([
+    "owned-marker",
+    "foreign-marker",
+    "missing-slot",
+    "missing-previous",
+    "first-pending",
+  ] as const)("handles a source rollback with %s without adopting the updater", async (state) => {
+    const fixture = await selectedRelease();
+    vi.stubEnv("GIT_COMMIT", fixture.targetSha);
+    let restored = path.join(root, "restored");
+    await fixture.git("worktree", "add", "--detach", restored, fixture.servingSha);
+    restored = await fs.realpath(restored);
+    await fs.cp(path.join(fixture.serving, "dist"), path.join(restored, "dist"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(restored, ".openclaw-launcher"),
+      `${path.join(fixture.prefix, state === "foreign-marker" ? "other-launcher.mjs" : "openclaw-launcher.mjs")}\n`,
+    );
+    await switchLink(path.relative(fixture.prefix, restored));
+    await writeTrial({
+      v: 2,
+      runId: "rolled-back-update",
+      phase: state === "first-pending" ? "pending" : "rolled-back",
+      target: path.relative(fixture.prefix, fixture.serving),
+      previous: path.relative(
+        fixture.prefix,
+        state === "missing-previous" ? `${restored}-gone` : restored,
+      ),
+      version: targetVersion,
+      createdAt: 0,
+      attempts: state === "first-pending" ? 0 : 1,
+    });
+    const previousTrial = await readTrial();
+    if (state === "missing-slot") {
+      await fs.unlink(path.join(fixture.prefix, "openclaw"));
+    }
+    if (state === "owned-marker") {
+      const gateway = await createUpdateRunAsync({ trigger: "api" });
+      const current = await prepareUpdate({
+        runId: gateway.runId,
+        runningRoot: restored,
+        runningVersion: servingVersion,
+        channel: "dev",
+        sha: fixture.servingSha,
+        node,
       });
-      await fs.writeFile(
-        path.join(restored, ".openclaw-launcher"),
-        `${path.join(fixture.prefix, state === "foreign-marker" ? "other-launcher.mjs" : "openclaw-launcher.mjs")}\n`,
-      );
-      await switchLink(path.relative(fixture.prefix, restored));
-      await writeTrial({
-        v: 2,
-        runId: "rolled-back-update",
-        phase: state === "first-pending" ? "pending" : "rolled-back",
-        target: path.relative(fixture.prefix, fixture.serving),
-        previous: path.relative(fixture.prefix, restored),
-        version: targetVersion,
-        createdAt: 0,
-        attempts: state === "first-pending" ? 0 : 1,
-      });
-      const previousTrial = await readTrial();
-      if (state === "missing-slot") {
-        await fs.unlink(path.join(fixture.prefix, "openclaw"));
-      }
-      if (state === "owned-marker") {
-        const gateway = await createUpdateRunAsync({ trigger: "api" });
-        const current = await prepareUpdate({
-          runId: gateway.runId,
-          runningRoot: restored,
-          runningVersion: servingVersion,
-          channel: "dev",
-          sha: fixture.servingSha,
-          node,
-        });
-        expect(current.status).toBe("current");
-        expect((await getUpdateRunAsync(gateway.runId))?.reason).toBe("already-current");
-        expect(await readTrial()).toEqual(previousTrial);
-      }
-      const run = await createUpdateRunAsync({
-        trigger: "cli",
-        before: { version: targetVersion },
-      });
+      expect(current.status).toBe("current");
+      expect((await getUpdateRunAsync(gateway.runId))?.reason).toBe("already-current");
+      expect(await readTrial()).toEqual(previousTrial);
+    }
+    const run = await createUpdateRunAsync({
+      trigger: "cli",
+      before: { version: targetVersion },
+    });
 
-      const requested = state === "owned-marker" ? fixture.servingSha : fixture.targetSha;
-      const result = await prepareUpdate({
+    const requested = state === "owned-marker" ? fixture.servingSha : fixture.targetSha;
+    const result = await prepareUpdate({
+      runId: run.runId,
+      runningRoot: fixture.updater,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha: requested,
+      gitPin: state === "owned-marker" ? { ref: requested, yes: true, json: true } : undefined,
+      node,
+    });
+
+    if (state === "owned-marker" || state === "first-pending") {
+      expect(result.status).toBe("pending");
+      const pending = (await readTrial())!;
+      expect(path.resolve(fixture.prefix, pending.previous)).toBe(restored);
+      const next = path.resolve(fixture.prefix, pending.target);
+      expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(requested);
+    } else {
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: state === "foreign-marker" ? "dirty" : "update-failed",
+      });
+      expect(await readTrial()).toEqual(previousTrial);
+    }
+    if (state !== "missing-slot") {
+      expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(restored);
+    } else {
+      expect(await fs.lstat(path.join(fixture.prefix, "openclaw")).catch(() => null)).toBeNull();
+    }
+  });
+
+  it.each([
+    { ends: "Windows never unlocks the new one", cancelled: false, reason: "update-failed" },
+    {
+      ends: "it is cancelled while Windows locks the new one",
+      cancelled: true,
+      reason: "interrupted",
+    },
+  ])("keeps the serving release selected when $ends", async ({ cancelled, reason }) => {
+    const fixture = await selectedRelease();
+    const controller = new AbortController();
+    const attach = vi.spyOn(launcherAttachment, "attachLauncher");
+    vi.stubEnv("GIT_COMMIT", fixture.targetSha);
+    const publish = packageFilesystem.renameStagedNpmPackageRoot;
+    let deadline: number | undefined;
+    vi.spyOn(packageFilesystem, "renameStagedNpmPackageRoot").mockImplementation(
+      async (from, to, _platform, wait) => {
+        deadline = wait?.deadlineAtMs;
+        await publish(from, to, "win32", {
+          ...wait,
+          ...(cancelled ? {} : { deadlineAtMs: Date.now() + 300 }),
+        });
+      },
+    );
+    const rename = fs.rename.bind(fs);
+    vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (path.basename(String(from)).startsWith(".staging-") && !controller.signal.aborted) {
+        if (cancelled) {
+          controller.abort();
+        }
+        throw Object.assign(new Error("EPERM: folder is in use"), { code: "EPERM" });
+      }
+      await rename(from, to);
+    });
+    const releases = path.join(fixture.prefix, "releases");
+    const before = await fs.readdir(releases);
+    const run = await createUpdateRunAsync({ trigger: "cli", before: { version: targetVersion } });
+
+    expect(
+      await prepareUpdate({
         runId: run.runId,
         runningRoot: fixture.updater,
         runningVersion: targetVersion,
         channel: "dev",
-        sha: requested,
-        gitPin: state === "owned-marker" ? { ref: requested, yes: true, json: true } : undefined,
+        sha: fixture.targetSha,
         node,
-      });
-
-      if (state === "owned-marker" || state === "first-pending") {
-        expect(result.status).toBe("pending");
-        const pending = (await readTrial())!;
-        expect(path.resolve(fixture.prefix, pending.previous)).toBe(restored);
-        const next = path.resolve(fixture.prefix, pending.target);
-        expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(requested);
-      } else {
-        expect(result).toMatchObject({
-          status: "failed",
-          reason: state === "foreign-marker" ? "dirty" : "update-failed",
-        });
-        expect(await readTrial()).toEqual(previousTrial);
-      }
-      if (state !== "missing-slot") {
-        expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(restored);
-      } else {
-        expect(await fs.lstat(path.join(fixture.prefix, "openclaw")).catch(() => null)).toBeNull();
-      }
-    },
-  );
+        signal: controller.signal,
+      }),
+    ).toMatchObject({ status: "failed", reason });
+    if (!cancelled) {
+      const record = await getUpdateRunAsync(run.runId);
+      expect(record?.steps.find((step) => step.step === "outcome")?.detail).toContain(
+        "EPERM: folder is in use",
+      );
+    }
+    expect(attach).not.toHaveBeenCalled();
+    expect(deadline).toBeGreaterThan(Date.now());
+    expect(await readTrial()).toBeNull();
+    expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
+    expect(await fs.readdir(releases)).toEqual(before);
+  });
 
   it("preserves an external selection change instead of publishing a stale rollback target", async () => {
     const fixture = await selectedRelease();

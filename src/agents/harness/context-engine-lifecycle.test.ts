@@ -2,6 +2,7 @@ import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { buildMemorySystemPromptAddition } from "../../context-engine/delegate.js";
+import { LegacyContextEngine } from "../../context-engine/legacy.js";
 import {
   registerContextEngineForOwner,
   resolveContextEngine,
@@ -17,9 +18,12 @@ import {
   registerTestMemoryPromptBuilder,
   type MemoryPromptSectionParams,
 } from "../../plugins/memory-state.test-fixtures.js";
+import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { limitHistoryTurns } from "../embedded-agent-runner/history.js";
 import * as pressure from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../internal-runtime-context.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { withGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import {
   assembleHarnessContextEngine,
   bootstrapHarnessContextEngine,
@@ -105,6 +109,129 @@ function toolCallMessage(id: string, timestamp: number) {
   message.content = [{ type: "toolCall", id, name: "exec", arguments: {} }];
   return message;
 }
+
+describe("foreground context assembly", () => {
+  type AssemblyLlm = NonNullable<ContextEngineRuntimeContext["llm"]>;
+  const request = { messages: [{ role: "user" as const, content: "Summarize" }] };
+  const summary = {
+    text: "Summary",
+    provider: "test",
+    model: "test",
+    agentId: "main",
+    usage: {},
+    execution: { mode: "direct-provider", owner: { kind: "provider", id: "test" } },
+    audit: { caller: { kind: "context-engine" } },
+  } as const;
+  function fixture() {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+    const controller = new AbortController();
+    const watchdog = createSessionControllerWatchdog({
+      startedAtMs: 0,
+      isCurrent: () => true,
+      readPhase: () => "active",
+      requestStop: () => {
+        controller.abort();
+        return "settled";
+      },
+      expireCleanup: () => "settled",
+    });
+    const watchdogAttempt = watchdog.attachAttempt({ assertCurrent() {} });
+    onTestFinished(() => {
+      watchdog.close();
+      clock.mockRestore();
+    });
+    const complete = vi.fn<AssemblyLlm["complete"]>(async () => summary);
+    const warn = vi.fn();
+    const run = (summarize: (llm: AssemblyLlm) => Promise<void>) =>
+      withGatewayToolCallerIdentity({ agentId: "main", sessionKey, watchdogAttempt }, () =>
+        prepareHarnessContextEnginePrompt({
+          ...promptDefaults,
+          contextEngine: createContextEngine({
+            async assemble({ messages, runtimeContext }) {
+              assert(runtimeContext?.llm);
+              await summarize(runtimeContext.llm);
+              return { messages, estimatedTokens: 0 };
+            },
+          }),
+          messages: [],
+          runtimeContext: { llm: { complete } },
+          abortSignal: controller.signal,
+          warn,
+        }),
+      );
+    return { run, clock, controller, watchdog, watchdogAttempt, complete, warn };
+  }
+
+  it("counts completed summaries toward the active reply without moving its execution deadline", async () => {
+    const { run, clock, watchdog, watchdogAttempt, warn } = fixture();
+    watchdogAttempt.setExecutionDeadline(500_000);
+    await run(async (llm) => {
+      for (const at of [150_000, 300_000]) {
+        clock.mockReturnValue(at);
+        await llm.complete(request);
+      }
+      clock.mockReturnValue(451_000);
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(watchdog.snapshot().semanticProgressAtMs).toBe(300_000);
+    expect(watchdog.decide(451_000)).toMatchObject({ action: "observe", reason: "progress" });
+    expect(watchdog.decide(500_000)).toMatchObject({
+      action: "stop",
+      reason: "execution_deadline",
+    });
+  });
+
+  it.each(["stall", "user stop"])(
+    "cancels the pending summary on %s without sending fallback history",
+    async (cause) => {
+      const { run, clock, watchdog, complete, controller, warn } = fixture();
+      const started = Promise.withResolvers<AbortSignal | undefined>();
+      const pending = Promise.withResolvers<typeof summary>();
+      complete.mockImplementationOnce(async ({ signal }) => {
+        started.resolve(signal);
+        return pending.promise;
+      });
+      const work = run(async (llm) => {
+        await llm.complete({ ...request, signal: new AbortController().signal });
+      });
+      const signal = await started.promise;
+      clock.mockReturnValue(360_000);
+      if (cause === "stall") {
+        expect(await watchdog.tick()).toMatchObject({ action: "stop", reason: "semantic_stall" });
+      } else {
+        controller.abort(new Error("Stopped"));
+      }
+      expect(signal?.reason).toBe(controller.signal.reason);
+      pending.resolve(summary);
+      await expect(work).rejects.toBe(controller.signal.reason);
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("ignores empty, failed, truncated and late completions on the same attempt", async () => {
+    const { run, clock, watchdog, complete, warn } = fixture();
+    const pending = Promise.withResolvers<typeof summary>();
+    complete
+      .mockResolvedValueOnce({ ...summary, text: " " })
+      .mockResolvedValueOnce({ ...summary, stopReason: "error" })
+      .mockResolvedValueOnce({ ...summary, stopReason: "length" })
+      .mockReturnValueOnce(pending.promise);
+    let late: Promise<unknown> | undefined;
+    await run(async (llm) => {
+      clock.mockReturnValue(150_000);
+      await llm.complete(request);
+      await llm.complete(request);
+      await llm.complete(request);
+      late = llm.complete(request);
+    });
+    expect(warn).not.toHaveBeenCalled();
+    clock.mockReturnValue(300_000);
+    pending.resolve(summary);
+    await expect(late).rejects.toMatchObject({ name: "AbortError" });
+    expect(watchdog.decide(360_000)).toMatchObject({ action: "stop", reason: "semantic_stall" });
+  });
+});
 
 describe("harness context engine lifecycle", () => {
   it("stops before assembly when the scheduled notice cannot be handed off", async () => {
@@ -300,6 +427,82 @@ describe("harness context engine lifecycle", () => {
       expect(bounded.messages).toEqual(messages.slice(3));
       expect(Buffer.byteLength(JSON.stringify(bounded.messages))).toBeLessThanOrEqual(cap);
       expect(JSON.stringify(messages)).toBe(original);
+    },
+  );
+
+  it.each([
+    { name: "keeps every message", keep: 0, shortened: undefined },
+    { name: "drops an older message", keep: 1, shortened: true },
+  ])("reports whether an engine that calls itself legacy $name", async ({ keep, shortened }) => {
+    const messages = ["first", "second", "third"].map((content, timestamp) => ({
+      role: "user" as const,
+      content,
+      timestamp,
+    }));
+    const prepared = await prepareHarnessContextEnginePrompt({
+      sessionId: "coverage",
+      modelId: "synthetic",
+      promptBudget: {
+        contextTokens: 100_000,
+        reserveTokens: 0,
+        systemPrompt: "stable",
+        prompt: "hello",
+      },
+      messages,
+      contextEngine: createContextEngine({
+        info: { id: "legacy", name: "Plugin" },
+        assemble: async (params) => ({
+          messages: params.messages.slice(keep),
+          estimatedTokens: 0,
+        }),
+      }),
+      repairToolUseResultPairing: false,
+      isOpenAIResponsesApi: false,
+      warn: () => {},
+    });
+    expect(prepared.historyShortened).toBe(shortened);
+  });
+
+  it.each([true, false])(
+    "reports complete history from the built-in engine after tool repair (OpenAI Responses: %s)",
+    async (isOpenAIResponsesApi) => {
+      const messages: AgentMessage[] = [
+        { role: "user", content: "read it", timestamp: 1 },
+        makeAgentAssistantMessage({
+          content: [
+            { type: "toolCall", id: "call_1", name: "read", arguments: {} },
+            { type: "toolCall", id: "call_2", name: "read", arguments: {} },
+          ],
+          stopReason: "toolUse",
+          timestamp: 2,
+        }),
+        {
+          role: "toolResult",
+          toolCallId: "call_1",
+          toolName: "read",
+          content: [{ type: "text", text: "first file" }],
+          isError: false,
+          timestamp: 3,
+        },
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }], timestamp: 4 }),
+      ];
+      const prepared = await prepareHarnessContextEnginePrompt({
+        sessionId: "coverage",
+        modelId: "synthetic",
+        promptBudget: {
+          contextTokens: 100_000,
+          reserveTokens: 0,
+          systemPrompt: "stable",
+          prompt: "hello",
+        },
+        messages,
+        contextEngine: new LegacyContextEngine(),
+        repairToolUseResultPairing: true,
+        isOpenAIResponsesApi,
+        warn: () => {},
+      });
+      expect(prepared.messages.length).toBeGreaterThanOrEqual(messages.length);
+      expect(prepared).not.toHaveProperty("historyShortened");
     },
   );
 

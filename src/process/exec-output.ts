@@ -27,6 +27,7 @@ export type CapturedOutputBuffers = {
   preservedLines: string[];
   decoder: StringDecoder;
   pendingLine: string;
+  utf8Decoder: TextDecoder | null;
 };
 export type CapturedBytes = Pick<CapturedOutputBuffers, "chunks" | "bytes" | "truncatedBytes">;
 
@@ -41,6 +42,7 @@ export function createCapturedOutputBuffers(): CapturedOutputBuffers {
     preservedLines: [],
     decoder: new StringDecoder("utf8"),
     pendingLine: "",
+    utf8Decoder: process.platform === "win32" ? new TextDecoder("utf-8", { fatal: true }) : null,
   };
 }
 
@@ -115,13 +117,21 @@ export function appendCapturedOutput(
   }
 }
 
+export function trackUtf8Output(capture: CapturedOutputBuffers, chunk?: Buffer): void {
+  try {
+    capture.utf8Decoder?.decode(chunk, { stream: chunk !== undefined });
+  } catch {
+    capture.utf8Decoder = null;
+  }
+}
+
 function trimTruncatedUtf8Boundary(
   buffer: Buffer,
   mode: CommandOutputCaptureMode,
   truncatedBytes: number,
-  forceUtf8: boolean,
+  trim: boolean,
 ): Buffer {
-  if (truncatedBytes === 0 || buffer.length === 0 || (process.platform === "win32" && !forceUtf8)) {
+  if (truncatedBytes === 0 || buffer.length === 0 || !trim) {
     return buffer;
   }
   if (mode === "tail") {
@@ -145,8 +155,14 @@ export function finalizeCapturedOutput(
   mode: CommandOutputCaptureMode,
   forceUtf8 = false,
 ): Buffer {
+  trackUtf8Output(capture);
   const buffered = Buffer.concat(capture.chunks, capture.bytes);
-  const trimmed = trimTruncatedUtf8Boundary(buffered, mode, capture.truncatedBytes, forceUtf8);
+  const trimmed = trimTruncatedUtf8Boundary(
+    buffered,
+    mode,
+    capture.truncatedBytes,
+    process.platform !== "win32" || forceUtf8 || capture.utf8Decoder !== null,
+  );
   capture.truncatedBytes += buffered.byteLength - trimmed.byteLength;
   return trimmed;
 }

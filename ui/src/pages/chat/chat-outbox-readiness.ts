@@ -2,7 +2,12 @@ import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
+import {
+  isGatewayRestartUnavailableError,
+  isGatewaySuspendUnavailableError,
+} from "../../../../packages/gateway-protocol/src/restart-unavailable.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
@@ -10,9 +15,17 @@ import {
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
-import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
+import {
+  storedChatOutboxScopeKey,
+  type StoredChatOutboxScope,
+} from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import {
+  recordingTarget,
+  currentRecordingTarget,
+  saveRecording,
+} from "../../lib/chat/recording-target.ts";
+import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import {
   scopedAgentListParamsForRefreshTarget,
   visibleStoredSessionMatches,
@@ -28,12 +41,16 @@ import {
   type StoredChatOutboxReadiness,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
+import {
+  CHAT_OUTBOX_RETRY_DEFAULT_MS,
+  retryableGatewayDelayMs,
+} from "./chat-outbox-retry-delay.ts";
+import { consumeChatOutboxRetry } from "./chat-outbox-retry.ts";
 import { chatOutboxDeliveryTarget } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   chatOutboxRequiresIdle,
-  parkedChatQueueRows,
+  isChatQueueItemPaused,
   resumeParkedChatQueueItem,
 } from "./chat-queue-pause.ts";
 import {
@@ -45,6 +62,7 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import {
+  chatSendJoinsRun,
   hasAttemptedChatDelivery,
   queuedChatRejectionState,
   waitForQueuedChatHistory,
@@ -61,6 +79,30 @@ import { formatConnectError } from "./connect-error.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
 
+const REFUSAL_RETRY_LIMIT = 120;
+const refusals = new WeakMap<GatewayBrowserClient, Map<string, { id: string; count: number }>>();
+
+function refusalRetriesSpent(client: GatewayBrowserClient, key: string, id: string): boolean {
+  const scopes = refusals.get(client) ?? new Map<string, { id: string; count: number }>();
+  refusals.set(client, scopes);
+  const previous = scopes.get(key);
+  const count = previous?.id === id ? previous.count + 1 : 1;
+  if (count > REFUSAL_RETRY_LIMIT) {
+    scopes.delete(key);
+    return true;
+  }
+  scopes.set(key, { id, count });
+  return false;
+}
+
+function restartRefusalRetry(host: ChatHost, outbox: StoredChatOutboxScope, item: ChatQueueItem) {
+  if (host.client && item.sendState === "waiting-reconnect") {
+    const key = storedChatOutboxScopeKey(outbox);
+    consumeChatOutboxRetry(host, key, true, item.id);
+    refusals.get(host.client)?.delete(key);
+  }
+}
+
 function isFailedChatInput(entry: ChatQueueItem): boolean {
   return entry.sendState === "failed" && !entry.attachmentStorageError && !entry.intent;
 }
@@ -72,17 +114,30 @@ const resetRetryState = (
   reviewedSessionId?: string,
   reviewed?: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
 ): ChatQueueItem => {
+  const recording = recordingTarget(entry.attachments);
   const renewAdmission =
-    !reviewedSessionId && entry.queueMode !== "steer" && isFailedChatInput(entry);
+    !recording && !reviewedSessionId && entry.queueMode !== "steer" && isFailedChatInput(entry);
   const attempted = !renewAdmission && hasAttemptedChatDelivery(entry);
   const retry: ChatQueueItem = {
     ...entry,
+    ...(isFailedChatInput(entry)
+      ? {
+          waitingForInjection: chatSendJoinsRun(
+            host,
+            entry.sendRunId,
+            entry.queueMode === "steer" || (!entry.queueMode && !entry.offlineTarget),
+          ),
+        }
+      : {}),
     sendAttempts: attempted ? entry.sendAttempts : 0,
+    admissionPending: undefined,
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
     sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
     ...reviewed,
+    paused: undefined,
+    ...(recording ? { sessionId: recording.sessionId, savedRecording: undefined } : {}),
     sendState,
   };
   if (renewAdmission && entry.offlineTarget) {
@@ -112,6 +167,14 @@ export async function retryChatDelivery(
 ) {
   const { id } = item;
   const userInitiated = intent.source === "user";
+  const recording = recordingTarget(item.attachments);
+  if (item.savedRecording === "local" || (item.savedRecording && !userInitiated)) {
+    return;
+  }
+  if (recording && !host.chatLoading && !currentRecordingTarget(host, recording)) {
+    updateQueuedMessage(host, id, (entry) => saveRecording(entry, "local"));
+    return;
+  }
   const canDispatch = userInitiated ? undefined : intent.canDispatch;
   const retriesFailedDelivery = item.sendState === "failed" && !item.localCommandName;
   const retriesAttempted = hasAttemptedChatDelivery(item);
@@ -123,7 +186,13 @@ export async function retryChatDelivery(
   const reviewedSessionId = needsReviewedBinding ? review.sessionId?.trim() : undefined;
   const confirmingHeldRetry =
     item.sendState === "held" &&
-    (item.retryLifecycleRevision !== undefined || Boolean(reviewedSessionId));
+    (item.retryLifecycleRevision !== undefined ||
+      Boolean(reviewedSessionId) ||
+      (retriesAttempted &&
+        !item.intent &&
+        !item.offlineTarget &&
+        !item.attachmentStorageError &&
+        review.target?.retryLifecycleRevision != null));
   const manualRetry =
     userInitiated && !item.localCommandName && (isFailedChatInput(item) || confirmingHeldRetry);
   const needsReview =
@@ -187,22 +256,22 @@ export async function retryChatDelivery(
     }));
     return;
   }
-  const legacyGuardedReplay =
+  const interruptedOffline =
     userInitiated &&
     item.routingSessionKey === undefined &&
     item.sendState === "held" &&
-    item.offlineTarget === "guarded" &&
+    item.offlineTarget &&
     retriesAttempted &&
     item.sessionId &&
     item.sessionId === host.currentSessionId;
-  const matches = legacyGuardedReplay ? visibleStoredSessionMatches : visibleSessionMatches;
+  const matches = interruptedOffline ? visibleStoredSessionMatches : visibleSessionMatches;
   if (!matches(host, item.routingSessionKey ?? located.scope.sessionKey, located.scope.agentId)) {
     if (userInitiated) {
       setChatError(host, t("chat.sendErrors.activeLeafChanged"));
     }
     return;
   }
-  if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
+  if (!userInitiated && isChatQueueItemPaused(host, located.scope, item)) {
     return;
   }
   if (
@@ -225,7 +294,9 @@ export async function retryChatDelivery(
         wasVolatile &&
         !item.localCommandName &&
         item.sendRunId &&
-        (item.sendState === "failed" || item.sendState === "held") &&
+        (item.sendState === "failed" ||
+          item.sendState === "held" ||
+          (item.sendState === "waiting-reconnect" && !retriesAttempted)) &&
         canSendVolatileQueueItem(host, item)
       ) {
         const retry = owner.change(host, id, (entry) =>
@@ -237,10 +308,12 @@ export async function retryChatDelivery(
         }
         if (userInitiated) {
           resumeParkedChatQueueItem(host, located.scope, id);
+          restartRefusalRetry(host, located.scope, item);
         }
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: host.sessionKey,
           storageMode: "memory",
+          userInitiated,
           canDispatch,
         });
         return;
@@ -270,11 +343,13 @@ export async function retryChatDelivery(
   const outbox = retried.scope;
   if (userInitiated) {
     resumeParkedChatQueueItem(host, outbox, id);
+    restartRefusalRetry(host, outbox, item);
   }
   const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;
   const options: QueuedChatSendOptions | undefined = explicitAdmission
     ? {
         routingSessionKey: host.sessionKey,
+        userInitiated,
         canDispatch,
         ...(retriesFailedDelivery && !retry.offlineTarget ? { allowActiveRunSend: true } : {}),
       }
@@ -301,7 +376,7 @@ export async function reconcileStoredChatOutboxHead(
   ownerIsCurrent: () => boolean,
   scheduleRetry: (delayMs: number) => void,
   ownsDelivery?: () => boolean,
-  description?: Promise<ChatHistoryResult["sessionInfo"]>,
+  verifyRetry = false,
 ): Promise<StoredChatOutboxReadiness> {
   const storageFailed = (): "stop" => {
     if (ownerIsCurrent()) {
@@ -317,6 +392,21 @@ export async function reconcileStoredChatOutboxHead(
   };
   if (!ownerIsCurrent()) {
     return "stop";
+  }
+  const refused =
+    item.sendState === "waiting-reconnect" && !item.sendAttempts ? item.sendError : undefined;
+  if (refused && refusalRetriesSpent(client, storedChatOutboxScopeKey(outbox), item.id)) {
+    if (!updateQueuedMessage(host, item.id, (entry) => ({ ...entry, sendState: "held" }))) {
+      return storageFailed();
+    }
+    surfaceChatDeliveryFailure(host, outbox.sessionKey, outbox.agentId, refused, {
+      routingSessionKey: item.routingSessionKey,
+      inline: true,
+    });
+    return "blocked";
+  }
+  if (!chatOutboxRequiresIdle(item) && !verifyRetry && !recordingTarget(item.attachments)) {
+    return { status: "send", item };
   }
   const { route, reviewedRetry, matches, keysMatch } = chatOutboxDeliveryTarget(outbox, item);
   const holdReason =
@@ -358,33 +448,17 @@ export async function reconcileStoredChatOutboxHead(
     readRecoveryAgentId() === recoveryAgentId &&
     matches(host, route, outbox.agentId);
   try {
-    const described = description && visible && !runId ? await description : undefined;
-    if (!ownerIsCurrent()) {
-      return "stop";
-    }
-    if (!isCurrent()) {
-      return "blocked";
-    }
-    const verified =
-      described?.sessionId &&
-      keysMatch(described.key, route) &&
-      (!outbox.agentId || !described.agentId || described.agentId === outbox.agentId) &&
-      typeof described.hasActiveRun === "boolean"
-        ? described
-        : undefined;
-    const history: ChatHistoryResult = verified
-      ? { sessionInfo: verified, sessionId: verified.sessionId }
-      : await client.request<ChatHistoryResult>(
-          "chat.history",
-          {
-            sessionKey: route,
-            ...(isUiGlobalSessionKey(outbox.sessionKey) && outbox.agentId
-              ? { agentId: outbox.agentId }
-              : {}),
-            limit: 1,
-          },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-        );
+    const history = await client.request<ChatHistoryResult>(
+      "chat.history",
+      {
+        sessionKey: route,
+        ...(isUiGlobalSessionKey(outbox.sessionKey) && outbox.agentId
+          ? { agentId: outbox.agentId }
+          : {}),
+        limit: 1,
+      },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    );
     if (!ownerIsCurrent()) {
       return "stop";
     }
@@ -402,6 +476,16 @@ export async function reconcileStoredChatOutboxHead(
       history.sessionId ??
       (item.offlineTarget && ownsRecovery() && keysMatch(row?.key, route) ? sessionId : undefined);
     const emptyRetry = reviewedRetry && !item.sessionId;
+    const recording = recordingTarget(current.attachments);
+    if (
+      recording &&
+      (targetSessionId !== recording.sessionId ||
+        (row?.activeLeafEntryId !== undefined && row.activeLeafEntryId !== recording.leaf))
+    ) {
+      return updateQueuedMessage(host, item.id, (entry) => saveRecording(entry, "local"))
+        ? "continue"
+        : storageFailed();
+    }
     if (
       (emptyRetry && (targetSessionId || row || history.messages?.length !== 0)) ||
       (item.sessionId &&
@@ -409,7 +493,7 @@ export async function reconcileStoredChatOutboxHead(
           (reviewedRetry &&
             (!row || (row.lifecycleRevision ?? null) !== item.retryLifecycleRevision))))
     ) {
-      const error = "The conversation changed. Review this message before retrying.";
+      const error = t("chat.sendErrors.conversationChanged");
       const retained = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
         sendState: rejectionState,
@@ -430,7 +514,10 @@ export async function reconcileStoredChatOutboxHead(
     if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current, backgroundRetryLeaf };
     }
-    if (!row || row.hasActiveRun === true || isSessionRunStateActive(row)) {
+    if (row && !chatOutboxRequiresIdle(item)) {
+      return { status: "send", item: current };
+    }
+    if (!row || row.hasActiveRun === true || isSessionTurnOpen(row)) {
       return "blocked";
     }
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
@@ -469,7 +556,7 @@ export async function reconcileStoredChatOutboxHead(
         result.row.sessionId !== sessionId ||
         result.row.lastRunId !== runId ||
         result.row.hasActiveRun === true ||
-        isSessionRunStateActive(result.row)
+        isSessionTurnOpen(result.row)
       ) {
         return "blocked";
       }
@@ -493,8 +580,8 @@ export async function reconcileStoredChatOutboxHead(
       : {
           status: "send",
           item: accepted,
+          backgroundRevision: !visible && targetSessionId ? row.lifecycleRevision : undefined,
           ...(backgroundRetryLeaf !== undefined ? { backgroundRetryLeaf } : {}),
-          ...(verified ? { admission: "described" } : {}),
         };
   } catch (error) {
     if (!ownerIsCurrent()) {
@@ -512,6 +599,17 @@ export async function reconcileStoredChatOutboxHead(
         ? CHAT_OUTBOX_RETRY_DEFAULT_MS
         : retryableGatewayDelayMs(error);
     if (delay !== null) {
+      const refusal =
+        error instanceof GatewayRequestError &&
+        !isGatewayRestartUnavailableError(error) &&
+        !isGatewaySuspendUnavailableError(error);
+      if (refusal || refused) {
+        updateQueuedMessage(host, item.id, (entry) => ({
+          ...entry,
+          sendState: "waiting-reconnect",
+          sendError: refusal ? formatConnectError(error) : undefined,
+        }));
+      }
       scheduleRetry(delay);
     } else if (error instanceof GatewayRequestError) {
       const message = formatConnectError(error);
