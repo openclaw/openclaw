@@ -15,7 +15,7 @@ export function isXaiGrokReleaseAtLeast(id: string, minimum: readonly [number, n
   return major > minimum[0] || (major === minimum[0] && minor >= minimum[1]);
 }
 
-export function isXaiXhighModelId(id: string): boolean {
+function isXaiXhighModelId(id: string): boolean {
   return isXaiGrokReleaseAtLeast(id, [4, 6]);
 }
 
