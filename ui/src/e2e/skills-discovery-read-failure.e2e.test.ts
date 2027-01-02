@@ -32,10 +32,10 @@ suite.define(() => {
         code: "UNAVAILABLE",
         message: "Synthetic installed inventory unavailable",
       });
-      await page
+      const alert = page
         .getByRole("alert")
-        .filter({ hasText: "Synthetic installed inventory unavailable" })
-        .waitFor();
+        .filter({ hasText: "Synthetic installed inventory unavailable" });
+      await alert.waitFor();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const file = `${suite.artifactDir}/failed-installed-status.png`;
         await page.screenshot({ path: file });
@@ -47,6 +47,15 @@ suite.define(() => {
       expect(
         await page.getByRole("searchbox", { name: "Search skills", exact: true }).isEnabled(),
       ).toBe(true);
+      const retry = alert.getByRole("button", { name: "Retry", exact: true });
+      await expect.poll(() => retry.isVisible()).toBe(true);
+      await gateway.deferNext("skills.status");
+      await retry.click();
+      await expect.poll(async () => (await gateway.getRequests("skills.status")).length).toBe(2);
+      await gateway.resolveDeferred("skills.status", empty);
+      await emptyClaim.waitFor();
+      expect(await alert.count()).toBe(0);
+
       await page.reload();
       await gateway.waitForRequest("skills.status");
       await gateway.waitForRequest("skills.search");

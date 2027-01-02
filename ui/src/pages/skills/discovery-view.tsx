@@ -379,7 +379,17 @@ export function SkillDiscovery(props: SkillsProps) {
       </CatalogDiscoverySearch>
       {props.error && (
         <InlineAlert tone="danger" role="alert">
-          {props.error}
+          {props.error}{" "}
+          {connected() && props.state.skillsError && props.state.skillsAgentId && (
+            <button
+              type="button"
+              class="btn btn--sm"
+              disabled={props.loading || props.saving || props.state.skillOperation !== null}
+              onClick={() => props.onRefresh()}
+            >
+              {t("common.retry")}
+            </button>
+          )}
         </InlineAlert>
       )}
       <Errored
