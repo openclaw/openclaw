@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -208,6 +209,7 @@ internal fun ChatMessageList(
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
+  wrapsContent: Boolean = false,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
@@ -292,7 +294,7 @@ internal fun ChatMessageList(
         layout.viewportSize.height >= jumpHeight + readerLineHeight && !overlapsPaging && timeline.items.getOrNull(first).let { it !is ChatTimelineItem.QuestionPrompt && it !is ChatTimelineItem.ConnectorSignIn }
       }
     }
-  val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
+  val floatJump = !wrapsContent && onJumpToLatest != null && !detailsExpanded && canFloatJump
   val minimumReaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
@@ -307,6 +309,7 @@ internal fun ChatMessageList(
     minimumReaderHeight = minimumReaderHeight,
     touchTarget = touchTarget,
     modifier = modifier,
+    wrapsContent = wrapsContent,
     header = { compact, tabletop -> header(onJumpToLatest.takeUnless { floatJump }, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
@@ -407,11 +410,21 @@ internal fun ChatMessageList(
               }
             }
           }
-          Box(Modifier.fillMaxSize()) {
+          val listFill = if (wrapsContent) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
+          val frame =
+            if (wrapsContent && timeline.items.isNotEmpty()) {
+              listFill.layout { measurable, constraints ->
+                val list = measurable.measure(constraints)
+                val height = minOf(list.height + 28.dp.roundToPx(), constraints.maxHeight)
+                layout(list.width, height) { list.placeRelative(0, 0) }
+              }
+            } else {
+              listFill
+            }
+          Box(frame) {
             LazyColumn(
               modifier =
-                Modifier
-                  .fillMaxSize()
+                listFill
                   .graphicsLayer { compositingStrategy = if (floatJump) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
                   .drawWithContent {
                     drawContent()
@@ -436,7 +449,7 @@ internal fun ChatMessageList(
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.Top,
-              contentPadding = remember(headerInset) { TranscriptPadding(headerInset) },
+              contentPadding = remember(headerInset, wrapsContent) { if (wrapsContent) PaddingValues(vertical = 8.dp) else TranscriptPadding(headerInset) },
             ) {
               if (historyPaging.hasNewer) {
                 item(key = "history-newer") {
@@ -682,7 +695,7 @@ internal fun ChatMessageList(
               )
             }
 
-            if (findMatches == null && timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
+            if (!wrapsContent && findMatches == null && timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline, startedHere = isUnsavedLocalChat(sessionKey, session))
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
                 EmptyChatBody(

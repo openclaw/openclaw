@@ -175,6 +175,8 @@ private fun stackedLineHeight(): Dp {
 @Composable
 internal fun ChatComposer(
   owner: ChatComposerOwner,
+  containerColor: Color = ClawTheme.colors.surface,
+  gutter: Dp = 10.dp,
   onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
@@ -349,6 +351,7 @@ internal fun ChatComposer(
     ComposerSurface(
       radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
       modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
+      color = containerColor,
     ) {
       ChatComposerFrame(
         stacked = expanded && (!singleRow || dictationActive),
@@ -617,7 +620,6 @@ internal fun ChatComposer(
   BoxWithConstraints(Modifier.fillMaxWidth()) {
     ClawSnackbarAbove(snackbar, maxWidth)
     val paneWidth = maxWidth
-    val gutter = 10.dp
     val inputHeightLimit = if (compactHeight) maxHeight else maxOf(minimumChatInputHeight(), maxHeight - ClawTheme.spacing.touchTarget)
     Column(
       modifier = if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier,
@@ -696,13 +698,14 @@ internal fun ChatComposer(
 private fun ComposerSurface(
   radius: Dp,
   modifier: Modifier,
+  color: Color = ClawTheme.colors.surface,
   content: @Composable () -> Unit,
 ) {
   val shape = RoundedCornerShape(radius)
   Surface(
     modifier = modifier.dropShadow(shape, Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.04f), offset = DpOffset(0.dp, 1.dp))),
     shape = shape,
-    color = ClawTheme.colors.surface,
+    color = color,
     contentColor = ClawTheme.colors.text,
     border = BorderStroke(1.dp, ClawTheme.colors.hairline),
     content = content,

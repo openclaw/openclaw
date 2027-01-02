@@ -176,9 +176,9 @@ internal fun ChatScreen(
   onOpenChatInfo: (() -> Unit)? = null,
   onOpenAutomation: (String) -> Unit = {},
   onOpenAgents: () -> Unit = {},
-  onOpenSideChat: (() -> Unit)? = null,
 ) {
   val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
+  val sideChat by viewModel.sideChat.collectAsState()
   val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
   val messages by viewModel.chatMessages.collectAsState()
   val displayOptions by viewModel.chatDisplayOptions.collectAsState()
@@ -287,7 +287,7 @@ internal fun ChatScreen(
   val effectiveGatewayDefaultAgentId =
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
-  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected) {
+  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected, sideChat) {
     talkEntry.onSelectionChanged(gatewayConnectionDisplay.isConnected)
   }
   val composerOwner =
@@ -668,6 +668,12 @@ internal fun ChatScreen(
     // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
     if (viewModel.chatShareDraftForOwner(owner, mainSessionKey) != null || owner in composerState.sendStates.value) return
     if (!viewModel.isCurrentChatComposerOwner(owner)) return
+    if (!talkActive && composerState.attachments.value[owner].isNullOrEmpty() && viewModel.canOpenSideChat()) {
+      sideChatQuestion(inputDrafts[owner])?.let {
+        viewModel.openSideChat(it)
+        return
+      }
+    }
     val result = viewModel.beginChatComposerSend(owner = owner, thinking = viewModel.chatThinkingLevel.value, followUpMode = mode)
     sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
     sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
@@ -791,6 +797,24 @@ internal fun ChatScreen(
     }
   }
 
+  sideChat?.let { opened ->
+    LaunchedEffect(opened, selectionGeneration) {
+      dictationController.cancel()
+      if (opened.parentSelectionGeneration != selectionGeneration) viewModel.closeSideChat(opened)
+    }
+    ChatSideChatSheet(
+      viewModel = viewModel,
+      sideChat = opened,
+      talkActive = talkActive,
+      talkStarting = talkEntry.starting,
+      onToggleTalk = { if (talkActive) viewModel.setTalkModeEnabled(false) else talkEntry.start() },
+      onSignIn = { provider ->
+        viewModel.closeSideChat(opened)
+        openProviderSignIn(provider, returnToPicker = false)
+      },
+      onDismiss = { viewModel.closeSideChat(opened) },
+    )
+  }
   val findIcon = ImageVector.vectorResource(R.drawable.ic_symbol_search)
   val newChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_edit_square)
   val sideChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_forum)
@@ -863,7 +887,7 @@ internal fun ChatScreen(
           buildList {
             add(item("new-chat", nativeString("New chat"), newChatIcon, enabled = newChatEnabled) { startNewChat(false) })
             add(item("find", nativeString("Find in chat"), findIcon) { findQuery = "" })
-            onOpenSideChat?.let { add(item("side-chat", nativeString("Side Chat"), sideChatIcon, action = it)) }
+            if (composerOwnerReady && !talkActive && viewModel.canOpenSideChat()) add(item("side-chat", nativeString("Side Chat"), sideChatIcon) { viewModel.openSideChat() })
             add(item("dashboard", nativeString("Dashboard"), dashboardIcon) { onOpenDashboard(sessionKey) })
             if (browserTabs.isNotEmpty() && composerOwnerReady) add(item("browser", nativeString("Browser"), browserIcon) { openBrowserTab = browserTabs.first() })
             if (activeSession != null) add(item("share", nativeString("Share chat"), shareIcon) { sharingPage = ChatSharingPage.Invite })
