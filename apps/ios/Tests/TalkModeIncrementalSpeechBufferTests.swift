@@ -45,6 +45,15 @@ struct TalkModeIncrementalSpeechBufferTests {
         #expect(buffer.ingest(text: "The price is 12.50", isFinal: true) == ["The price is 12.50"])
     }
 
+    @Test func `keeps a web address in one piece while it is still arriving`() {
+        var buffer = IncrementalSpeechBuffer(splitsLongSentences: false)
+
+        #expect(buffer.ingest(text: "Open docs.", isFinal: false).isEmpty)
+        #expect(buffer.ingest(text: "Open docs.openclaw.ai for", isFinal: false).isEmpty)
+        #expect(buffer.ingest(text: "Open docs.openclaw.ai for details. Then", isFinal: false) ==
+            ["Open docs.openclaw.ai for details."])
+    }
+
     @Test func `speaks a corrected sentence from its start`() {
         var buffer = IncrementalSpeechBuffer()
 

@@ -57,7 +57,17 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.correctedFetchFails)
     }
 
+    func testACorrectionStopsTheSentenceBeingSpoken() async throws {
+        try await self.checkTranscriptCompletion(.correctedWhileSpeaking)
+    }
+
+    func testAReplyThatIsMostlyCodeStillGetsItsSpokenNotice() async throws {
+        try await self.checkTranscriptCompletion(.proseThenCode)
+    }
+
     private enum Outcome: Sendable {
+        case correctedWhileSpeaking
+        case proseThenCode
         case withdrawnForJSON
         case correctedToCode
         case nextPartFails
@@ -223,8 +233,18 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             case .correctedWhileFetching:
                 synthesizer.holdsNext = true
                 try await stream("The total is 12. It") { synthesizer.texts.count == 1 }
-                try await stream("The total is 15. It is paid.", state: "final") { synthesizer.texts.count == 2 }
+                try await stream("The total is 15. It is paid.", state: "final") { player.payloads.count == 1 }
+                XCTAssertEqual(player.payloads.count, 1, "A correction must not wait for the old request")
                 synthesizer.release()
+            case .correctedWhileSpeaking:
+                player.holdsPlayback = true
+                try await stream("It is Monday. Bring") { player.isHeld }
+                try await stream("It is Tuesday. Bring", replace: true) { player.payloads.count == 2 }
+                try await stream("It is Tuesday. Bring a pen.", state: "final") {
+                    manager._test_finishingPushToTalkCaptureId() == nil
+                }
+            case .proseThenCode:
+                try await stream("Here is the fix.\n\(Self.codeBlock)", state: "final") { player.payloads.count == 2 }
             case .corrected:
                 player.holdsPlayback = true
                 let first = "Here is the result."
@@ -287,7 +307,13 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             } else if outcome == .withdrawnForJSON {
                 XCTAssertEqual(player.spokenTexts, [#"{"status":"ready"}"#])
             } else if outcome == .correctedToCode {
-                XCTAssertEqual(synthesizer.texts.count, 2, "A reply that is only code still gets its spoken notice")
+                XCTAssertEqual(synthesizer.texts, ["Checking.", "```\nlet a = 1\n```"])
+                XCTAssertEqual(player.spokenTexts, ["```\nlet a = 1\n```"])
+            } else if outcome == .correctedWhileSpeaking {
+                XCTAssertEqual(player.spokenTexts, ["It is Monday.", "It is Tuesday.", "Bring a pen."])
+            } else if outcome == .proseThenCode {
+                XCTAssertEqual(player.spokenTexts.first, "Here is the fix.")
+                XCTAssertEqual(player.spokenTexts.dropFirst().map { $0.hasPrefix("```\nlet total") }, [true])
             } else if outcome == .nextPartFails {
                 XCTAssertEqual(synthesizer.texts, [Self.longSentence, "I also sorted it."])
                 XCTAssertEqual(player.spokenTexts, [Self.longSentence])
@@ -327,6 +353,8 @@ final class TalkTranscriptCompletionTests: XCTestCase {
 
     private static let longSentence =
         "I went through the whole list twice and fixed every entry that still pointed to the old address."
+
+    private static let codeBlock = "```\nlet total = items.reduce(0, +)\nprint(total)\n```"
 
     private nonisolated static func finalEvent(runID: String, text: String, sequence: Int) throws -> Data {
         try self.chatEvent(runID: runID, state: "final", text: text, sequence: sequence)

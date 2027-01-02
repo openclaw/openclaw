@@ -30,6 +30,18 @@ struct IncrementalSpeechBuffer {
         return self.extractSegments(isFinal: isFinal)
     }
 
+    var dominantCode: String? {
+        let fence = "```"
+        let parts = self.latestText.components(separatedBy: fence)
+        let code = parts.enumerated().filter { $0.offset % 2 == 1 }.map(\.element).joined()
+        guard code.count * 2 >= self.latestText.count else { return nil }
+        return fence + code + "\n" + fence
+    }
+
+    mutating func reset() {
+        self = Self(splitsLongSentences: self.splitsLongSentences)
+    }
+
     mutating func joinSegments(from start: Int) {
         self.segmentStarts.removeAll { $0 > start }
     }
@@ -101,7 +113,7 @@ struct IncrementalSpeechBuffer {
             if !inCodeBlock {
                 let currentChar = chars[idx]
                 buffer.append(currentChar)
-                if Self.isBoundary(at: idx, in: chars, isFinal: isFinal) ||
+                if self.isBoundary(at: idx, in: chars, isFinal: isFinal) ||
                     (self.splitsLongSentences && Self.isSoftBoundary(currentChar, bufferedChars: buffer.count))
                 {
                     lastBoundary = idx + 1
@@ -128,10 +140,10 @@ struct IncrementalSpeechBuffer {
         return trimmed.isEmpty ? [] : [trimmed]
     }
 
-    private static func isBoundary(at index: Int, in chars: [Character], isFinal: Bool) -> Bool {
-        guard chars[index] == "." else { return ["!", "?", "\n"].contains(chars[index]) }
-        guard index > 0, chars[index - 1].isNumber else { return true }
-        return index + 1 < chars.count ? !chars[index + 1].isNumber : isFinal
+    private func isBoundary(at index: Int, in chars: [Character], isFinal: Bool) -> Bool {
+        guard ".!?".contains(chars[index]) else { return chars[index] == "\n" }
+        if index + 1 < chars.count { return chars[index + 1].isWhitespace }
+        return isFinal || (self.splitsLongSentences && !(index > 0 && chars[index - 1].isNumber))
     }
 
     private static func isSoftBoundary(_ ch: Character, bufferedChars: Int) -> Bool {
