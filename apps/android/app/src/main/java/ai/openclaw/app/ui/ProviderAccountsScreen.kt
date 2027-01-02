@@ -19,6 +19,7 @@ import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ProviderBrandIcon
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -402,7 +403,7 @@ private fun AccountMeter(
       Text(
         nativeString("\$percent% used", window.usedPercent.toInt()),
         Modifier.alignByBaseline(),
-        style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold, lineHeight = 21.sp, fontFeatureSettings = "tnum"),
+        style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold, lineHeight = 21.sp, fontFeatureSettings = TABULAR_TEXT_FEATURES),
         color = ClawTheme.colors.text,
       )
     }

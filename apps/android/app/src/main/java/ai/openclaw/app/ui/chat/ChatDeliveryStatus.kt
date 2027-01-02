@@ -16,6 +16,13 @@ import androidx.compose.ui.text.font.FontWeight
 /** What the space below the latest message says while its reply is in progress. */
 internal enum class ChatReplyPhase { Sending, Working, Stopping }
 
+/** What the conversation says under a message that is not confirmed yet. */
+internal class ChatMessageDelivery(
+  /** Dims the photos until the Gateway has them. */
+  val mediaPending: Boolean = false,
+  val label: @Composable () -> Unit,
+)
+
 /** Messages that have left the queue and have no answer from the Gateway yet. */
 internal fun chatSendingMessageIds(items: List<ChatOutboxItem>): Set<String> = items.filter { it.status == ChatOutboxStatus.Sending }.mapTo(mutableSetOf()) { it.id }
 
@@ -36,7 +43,7 @@ internal fun ChatSendingLabel() = ChatDeliveryLabel(nativeString("Sending"))
 internal fun ChatStoppingLabel() = ChatDeliveryLabel(nativeString("Stopping…"))
 
 @Composable
-private fun ChatDeliveryLabel(text: String) {
+internal fun ChatDeliveryLabel(text: String) {
   Text(
     text = text,
     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },

@@ -52,7 +52,7 @@ import { getRequesterProfile, transferRequesterProfile } from "../requester-prof
 import type { OriginatingChannelType } from "../templating.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
-import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
+import { resolveEffectiveReplyRoute, resolveReplyRecoveryRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunAdmission } from "./get-reply-run-admission.js";
 import {
   buildPersistedMediaImageLayout,
@@ -576,6 +576,10 @@ export async function executePreparedReplyRun(
     originatingChannel: replyRoute.channel,
     originatingTo: replyRoute.to,
     originatingDeliveryTo: ctx.ReplyDeliveryTo,
+    recoveryRoute: resolveReplyRecoveryRoute(ctx, {
+      ...replyRoute,
+      threadId: replyRoute.threadId ?? originatingThreadId,
+    }),
     originatingAccountId: replyRoute.accountId,
     originatingThreadId: replyRoute.threadId ?? originatingThreadId,
     originatingReplyToId: promptSessionCtx.ReplyToId,
