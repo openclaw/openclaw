@@ -1,11 +1,10 @@
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
-import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
+import { guardControlUiEdits } from "../../app/document-reload-guard.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import { formatUiError } from "../format-error.ts";
-import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
 import { createAppliedConfigRefreshOwner } from "./applied-refresh.ts";
 import { applyConfigSnapshot, clearConfigDraftTracking } from "./config-draft-model.ts";
@@ -52,23 +51,14 @@ export function createRuntimeConfigEditor(
   if (state.configSnapshot) {
     applyConfigSnapshot(state, state.configSnapshot);
   }
-  const canReload = () =>
-    !state.configFormDirty &&
-    !state.configSaving &&
-    !state.configApplying &&
-    !writes.hasUnacknowledgedDraftWrite();
-  const stopReloadGuard = registerControlUiReloadGuard(canReload, () =>
-    showToast({ severity: "error", message: t("configView.reloadBlocked") }),
+  const stopReloadGuard = guardControlUiEdits(
+    () =>
+      state.configFormDirty ||
+      state.configSaving ||
+      state.configApplying ||
+      writes.hasUnacknowledgedDraftWrite(),
+    () => showToast({ severity: "error", message: t("configView.reloadBlocked") }),
   );
-  const stopBeforeUnload =
-    typeof window === "undefined"
-      ? undefined
-      : listen(window, "beforeunload", (event) => {
-          if (!canReload()) {
-            event.preventDefault();
-            event.returnValue = "";
-          }
-        });
   const listeners = new Set<(state: RuntimeConfigState) => void>();
   const loads = new Map<"config" | "schema", Promise<unknown>>();
   let schemaRead: Promise<ConfigReadResult> | null = null;
@@ -386,7 +376,6 @@ export function createRuntimeConfigEditor(
     dispose() {
       stopBootstrap?.();
       stopReloadGuard();
-      stopBeforeUnload?.();
       savedNotice.dispose();
       disposed = true;
       writes.dispose();

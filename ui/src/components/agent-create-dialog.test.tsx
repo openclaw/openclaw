@@ -2,6 +2,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
+import { canReloadControlUiDocument } from "../app/document-reload-guard.ts";
 import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
@@ -87,10 +88,12 @@ it("requires a display name and submits the selected Blobster identity", () => {
     view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
   ).not.toBeNull();
   expect(create.disabled).toBe(true);
+  expect(canReloadControlUiDocument()).toBe(true);
   name.value = "  Scout  ";
   name.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
   expect(create.disabled).toBe(false);
+  expect(canReloadControlUiDocument(false, "required-update")).toBe(false);
   picker.select!(selectedAvatar);
   flush();
   expect(view.container.querySelector(".agent-create-dialog__ghost")).toBeNull();
@@ -102,6 +105,7 @@ it("requires a display name and submits the selected Blobster identity", () => {
   expect(onCreate).toHaveBeenCalledExactlyOnceWith({ name: "Scout", avatar: selectedAvatar });
   expect(onCancel).not.toHaveBeenCalled();
   view.dispose();
+  expect(canReloadControlUiDocument()).toBe(true);
 });
 
 it("cancels without creating an agent", () => {

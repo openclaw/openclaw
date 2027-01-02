@@ -1,8 +1,7 @@
-import { registerControlUiReloadGuard } from "../../../app/document-reload-guard.ts";
+import { guardControlUiEdits } from "../../../app/document-reload-guard.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import type { FileSidebarContent } from "./chat-sidebar-content-types.ts";
 import { reviewFileDrafts } from "./file-draft-recovery-dialog-loading.tsx";
@@ -24,7 +23,6 @@ const retainedFileDrafts = new Map<
   }
 >();
 let stopReloadGuard: (() => void) | undefined;
-let stopBeforeUnload: (() => void) | undefined;
 let reviewingDrafts = false;
 
 export async function reviewRetainedFileDrafts(target?: {
@@ -105,8 +103,8 @@ export function setFileDraft(content: FileSidebarContent, draft: RetainedFileDra
 
 function syncReloadGuard() {
   if (retainedFileDrafts.size > 0) {
-    stopReloadGuard ??= registerControlUiReloadGuard(
-      () => retainedFileDrafts.size === 0,
+    stopReloadGuard ??= guardControlUiEdits(
+      () => retainedFileDrafts.size > 0,
       () =>
         showToast({
           severity: "error",
@@ -116,16 +114,8 @@ function syncReloadGuard() {
           onAction: () => void reviewRetainedFileDrafts(),
         }),
     );
-    if (typeof window !== "undefined") {
-      stopBeforeUnload ??= listen(window, "beforeunload", (event) => {
-        event.preventDefault();
-        event.returnValue = "";
-      });
-    }
   } else {
     stopReloadGuard?.();
     stopReloadGuard = undefined;
-    stopBeforeUnload?.();
-    stopBeforeUnload = undefined;
   }
 }

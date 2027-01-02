@@ -43,6 +43,9 @@ const enSkillLibrary = {
     fileExists: "That file already exists. Select it to edit its contents.",
     binary: "Binary attachment. Its original bytes are preserved when you save.",
     binaryRead: registerSessionSkillLibraryEnglish.catalog.skillLibrary.binaryRead,
+    reloadBlocked: "Save or copy your unsaved skill changes before reloading.",
+    disconnected:
+      "Disconnected. You can’t save this skill right now. Copy your changes before reloading.",
     readOnly: "You can view this skill, but only its owner or an authorized admin can edit it.",
     personalTarget:
       "My skills. Save to your personal library; existing session selections change only when you explicitly attach or refresh.",

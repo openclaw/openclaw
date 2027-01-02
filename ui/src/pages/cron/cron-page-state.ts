@@ -20,9 +20,11 @@ import {
 } from "../../lib/cron/human-owner.ts";
 import {
   addCronJob,
+  savedCronForm,
   cancelCronEdit,
   changeCronOwner,
   createInitialCronState,
+  hasUnsavedCronEdit,
   invalidateCronMutation,
   invalidateCronRefresh,
   isCronMutationBlocked,
@@ -102,15 +104,13 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   let draftScope: ReturnType<typeof gatewayPresentationScope> | undefined;
   let blankForm: CronFormState | undefined;
   const submittedForms = new Set<CronFormState>();
+  const hasNewDraft = () =>
+    cron.cronCreateOpen &&
+    !cron.cronEditingJob &&
+    blankForm !== undefined &&
+    JSON.stringify(cron.cronForm) !== JSON.stringify(blankForm);
   const keepDraft = () => {
-    if (
-      draftScope &&
-      blankForm &&
-      cron.cronCreateOpen &&
-      !cron.cronEditingJob &&
-      !submittedForms.has(cron.cronForm) &&
-      JSON.stringify(cron.cronForm) !== JSON.stringify(blankForm)
-    ) {
+    if (draftScope && blankForm && !submittedForms.has(cron.cronForm) && hasNewDraft()) {
       drafts.keepNewCronDraft(draftScope, blankForm.agentId, {
         form: cron.cronForm,
         source: cron.cronCloningJob,
@@ -889,6 +889,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     context,
     inventories: { agents, channels, runtimeConfig },
     cron: projection.read,
+    draftBase: () =>
+      cron.cronEditingJob ? savedCronForm(cron, cron.cronEditingJob).form : blankForm,
+    hasDraft: () =>
+      cron.cronEditingJob ? hasUnsavedCronEdit(cron, cron.cronEditingJob) : hasNewDraft(),
     getActionRetired: () => presentation.retired,
     reads: presentation.reads,
     canManageCron,

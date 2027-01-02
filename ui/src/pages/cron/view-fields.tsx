@@ -38,6 +38,12 @@ const CRON_FIELD_LABEL_KEYS: Record<CronFieldKey, string> = {
   failureAlertAfter: "cron.form.failureAlertAfter",
   failureAlertCooldownSeconds: "cron.form.failureAlertCooldown",
 };
+export const cronDraftLabels = new Map([
+  ...Object.entries(CRON_FIELD_LABEL_KEYS),
+  ["description", "cron.form.description"],
+  ["sessionKey", "cron.form.sessionKey"],
+  ["failureAlertTo", "cron.form.failureAlertTo"],
+]);
 export function errorIdForField(props: CronFieldKey) {
   return `cron-error-${props}`;
 }

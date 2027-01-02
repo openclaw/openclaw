@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import {
+  isAgentFileDirty,
   retainAgentFileDrafts,
   type AgentFilesState,
   type RetainedAgentFileDrafts,
@@ -147,10 +148,19 @@ export function createAgentSelectionDrafts(
     return restoredIdentity;
   }
 
+  function fileDrafts() {
+    const current = [host.agentsSelectedId, { editors: host.agentFileEditors }] as const;
+    return [current, ...retainedFiles].flatMap(([id, { editors }]) =>
+      Object.entries(editors).flatMap(([name, file]): [string, string][] =>
+        id && isAgentFileDirty(file) ? [[`${id} / ${name}`, file.draft ?? ""]] : [],
+      ),
+    );
+  }
+
   function clear() {
     retainedFiles.clear();
     lifetime?.identities.clear();
     lifetime?.saves.clear();
   }
-  return { bindContext, retainCurrentIdentity, observeGateway, select, clear };
+  return { bindContext, retainCurrentIdentity, observeGateway, fileDrafts, select, clear };
 }

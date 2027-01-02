@@ -1,5 +1,5 @@
 import { listen } from "../lib/reactive/listener.ts";
-import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
+import { guardControlUiEdits } from "./document-reload-guard.ts";
 
 type BootComposerDraft = {
   text: string;
@@ -34,20 +34,10 @@ export function adoptBootComposer(applicationRoute: boolean): void {
   }
   element = candidate;
   scroll = [candidate.scrollLeft, candidate.scrollTop];
-  const releaseGuard = registerControlUiReloadGuard(
-    () => candidate.value.length === 0,
+  stopReloadGuard = guardControlUiEdits(
+    () => candidate.value.length > 0,
     () => candidate.focus({ preventScroll: true }),
   );
-  const stopBeforeUnload = listen(window, "beforeunload", (event) => {
-    if (candidate.value.length > 0) {
-      event.preventDefault();
-      event.returnValue = "";
-    }
-  });
-  stopReloadGuard = () => {
-    releaseGuard();
-    stopBeforeUnload();
-  };
   stopHistory = listen(globalThis, "popstate", retireBootComposer);
 }
 

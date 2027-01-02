@@ -1,6 +1,6 @@
 import { createChangeListeners, registerListener } from "../../../../src/shared/listeners.js";
 import type { ApplicationConfigCapability } from "../../app/config.ts";
-import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
+import { guardControlUiEdits } from "../../app/document-reload-guard.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import type { UiPreferences } from "../../app/settings.ts";
@@ -10,7 +10,6 @@ import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts"
 import type { ComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { trimHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { MAX_STORED_QUEUE_ITEMS } from "../../lib/chat/outbox-store-codec.ts";
-import { listen } from "../../lib/reactive/listener.ts";
 import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
@@ -102,21 +101,10 @@ export class CreationComposer {
     this.attachmentDraft = new NewSessionAttachmentDraft(this.notify, () => {
       this.error = null;
     });
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (this.hasInput) {
-        event.preventDefault();
-        event.returnValue = "";
-      }
-    };
-    const stopBeforeUnload = listen(window, "beforeunload", onBeforeUnload);
-    const unregister = registerControlUiReloadGuard(
-      () => !this.hasInput,
+    this.unregisterReload = guardControlUiEdits(
+      () => this.hasInput,
       () => showToast({ severity: "error", message: t("newSession.followUpReloadBlocked") }),
     );
-    this.unregisterReload = () => {
-      unregister();
-      stopBeforeUnload();
-    };
   }
 
   get hasInput(): boolean {

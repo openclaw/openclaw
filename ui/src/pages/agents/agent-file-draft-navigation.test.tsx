@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { canReloadControlUiDocument } from "../../app/document-reload-guard.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -20,6 +21,8 @@ import { Agents } from "./view.tsx";
 
 it.each([
   "file tabs",
+  "update",
+  "two agents",
   "empty draft",
   "external update",
   "missing file",
@@ -161,14 +164,28 @@ it.each([
     expect(textarea().value).toBe(mainContent);
     const editor = textarea();
     expect(editor.disabled).toBe(false);
+    expect(canReloadControlUiDocument()).toBe(true);
     editor.value = draft;
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     expect(textarea().value).toBe(draft);
     await vi.waitFor(() => expect(save().disabled).toBe(false));
-    if (transition === "file tabs") {
+    expect(canReloadControlUiDocument()).toBe(false);
+    if (transition === "update") {
+      expect(canReloadControlUiDocument(false, "required-update")).toBe(false);
+      emitGatewaySnapshot(currentGateway, { ...connected, phase: "reload-required", hello: null });
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector<HTMLTextAreaElement>(".oc-dialog textarea[readonly]")?.value,
+        ).toBe(draft),
+      );
+      expect(canReloadControlUiDocument(false, "required-update")).toBe(false);
+      emitGatewaySnapshot(currentGateway, connected);
+      await settle();
+    } else if (transition === "file tabs") {
       tab("SOUL.md");
       await settle();
       expect(textarea().value).toBe("main SOUL.md saved");
+      expect(canReloadControlUiDocument(false, "refused-handshake")).toBe(false);
       tab("AGENTS.md");
       await settle();
     } else if (transition !== "reconnect") {
@@ -206,6 +223,28 @@ it.each([
       selection.set("research");
       await settle();
       expect(textarea().value).toBe("research AGENTS.md saved");
+      if (transition === "two agents") {
+        expect(canReloadControlUiDocument()).toBe(false);
+        const second = textarea();
+        second.value = "research changes";
+        second.dispatchEvent(new Event("input", { bubbles: true }));
+        await vi.waitFor(() => expect(save().disabled).toBe(false));
+        expect(canReloadControlUiDocument(false, "required-update")).toBe(false);
+        await vi.waitFor(() =>
+          expect(
+            Array.from(
+              document.querySelectorAll<HTMLTextAreaElement>(".oc-dialog textarea[readonly]"),
+              (field) => [field.labels?.[0]?.textContent?.trim(), field.value],
+            ),
+          ).toEqual(
+            expect.arrayContaining([
+              ["main / AGENTS.md", draft],
+              ["research / AGENTS.md", "research changes"],
+            ]),
+          ),
+        );
+        return;
+      }
       if (transition === "pending save") {
         expect(save().textContent).not.toContain("Saving");
         expect(textarea().disabled).toBe(false);
@@ -287,4 +326,5 @@ it.each([
     page.dispose();
     mounted.unmount();
   }
+  expect(canReloadControlUiDocument()).toBe(true);
 });

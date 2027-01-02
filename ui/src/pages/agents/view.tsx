@@ -13,6 +13,7 @@ import {
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ConfigError } from "../../components/config-error.tsx";
+import { ReloadDrafts } from "../../components/reload-drafts.tsx";
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -31,9 +32,9 @@ import {
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
+import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import "../../styles/agents.css";
 import "../../styles/sidebar-markdown.css";
-import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { buildAgentContext } from "../../lib/agents/display.ts";
 import { resolveAgentSettingsReadFailure } from "../../lib/agents/settings-access.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -208,6 +209,11 @@ export function Agents(props: AgentsProps) {
   );
   return (
     <>
+      <ReloadDrafts
+        dirty={() => props.fileDrafts().length > 0}
+        title={t("agents.files.reloadBlocked")}
+        fields={props.fileDrafts}
+      />
       <SettingsPageHeader
         title={titleForRoute("agents")}
         subtitle={

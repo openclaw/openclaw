@@ -54,6 +54,7 @@ export function createAgentViewTestProps(
   };
   return {
     readData: () => data,
+    fileDrafts: () => [],
     presentationRetired: () => retired,
     readChannels: () => ({
       channelsSnapshot: null,

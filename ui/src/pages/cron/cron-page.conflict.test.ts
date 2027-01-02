@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { CronJob } from "../../api/types.ts";
+import { canReloadControlUiDocument } from "../../app/document-reload-guard.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import * as dom from "./cron-assertions.test-support.ts";
@@ -542,3 +543,41 @@ it.each(["another automation", "reopened editor", "Gateway source"] as const)(
     }
   },
 );
+
+it.each(["new", "existing"])("warns before reloading a changed %s automation", async (kind) => {
+  const job = scheduledJob("edit", { name: "Morning" });
+  const { page } = mountCronPage(
+    createTestGatewayClient(
+      cronRpc({
+        "cron.list": () => harness.cronListResponse([job]),
+        "cron.get": () => job,
+      }),
+    ),
+  );
+  if (kind === "new") {
+    (await dom.waitForElement(page, dom.testId("cron-new-task"))).click();
+    await dom.waitForElement(page, "#cron-payload-text");
+  } else {
+    await harness.editJob(page, job.id);
+  }
+  const canLeave = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(canLeave()).toBe(true);
+  const previous = page.cron.cronForm.payloadText;
+  dom.fillInput(page, "#cron-payload-text", "Unsaved change");
+  await page.settle();
+  expect(canReloadControlUiDocument()).toBe(false);
+  expect(canLeave()).toBe(false);
+  expect(canReloadControlUiDocument(false, "required-update")).toBe(false);
+  await page.settle();
+  expect(
+    Array.from(document.querySelectorAll("dialog textarea")).some(
+      (field) =>
+        field instanceof HTMLTextAreaElement && field.readOnly && field.value === "Unsaved change",
+    ),
+  ).toBe(true);
+  dom.fillInput(page, "#cron-payload-text", previous);
+  await page.settle();
+  expect(canLeave()).toBe(true);
+  expect(canReloadControlUiDocument()).toBe(true);
+  page.remove();
+});

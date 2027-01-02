@@ -3,6 +3,7 @@ import { en } from "./en.ts";
 
 const enAgentCreation = {
   agentChip: {
+    reloadBlocked: "Create the agent or copy its name before reloading.",
     createDialogTitle: "New agent",
     browseAgentTemplates: "Browse templates",
     createDialogName: "Name your agent",
