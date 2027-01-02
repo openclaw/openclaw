@@ -23,6 +23,7 @@ export type ProviderCatalogOutcome = {
   }[];
   modelOrder?: readonly string[];
   listedModelIds?: readonly string[];
+  listingValidUntil?: number;
   modelIdCatalog?: {
     baseUrl: string;
     modelIds: readonly string[];

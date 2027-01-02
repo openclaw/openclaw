@@ -1,3 +1,4 @@
+import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import {
   buildLiveModelProviderConfig,
   readLiveModelCatalogBooleanField,
@@ -14,11 +15,13 @@ import {
   resolveXaiCatalogEntry,
   XAI_BASE_URL,
   XAI_DEFAULT_CONTEXT_WINDOW,
+  XAI_GROK_5_DEFINITION,
   XAI_IMAGE_MODELS,
   XAI_DEFAULT_MAX_TOKENS,
   XAI_UNKNOWN_MODEL_COST,
 } from "./model-definitions.js";
 import {
+  isXaiDiscoveryOnlyModel,
   normalizeXaiReasoningEfforts,
   resolveXaiReasoningEfforts,
   XAI_GROK_5_BETA,
@@ -28,9 +31,19 @@ import { resolveXaiBundledModelForRoute, XAI_GROK_OAUTH_BASE_URL } from "./provi
 const PROVIDER_ID = "xai";
 const XAI_MODELS_ENDPOINT = `${XAI_BASE_URL}/models`;
 const XAI_GROK_OAUTH_MODELS_ENDPOINT = `${XAI_GROK_OAUTH_BASE_URL}/models`;
-const XAI_MODELS_CACHE_TTL_MS = 60_000;
-const XAI_GROK_OAUTH_MODELS_CACHE_TTL_MS = 60_000;
+export const XAI_MODELS_CACHE_TTL_MS = 60_000;
 const XAI_GROK_OAUTH_REASONING_MODEL_IDS = new Set(["grok-composer-2.5-fast"]);
+
+function canCacheXaiModels(models: readonly ModelDefinitionConfig[]): boolean {
+  return !models.some(({ id }) => isXaiDiscoveryOnlyModel(id));
+}
+
+function canListXaiModel(id: string, credential: string | undefined): boolean {
+  return (
+    !isXaiDiscoveryOnlyModel(id) ||
+    Boolean(credential?.trim() && !isNonSecretApiKeyMarker(credential))
+  );
+}
 
 export { isXaiGrokProxyBaseUrl } from "./provider-routing.js";
 
@@ -43,7 +56,7 @@ export function buildXaiProvider(
     baseUrl,
     api: authMode ? "openai-responses" : api,
     ...(authMode ? { auth: authMode } : {}),
-    models: buildXaiCatalogModels().map((model) => resolveXaiBundledModelForRoute(model, baseUrl)),
+    models: buildXaiCatalogModels(),
   };
 }
 
@@ -61,7 +74,8 @@ export async function buildLiveXaiProvider(params: {
       baseUrl: XAI_BASE_URL,
       api: "openai-responses",
     },
-    models: buildXaiCatalogModels(),
+    models: [...buildXaiCatalogModels(), XAI_GROK_5_DEFINITION],
+    shouldCacheModels: canCacheXaiModels,
     apiKey: params.apiKey,
     discoveryApiKey: params.discoveryApiKey,
     fetchGuard: params.fetchGuard,
@@ -71,7 +85,11 @@ export async function buildLiveXaiProvider(params: {
   });
   return {
     ...provider,
-    models: provider.models.filter((model) => !model.id.toLowerCase().includes("multi-agent")),
+    models: provider.models.filter(
+      ({ id }) =>
+        !id.toLowerCase().includes("multi-agent") &&
+        canListXaiModel(id, params.discoveryApiKey?.trim() || params.apiKey),
+    ),
   };
 }
 
@@ -185,12 +203,13 @@ export async function buildLiveXaiOAuthProvider(params: {
     discoveryMode: "strict",
     providerId: PROVIDER_ID,
     endpoint: XAI_GROK_OAUTH_MODELS_ENDPOINT,
+    shouldCacheModels: canCacheXaiModels,
     providerConfig,
     models,
     discoveryApiKey: params.discoveryApiKey,
     fetchGuard: params.fetchGuard,
     signal: params.signal,
-    ttlMs: XAI_GROK_OAUTH_MODELS_CACHE_TTL_MS,
+    ttlMs: XAI_MODELS_CACHE_TTL_MS,
     auditContext: "xai-grok-oauth-model-discovery",
     cacheKeyParts: [
       PROVIDER_ID,
@@ -201,6 +220,8 @@ export async function buildLiveXaiOAuthProvider(params: {
     projectRows: (rows) =>
       rows
         .map(buildXaiOauthModelFromLiveRow)
-        .filter((model): model is ModelDefinitionConfig => Boolean(model)),
+        .filter((model): model is ModelDefinitionConfig =>
+          Boolean(model && canListXaiModel(model.id, params.discoveryApiKey)),
+        ),
   });
 }

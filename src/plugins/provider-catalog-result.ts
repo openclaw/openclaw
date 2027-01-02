@@ -41,6 +41,9 @@ export function copyProviderCatalogOutcomes(
       }
       if (entry.listedModelIds) {
         outcome.listedModelIds = copyModelIds(entry.listedModelIds);
+        if (Number.isFinite(entry.listingValidUntil)) {
+          outcome.listingValidUntil = entry.listingValidUntil;
+        }
       }
       if (entry.modelIdCatalog) {
         outcome.modelIdCatalog = {

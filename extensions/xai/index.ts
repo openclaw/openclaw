@@ -49,6 +49,7 @@ import {
   buildLiveXaiProvider,
   buildXaiProvider,
   isXaiGrokProxyBaseUrl,
+  XAI_MODELS_CACHE_TTL_MS,
 } from "./provider-catalog.js";
 import { isXaiProviderId } from "./provider-id.js";
 import { isModernXaiModel, resolveXaiForwardCompatModel } from "./provider-models.js";
@@ -433,7 +434,20 @@ export default defineSingleProviderPluginEntry({
                   authMode: selectedAuth.mode === "token" ? "token" : "oauth",
                 })
               : await buildLiveXaiProvider(selectedAuth);
-            return xaiCatalogResult(provider, ctx);
+            return {
+              ...xaiCatalogResult(provider, ctx),
+              outcomes: [
+                {
+                  provider: PROVIDER_ID,
+                  profileId: selectedAuth.profileId,
+                  status: "ready",
+                  listingValidUntil: Date.now() + XAI_MODELS_CACHE_TTL_MS,
+                  listedModelIds: provider.models
+                    .filter((model) => model.inference?.chat !== false)
+                    .map((model) => model.id),
+                },
+              ],
+            };
           },
         });
       },

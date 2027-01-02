@@ -1,8 +1,66 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog-outcome.js";
+import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 
 const normalizedListings = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+export function createPickerListingPolicy(metadata: PluginMetadataSnapshot) {
+  const required = new Map<string, Set<string>>();
+  for (const plugin of metadata.plugins) {
+    const ids = plugin.modelSupport?.discoveryOnlyModelIds;
+    if (ids?.length) {
+      for (const provider of plugin.providers ?? []) {
+        required.set(
+          normalizeProviderId(provider),
+          new Set(ids.map((id) => normalizeLowercaseStringOrEmpty(id))),
+        );
+      }
+    }
+  }
+  return (
+    entry: Pick<ModelCatalogEntry, "provider" | "id">,
+    snapshot?: ModelCatalogSnapshot,
+    evaluation?: ModelAuthAvailabilityEvaluation,
+    outcomes = snapshot?.providerOutcomes,
+  ): boolean => {
+    const provider = normalizeProviderId(entry.provider);
+    const models = required.get(provider);
+    if (!models) {
+      return true;
+    }
+    const id = normalizeLowercaseStringOrEmpty(entry.id);
+    if (!models.has(id)) {
+      return true;
+    }
+    if (
+      !snapshot ||
+      evaluation?.availability !== true ||
+      snapshot.pendingProviders?.some((p) => normalizeProviderId(p) === provider) ||
+      (snapshot.refreshFailed && !snapshot.refreshFailures?.length) ||
+      snapshot.refreshFailures?.some(
+        (failure) =>
+          failure.acquisition === "provider" &&
+          (!failure.provider || normalizeProviderId(failure.provider) === provider),
+      )
+    ) {
+      return false;
+    }
+    return (
+      outcomes?.some(
+        (outcome) =>
+          outcome.status === "ready" &&
+          normalizeProviderId(outcome.provider) === provider &&
+          outcome.profileId === evaluation.selectedProfileId &&
+          (outcome.listingValidUntil ?? 0) > Date.now() &&
+          outcome.listedModelIds &&
+          indexListing(outcome.listedModelIds).has(id),
+      ) ?? false
+    );
+  };
+}
 
 function indexListing(ids: readonly string[]): ReadonlySet<string> {
   const existing = normalizedListings.get(ids);

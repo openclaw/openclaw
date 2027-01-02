@@ -604,6 +604,87 @@ it("does not apply one profile rejection to a different selected profile", () =>
   });
 });
 
+it("requires current, selected-account evidence for discovery-only picker entries", async () => {
+  const bundled = loadPluginManifest(path.resolve("extensions", "xai"), false);
+  assert(bundled.ok);
+  const metadata = createPluginMetadataSnapshotFixture({ plugins: [bundled.manifest] });
+  const beta = "grok-5-beta";
+  const stable = "grok-4.7";
+  const entries = [stable, beta].map((id) => ({
+    provider: "xai",
+    id,
+    name: id,
+    api: "openai-responses" as const,
+    baseUrl: "https://api.x.ai/v1",
+  }));
+  const profileId = "xai:one";
+  const other = "xai:two";
+  const preparedAuthStore: AuthProfileStore = {
+    version: 1,
+    profiles: {
+      [profileId]: { provider: "xai", type: "api_key", key: "fixture-one" },
+      [other]: { provider: "xai", type: "api_key", key: "fixture-two" },
+    },
+  };
+  const ready = {
+    provider: "xai",
+    profileId,
+    status: "ready" as const,
+    listedModelIds: [stable, beta],
+    listingValidUntil: Date.now() + 60_000,
+  };
+  for (const [name, providerOutcomes, selected, visible] of [
+    ["listed", [ready], profileId, true],
+    ["other account", [ready], other, false],
+    ["absent", [], profileId, false],
+    ["unknown", [{ ...ready, listedModelIds: undefined }], profileId, false],
+    ["expired", [{ ...ready, listingValidUntil: Date.now() - 1 }], profileId, false],
+    ["failed with last-good IDs", [{ ...ready, status: "unavailable" }], profileId, false],
+    ["revoked", [{ ...ready, listedModelIds: [stable] }], profileId, false],
+    ["pending", [ready], profileId, false],
+    ["failed refresh", [ready], profileId, false],
+  ] as const) {
+    const cfg: OpenClawConfig = {
+      auth: { order: { xai: [selected] } },
+      agents: { defaults: { models: { "xai/*": {}, "xai/grok-5-beta": {} } } },
+    };
+    const snapshot = {
+      entries,
+      routeVariants: entries,
+      providerOutcomes,
+      pendingProviders: name === "pending" ? ["xai"] : [],
+      refreshFailed: name === "failed refresh",
+    };
+    const projector = createModelCatalogDecisions({
+      cfg,
+      agentId: "main",
+      snapshot,
+      metadataSnapshot: metadata,
+      preparedAuthStore,
+      preferredProfileId: selected,
+    });
+    const context = createModelsListTestContext({
+      cfg,
+      catalog: entries,
+      preparedAuthStore,
+      metadataSnapshot: metadata,
+    });
+    for (const view of ["all", "configured"] as const) {
+      const result = await buildModelsListResult({
+        ...preloaded(cfg, snapshot, projector, false),
+        source: { kind: "gateway", context },
+        params: { view },
+        agentId: "main",
+      });
+      const ids = result.models
+        .filter((model) => model.provider === "xai")
+        .map((model) => model.id);
+      expect(ids, `${name}/${view}`).toContain(stable);
+      expect(ids.includes(beta), `${name}/${view}`).toBe(visible);
+    }
+  }
+});
+
 it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (managed) => {
   const bundled = loadPluginManifest(path.resolve("extensions", "clawrouter"), false);
   assert(bundled.ok);

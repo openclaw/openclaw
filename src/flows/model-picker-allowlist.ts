@@ -24,6 +24,7 @@ export function createPickerSeeds(params: {
   agentId?: string;
   restrictsPicker?: boolean;
   initialSeeds: string[];
+  canSeed?: (key: string) => boolean;
   primary: string;
   fallbacks: string[];
 }): {
@@ -72,7 +73,7 @@ export function createPickerSeeds(params: {
           : unrestricted;
       return {
         message: t(fallbackOnly ? "wizard.model.fallbackText" : "wizard.model.allowlistText"),
-        initialValue: keys.join(", "),
+        initialValue: (params.canSeed ? keys.filter(params.canSeed) : keys).join(", "),
       };
     },
   };

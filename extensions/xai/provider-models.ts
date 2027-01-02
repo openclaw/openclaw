@@ -12,7 +12,7 @@ import {
   resolveXaiForwardCompatDefinition,
   XAI_BASE_URL,
 } from "./model-definitions.js";
-import { normalizeXaiModelId } from "./model-id.js";
+import { normalizeXaiModelId, XAI_GROK_5_BETA } from "./model-id.js";
 import { resolveXaiBundledModelForRoute } from "./provider-routing.js";
 import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 
@@ -25,6 +25,7 @@ export function isModernXaiModel(modelId: string): boolean {
     return false;
   }
   return (
+    lower === XAI_GROK_5_BETA ||
     lower.startsWith("grok-4.20") ||
     XAI_MODERN_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix))
   );

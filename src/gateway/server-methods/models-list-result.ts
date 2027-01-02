@@ -11,6 +11,7 @@ import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelAuthAvailabilityEvaluation } from "../../agents/model-auth-availability.js";
 import { projectModelCatalogAccessPrograms } from "../../agents/model-catalog-access-programs.js";
+import { createPickerListingPolicy } from "../../agents/model-catalog-account-outcomes.js";
 import {
   createModelCatalogDecisions,
   prepareModelCatalogDecisions,
@@ -304,6 +305,7 @@ export async function prepareModelsListResult({
     }
     await withCurrentReadAuthority(authority, () => {});
     const { routeVariants, providerOutcomes, entries: snapshotEntries } = projector.snapshot;
+    const canOffer = createPickerListingPolicy(metadataSnapshot);
     const allRows = dedupeModelCatalogEntries([...preparedCatalog.catalog, ...snapshotEntries]);
     const catalog = allRows.filter((entry) => entry.inference?.chat !== false);
     const { evaluateNative } = projector;
@@ -687,7 +689,10 @@ export async function prepareModelsListResult({
         isCurrent: () => isCurrent() && inventoryProjector.isCurrent(),
         read: () => ({
           models: entries
-            .filter(({ entry }) => matchesProvider(entry))
+            .filter(
+              ({ entry, host }) =>
+                matchesProvider(entry) && canOffer(entry, snapshot, host, providerOutcomes),
+            )
             .map(({ entry, host }) => projectPublic(entry, evaluateNative(entry, host))),
           ...readOutcomeProjection(),
         }),
@@ -782,19 +787,25 @@ export async function prepareModelsListResult({
         const result: ModelsListResult = {
           ...(modelSelectionPolicy ? { modelSelectionPolicy } : {}),
           models: omitCliRuntimeAliasTwins(
-            currentCatalog.filter(matchesProvider).map((entry) => {
-              const key = keyOf(entry);
-              const evaluation = evaluations.get(key);
-              if (!evaluation) {
-                throw new Error("Model catalog publication omitted prepared auth evaluation");
-              }
-              const projected = projectPublic(entry, evaluation);
-              projectRuntimes.get(key)?.(projected);
-              if (recommendationRank(entry) !== undefined) {
-                projected.recommended = true;
-              }
-              return { row: projected, twin: twinRoutes.get(key) };
-            }),
+            currentCatalog
+              .filter(
+                (entry) =>
+                  matchesProvider(entry) &&
+                  canOffer(entry, snapshot, evaluations.get(keyOf(entry)), providerOutcomes),
+              )
+              .map((entry) => {
+                const key = keyOf(entry);
+                const evaluation = evaluations.get(key);
+                if (!evaluation) {
+                  throw new Error("Model catalog publication omitted prepared auth evaluation");
+                }
+                const projected = projectPublic(entry, evaluation);
+                projectRuntimes.get(key)?.(projected);
+                if (recommendationRank(entry) !== undefined) {
+                  projected.recommended = true;
+                }
+                return { row: projected, twin: twinRoutes.get(key) };
+              }),
             selectionPolicies,
           ),
           ...readOutcomeProjection(),

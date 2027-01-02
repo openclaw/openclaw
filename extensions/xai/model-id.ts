@@ -36,6 +36,15 @@ export type XaiReasoningEffort = (typeof XAI_REASONING_EFFORTS)[number];
 export const XAI_GROK_5_BETA = "grok-5-beta";
 export const XAI_GROK_5_SUBSCRIPTION_WINDOW = 256000;
 
+export function isXaiDiscoveryOnlyModel(id: string): boolean {
+  return manifest.modelSupport.discoveryOnlyModelIds.includes(
+    id
+      .trim()
+      .toLowerCase()
+      .replace(/^xai\//u, ""),
+  );
+}
+
 export function normalizeXaiReasoningEfforts(values: readonly unknown[]): XaiReasoningEffort[] {
   return XAI_REASONING_EFFORTS.filter((effort) => values.includes(effort));
 }
@@ -72,6 +81,9 @@ export function resolveXaiIdReasoningEfforts(id: string): XaiReasoningEffort[] {
     return ["none", "low", "medium", "high"];
   }
   const normalized = normalizeXaiModelId(id);
+  if (normalized === XAI_GROK_5_BETA) {
+    return ["low", "medium", "high", "max"];
+  }
   const entry = manifest.modelCatalog.providers.xai.models.find((row) => row.id === normalized);
   if (entry?.compat?.thinkingLevels) {
     return normalizeXaiReasoningEfforts(entry.compat.thinkingLevels);

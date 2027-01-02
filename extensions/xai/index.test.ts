@@ -19,7 +19,7 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => providerAuthRuntimeMo
 
 import plugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { buildLiveXaiProvider } from "./provider-catalog.js";
+import { buildLiveXaiOAuthProvider, buildLiveXaiProvider } from "./provider-catalog.js";
 import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 import setupPlugin from "./setup-api.js";
 import { captureXaiRequest } from "./test-helpers.js";
@@ -221,6 +221,22 @@ describe("xai provider plugin", () => {
     expect(manifest.contracts).toMatchObject({ usageProviders: ["xai"] });
     expect(registeredProvider.fetchUsageSnapshot).toEqual(expect.any(Function));
   });
+
+  it.each(["", "oauth:xai"])(
+    "ignores anonymous and marker-only beta listings (%s)",
+    async (key) => {
+      const fetchGuard: LiveModelCatalogFetchGuard = async () => ({
+        response: Response.json({ data: [{ id: "grok-4.7" }, { id: "grok-5-beta" }] }),
+        finalUrl: "https://api.x.ai/v1/models",
+        release: async () => undefined,
+      });
+      const api = await buildLiveXaiProvider({ apiKey: key, fetchGuard });
+      const subscription = await buildLiveXaiOAuthProvider({ discoveryApiKey: key, fetchGuard });
+      for (const provider of [api, subscription]) {
+        expect(provider.models.map(({ id }) => id)).toEqual(["grok-4.7"]);
+      }
+    },
+  );
 
   it("shows every chat model the xAI API-key listing returns", async () => {
     const chatModels = ["grok-4.7", "grok-5-preview"];
@@ -801,8 +817,8 @@ describe("xai provider plugin", () => {
     },
   );
 
-  it.each(["oauth", "token"] as const)(
-    "bounds static Grok 5 Beta defaults for %s",
+  it.each(["api_key", "oauth", "token", "none"] as const)(
+    "never advertises Grok 5 Beta in the %s starter catalog",
     async (mode) => {
       const result = await registeredProvider.staticCatalog?.run(
         catalogContext(
@@ -811,18 +827,39 @@ describe("xai provider plugin", () => {
         ),
       );
       assert(result && "provider" in result);
-      const model = result.provider.models.find(({ id }) => id === "grok-5-beta");
-      assert(model);
-      expect(model.contextWindow).toBe(256000);
-      expect(model.compat?.thinkingLevels ?? []).not.toContain("max");
-      const profile = registeredProvider.resolveThinkingProfile?.({
-        provider: "xai",
-        modelId: model.id,
-        compat: model.compat,
-      });
-      expect(profile?.levels.map(({ id }) => id)).toEqual(["low", "medium", "high"]);
+      expect(result.provider.models.map(({ id }) => id)).not.toContain("grok-5-beta");
     },
   );
+
+  it.each(["api_key", "token"] as const)("rechecks %s beta access on rediscovery", async (mode) => {
+    const ctx = catalogContext(
+      {
+        mode,
+        source: "profile",
+        profileId: "xai:one",
+        apiKey: "fixture",
+        discoveryApiKey: "fixture",
+      },
+      {
+        models: {
+          providers: { xai: { baseUrl: mode === "token" ? proxyUrl : apiUrl, models: [] } },
+        },
+      },
+    );
+    const fetch = stubXaiModels({ id: "grok-4.7" });
+    fetch.mockResolvedValueOnce(Response.json({ data: [{ id: "grok-5-beta" }] }));
+    for (const [id, contextWindow] of [
+      ["grok-5-beta", mode === "token" ? 256000 : 576000],
+      ["grok-4.7", 500000],
+    ] as const) {
+      const result = await registeredProvider.catalog?.run(ctx);
+      assert(result && "provider" in result);
+      expect(result.provider.models).toMatchObject([{ id, contextWindow }]);
+      expect(result.outcomes).toMatchObject([
+        { provider: "xai", status: "ready", profileId: "xai:one", listedModelIds: [id] },
+      ]);
+    }
+  });
 
   it("registers model resolution with normalized IDs and configured transport", () => {
     expect(resolveModel("xai/GROK-4.3", "openai-completions")).toMatchObject({

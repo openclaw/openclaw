@@ -485,6 +485,46 @@ it("preserves static OpenAI route facts for future model auth checks", async () 
   expect(optionValues(pickerOptions(multiselect))).toEqual(["openai/gpt-future"]);
 });
 
+it("does not seed account-only choices from an allowlist without discovery", async () => {
+  const stable = "xai/grok-4.7";
+  const beta = "xai/grok-5-beta";
+  const { multiselect } = await pickAllowlist({
+    config: agentConfig({ models: { [beta]: {}, [stable]: {} } }),
+    allowedKeys: [stable, beta],
+    loadCatalog: false,
+  });
+  expect(optionValues(pickerOptions(multiselect))).toEqual([stable]);
+});
+
+it("removes revoked discovery-only choices even when previously configured", async () => {
+  const stable = "grok-4.7";
+  const beta = "grok-5-beta";
+  const entries = [stable, beta].map((id) => catalogModel("xai", id, id));
+  providerAuthEvaluations.set("xai", { availability: true, routeResolution: null });
+  for (const listedModelIds of [[stable, beta], [stable]]) {
+    loadScopedModelCatalog.mockResolvedValue({
+      entries,
+      routeVariants: entries,
+      providerOutcomes: [
+        {
+          provider: "xai",
+          status: "ready",
+          listingValidUntil: Date.now() + 60_000,
+          listedModelIds,
+        },
+      ],
+    });
+    const { multiselect } = await pickAllowlist({
+      config: agentConfig({ models: { "xai/grok-5-beta": {}, "xai/grok-4.7": {} } }),
+      preferredProvider: "xai",
+      providerScopedCatalog: true,
+    });
+    expect(optionValues(pickerOptions(multiselect))).toEqual(
+      listedModelIds.map((id) => `xai/${id}`),
+    );
+  }
+});
+
 it("includes stale configured preferred provider models in the scoped cleanup", async () => {
   loadModelCatalog.mockResolvedValue([
     catalogModel("openrouter", "meta-llama/llama-3.3-70b:free", "Llama 3.3 70B"),
