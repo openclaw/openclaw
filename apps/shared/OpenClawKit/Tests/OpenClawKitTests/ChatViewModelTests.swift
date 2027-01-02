@@ -13060,8 +13060,10 @@ struct ChatViewModelTests {
             onThinkingPreferenceChanged: { preferenceChanges.values.append($0) }), sessionId: "sess-main")
         await MainActor.run {
             vm.selectThinkingLevel(OpenClawChatViewModel.inheritedThinkingSelectionID)
+            #expect(vm.capturedThinkingLevel == "medium")
         }
         await vm.waitForPendingSessionSettings(in: "main")
+        #expect(await MainActor.run { vm.capturedThinkingLevel.isEmpty })
 
         #expect(await MainActor.run { vm.thinkingSelectionID } ==
             OpenClawChatViewModel.inheritedThinkingSelectionID)

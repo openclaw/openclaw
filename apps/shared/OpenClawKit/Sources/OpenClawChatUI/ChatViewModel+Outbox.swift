@@ -873,8 +873,6 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Reconnect, then try again.")
             return false
         }
-        // Capture the effective value only after model selection settles. Raw
-        // preferences can outlive this process, when model metadata is absent.
         if let settingsError = await self.waitForCapabilitySettingsBarrier(
             in: session.key,
             canonicalSessionKey: deliverySessionKey,
@@ -888,7 +886,7 @@ extension OpenClawChatViewModel {
         guard self.isCurrentSession(session) else { return false }
         let expectedSessionSettings = self.durableSessionSettingsExpectation()
         let thinking = self.effectiveThinkingLevelForSend(
-            self.preferredThinkingLevel,
+            self.capturedThinkingLevel,
             sessionKey: session.key,
             canonicalSessionKey: deliverySessionKey,
             agentID: agentID,
