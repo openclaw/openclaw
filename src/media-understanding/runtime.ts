@@ -1,5 +1,9 @@
 import path from "node:path";
-import { kindFromMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import {
+  isTextMistakenForMedia,
+  kindFromMime,
+  mimeTypeFromFilePath,
+} from "@openclaw/media-core/mime";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
@@ -201,7 +205,7 @@ async function runFileInScope(
       params.capability === "image" &&
       attachment?.path &&
       !attachment.mime &&
-      !path.extname(attachment.path) &&
+      !mimeTypeFromFilePath(attachment.path) &&
       resolveScopeDecision({ scope: config.scope, ctx }) !== "deny"
     ) {
       const entries = resolveModelEntries({ cfg, capability: "image", config, providerRegistry });
@@ -219,7 +223,11 @@ async function runFileInScope(
           timeoutMs: resolveMediaRuntimeTimeoutMs(params.timeoutMs),
           signal: execution?.signal,
         });
-        if (media.classification.class === "image") {
+        if (
+          media.classification.class === "image" &&
+          media.mime &&
+          !isTextMistakenForMedia(media.buffer, media.mime)
+        ) {
           attachment.mime = media.mime;
         }
       } catch (error) {
