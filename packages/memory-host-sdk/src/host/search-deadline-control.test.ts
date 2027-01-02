@@ -62,6 +62,35 @@ describe("createMemorySearchDeadlineControl", () => {
     expect(events).toEqual(["pause", "resume"]);
   });
 
+  it("rolls back only new subscriptions when pause replay throws", () => {
+    const control = createMemorySearchDeadlineControl();
+    const error = new Error("init-failed");
+    const fail = () => {
+      throw error;
+    };
+    const [existing, failing, healthy] = [vi.fn(), vi.fn(fail), vi.fn()];
+    control.subscribe(existing);
+    control.report("pause");
+    expect(() => control.subscribe(existing.mockImplementationOnce(fail))).toThrow(error);
+    expect(() => control.subscribe(failing)).toThrow(error);
+    const nested = vi.fn().mockImplementationOnce(() => {
+      control.subscribe(nested);
+      throw error;
+    });
+    expect(() => control.subscribe(nested)).toThrow(error);
+    const caughtInner = vi.fn().mockImplementationOnce(() => {
+      expect(() => control.subscribe(caughtInner.mockImplementationOnce(fail))).toThrow(error);
+    });
+    control.subscribe(caughtInner);
+    control.subscribe(healthy);
+    control.report("resume");
+    expect(failing.mock.calls).toEqual([["pause"]]);
+    expect(nested.mock.calls).toEqual([["pause"], ["pause"], ["resume"]]);
+    expect(caughtInner.mock.calls).toEqual([["pause"], ["pause"], ["resume"]]);
+    expect(healthy.mock.calls).toEqual([["pause"], ["resume"]]);
+    expect(existing).toHaveBeenLastCalledWith("resume");
+  });
+
   it("stops notifying after unsubscribe", () => {
     const control = createMemorySearchDeadlineControl();
     const listener = vi.fn();

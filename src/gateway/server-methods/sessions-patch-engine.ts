@@ -676,6 +676,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   store: groupStore,
                   followSharingRegistration: params.followSharingRegistration,
                   targets: group,
+                  onResponseBaseline: params.onResponseBaseline,
                   project: projectGroup,
                   timing: groupTiming,
                 });
@@ -755,11 +756,12 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   }
 
   timing?.mark("effects");
-  const archivedSessionsCommitted = await patchEffects.publishSessionPatchEffects({
+  const effects = await patchEffects.publishSessionPatchEffects({
     cfg,
     context: params.context,
     callerScopes,
     callerCanManageCron: callerIsAdmin,
+    readSessionSharing: params.readSessionSharing,
     requesterProfileId: operatorAuthority?.profileId,
     diagnostics: params.diagnostics,
     targets: activePrepared.flatMap((target) => {
@@ -788,7 +790,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   }
   return {
     ok: true as const,
-    archivedSessionsCommitted,
+    ...effects,
     operatorPolicy: operatorAuthority?.modelPolicy,
     cfg,
     outcomes: outcomes as MutationOutcome[],

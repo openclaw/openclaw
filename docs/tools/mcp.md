@@ -25,7 +25,7 @@ This guide connects third-party MCP servers **to OpenClaw**. To expose OpenClaw 
 
 To set headers, environment values, OAuth metadata, TLS, timeouts, or tool filters, use the config editor further down the page. You can also enable, disable, or remove servers from the list.
 
-Saving a server does not check that it works. Test it:
+Saving a server does not check that it works. To test it, stop the Gateway, run this command, then start the Gateway again:
 
 ```bash
 openclaw mcp doctor <name> --probe
@@ -46,6 +46,10 @@ Choose **This session** to enable the server for this session only, or **Everywh
 To inspect or deny individual tools for a session, open **+ → Plugins → Tool access**. Denials apply from the next turn.
 
 ## Add a server from the CLI
+
+Both examples connect to the server to test it. Stop the Gateway before you run them, then start it again.
+
+To add a server while the Gateway runs, pass `--no-probe` to `openclaw mcp add` and skip the `doctor` command. This saves the server without testing it.
 
 A local stdio server:
 
@@ -122,7 +126,7 @@ To override one server, run `openclaw mcp configure <server> --approval approve|
 
 ### The server appears in Settings but exposes no tools
 
-Run `openclaw mcp doctor <name> --probe` to list the tools the server offers. If it connects but expected tools are missing, check `toolFilter.include` and `toolFilter.exclude`.
+Stop the Gateway. Run `openclaw mcp doctor <name> --probe` to check the server and `openclaw mcp probe <name> --json` to list an enabled server's tools, then start the Gateway again. If it connects but expected tools are missing, check `toolFilter.include` and `toolFilter.exclude`.
 
 ### A stdio server does not start
 

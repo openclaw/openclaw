@@ -234,7 +234,7 @@ describe("question response custody through reply adoption", () => {
     });
   });
 
-  it.each(["confirmed", "unconfirmed", "backend-error"] as const)(
+  it.each(["confirmed", "unconfirmed", "disk-full", "backend-error"] as const)(
     "retains accepted input until its %s outcome settles",
     async (confirmation) => {
       const key = `agent:main:accepted-steer-abort-${confirmation}`;
@@ -322,7 +322,13 @@ describe("question response custody through reply adoption", () => {
             if (confirmation === "backend-error") {
               delivery.reject(new Error("backend failed after accepting input"));
             } else {
-              delivery.resolve({ transcriptCommit: "unconfirmed", errorMessage });
+              delivery.resolve({
+                transcriptCommit: "unconfirmed",
+                errorMessage,
+                ...(confirmation === "disk-full"
+                  ? { cause: Object.assign(new Error("write failed"), { code: "ENOSPC" }) }
+                  : {}),
+              });
             }
             const result = await adoption;
             expect(state.admission).toEqual({
@@ -331,7 +337,10 @@ describe("question response custody through reply adoption", () => {
             });
             expect(result).toMatchObject({
               isError: true,
-              text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+              text:
+                confirmation === "disk-full"
+                  ? "The disk is full, so OpenClaw could not confirm your last message. Free up space on the computer running OpenClaw, then check the conversation before sending it again."
+                  : "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
             });
           }
           expect(adopted).toHaveBeenCalledOnce();

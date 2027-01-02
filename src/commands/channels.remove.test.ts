@@ -715,6 +715,68 @@ describe("channelsRemoveCommand", () => {
     },
   );
 
+  it.each([
+    { name: "read-only", error: "OPENCLAW_NIX_MODE=1", prompts: 0 },
+    { name: "changed during the prompt", error: "config changed since last load", prompts: 1 },
+  ])("keeps the account running when the config is $name", async ({ name, error, prompts }) => {
+    const plugin = installWorkAccountChannel();
+    plugin.gateway = { startAccount: vi.fn() };
+    const onAccountConfigChanged = vi.fn();
+    plugin.lifecycle = { onAccountConfigChanged };
+    if (name === "read-only") {
+      vi.stubEnv("OPENCLAW_NIX_MODE", "1");
+    } else {
+      const snapshot = await configMocks.readConfigFileSnapshot();
+      configMocks.readConfigFileSnapshot.mockResolvedValue({ ...snapshot, hash: "loaded" });
+      prompterMocks.confirm.mockImplementationOnce(async () => {
+        configMocks.readConfigFileSnapshot.mockResolvedValue({ ...snapshot, hash: "edited" });
+        return true;
+      });
+    }
+
+    await expect(
+      channelsRemoveCommand({ channel: "external-chat", account: "work" }, runtime, {
+        hasFlags: true,
+      }),
+    ).rejects.toThrow(error);
+
+    expect(prompterMocks.confirm).toHaveBeenCalledTimes(prompts);
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expect(onAccountConfigChanged).not.toHaveBeenCalled();
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+  });
+
+  it("keeps a setup-only account when interrupted during the config reread", async () => {
+    const plugin = installWorkAccountChannel();
+    const onAccountRemoved = vi.fn();
+    plugin.lifecycle = { onAccountRemoved };
+    const snapshot = await configMocks.readConfigFileSnapshot();
+    const scope = new AsyncWorkScope();
+    const reason = new Error("channels remove interrupted");
+    configMocks.readConfigFileSnapshot
+      .mockResolvedValueOnce(snapshot)
+      .mockImplementationOnce(async () => {
+        scope.beginClose(reason);
+        return snapshot;
+      });
+
+    await expect(
+      scope.run(() =>
+        channelsRemoveCommand(
+          { channel: "external-chat", account: "work", delete: true },
+          runtime,
+          {
+            hasFlags: true,
+          },
+        ),
+      ),
+    ).rejects.toBe(reason);
+
+    expect(onAccountRemoved).not.toHaveBeenCalled();
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    await scope.drain();
+  });
+
   it("channelsRemoveCommand refuses a colliding delete before runtime, lifecycle, or config effects", async () => {
     const plugin = installWorkAccountChannel();
     const cfg = {

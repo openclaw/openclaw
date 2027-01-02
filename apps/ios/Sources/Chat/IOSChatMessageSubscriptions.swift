@@ -14,9 +14,17 @@ actor IOSChatMessageSubscriptions {
     private var rejectsOpeningPage = false
     private var wanted: [UUID: OpenClawChatSessionTarget] = [:]
     private var openingReads: [UUID: OpeningRead] = [:]
+    private var known: KnownRows?
+    private var knownRowsRefusal: GatewayNodeSessionRoute?
 
     struct OpeningPageRequest {
         let cursor: String?
+    }
+
+    private struct KnownRows {
+        let rows: OpenClawChatKnownHistoryRows
+        let chat: OpenClawChatSessionTarget
+        let route: GatewayNodeSessionRoute
     }
 
     private struct OpeningRead {
@@ -24,10 +32,41 @@ actor IOSChatMessageSubscriptions {
         let target: OpenClawChatSessionTarget
         let route: GatewayNodeSessionRoute
         let includesApprovals: Bool
+        let known: OpenClawChatKnownHistoryRows?
         let response: Task<Data, any Error>
         let settled: Task<Void, Never>
         let waiting: AsyncStream<Void>
         let stopWaiting: @Sendable () -> Void
+    }
+
+    func acceptsKnownRows(route: GatewayNodeSessionRoute) -> Bool {
+        self.knownRowsRefusal != route
+    }
+
+    func refuseKnownRows(route: GatewayNodeSessionRoute) {
+        self.knownRowsRefusal = route
+    }
+
+    func knownRows(
+        for target: OpenClawChatSessionTarget,
+        route: GatewayNodeSessionRoute) -> OpenClawChatKnownHistoryRows?
+    {
+        self.known?.chat == Self.chat(target) && self.known?.route == route ? self.known?.rows : nil
+    }
+
+    func keep(
+        _ rows: OpenClawChatKnownHistoryRows,
+        for target: OpenClawChatSessionTarget,
+        route: GatewayNodeSessionRoute)
+    {
+        self.known = KnownRows(rows: rows, chat: Self.chat(target), route: route)
+    }
+
+    /// Queued sends name the agent even when the key already does.
+    private static func chat(_ target: OpenClawChatSessionTarget) -> OpenClawChatSessionTarget {
+        let keyAgentID = OpenClawChatSessionKey.agentID(from: target.sessionKey)
+        return OpenClawChatSessionTarget(
+            sessionKey: target.sessionKey, agentID: keyAgentID?.lowercased() ?? target.agentID)
     }
 
     func needsAttach(_ target: OpenClawChatSessionTarget, gateway: GatewayNodeSession) async -> Bool {
@@ -102,7 +141,11 @@ actor IOSChatMessageSubscriptions {
                     params["initialHistory"] = if let cursor = openingPage.cursor {
                         AnyCodable(["cursor": AnyCodable(cursor)])
                     } else {
-                        AnyCodable(["maxBytes": AnyCodable(IOSGatewayChatTransport.historyPageMaxBytes)])
+                        AnyCodable([
+                            "maxBytes": AnyCodable(IOSGatewayChatTransport.historyPageMaxBytes),
+                            "knownState": OpenClawChatKnownHistoryRows.requestState(
+                                self.knownRows(for: scope, route: route)),
+                        ])
                     }
                     openingRead = self.startOpeningRead(
                         owner: owner, target: scope, params: params, gateway: gateway, route: route)
@@ -213,6 +256,7 @@ actor IOSChatMessageSubscriptions {
             target: target,
             route: route,
             includesApprovals: params["includeApprovals"] != nil,
+            known: self.knownRows(for: target, route: route),
             response: response,
             settled: settled,
             waiting: waiting,
@@ -249,7 +293,9 @@ actor IOSChatMessageSubscriptions {
             await Self.replayOwnTurnApprovals(data, gateway: gateway, route: read.route)
         }
         return {
-            guard let snapshot = Self.decodeOpeningPage(data, cursor: openingPage?.cursor),
+            guard let response = Self.decodeOpeningPage(data)?.resolvingRows(from: read.known) else { return nil }
+            if let rows = response.knownRows { await self.keep(rows, for: read.target, route: read.route) }
+            guard let snapshot = Self.usableOpeningPage(response, cursor: openingPage?.cursor),
                   await gateway.currentRoute() == read.route
             else { return nil }
             return snapshot
@@ -291,7 +337,7 @@ actor IOSChatMessageSubscriptions {
         self.unconfirmed.remove(target)
     }
 
-    private static func decodeOpeningPage(_ data: Data, cursor: String?) -> OpenClawChatHistoryPayload? {
+    private static func decodeOpeningPage(_ data: Data) -> OpenClawChatHistoryPayload? {
         struct Response: Decodable {
             struct History: Decodable {
                 let ok: Bool
@@ -303,11 +349,18 @@ actor IOSChatMessageSubscriptions {
             let initialHistory: History?
         }
         guard let response = try? JSONDecoder().decode(Response.self, from: data), response.subscribed,
-              let history = response.initialHistory, history.ok, let page = history.payload else { return nil }
+              let history = response.initialHistory, history.ok, let page = history.payload,
+              page.kind != nil || page.sessionKey == response.key else { return nil }
+        return page
+    }
+
+    private static func usableOpeningPage(
+        _ page: OpenClawChatHistoryPayload,
+        cursor: String?) -> OpenClawChatHistoryPayload?
+    {
         if page.kind == "reset" { return cursor == nil ? nil : page }
         guard page.messages != nil else { return nil }
         if page.kind == "delta" { return cursor == nil ? nil : page }
-        guard page.sessionKey == response.key else { return nil }
         if page.inFlightRun != nil, page.deltaCursor == nil { return nil }
         return IOSGatewayChatTransport.clipsUnpageableHistory(page) ? nil : page
     }

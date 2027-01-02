@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { whatsappCommandPolicy } from "./command-policy.js";
 import {
   isWhatsAppGroupJid,
   isWhatsAppNewsletterJid,
@@ -35,6 +36,16 @@ describe("normalizeWhatsAppTarget", () => {
     expect(normalizeWhatsAppTarget("WhatsApp:120363401234567890@NEWSLETTER")).toBe(
       "120363401234567890@newsletter",
     );
+  });
+
+  it("matches both Brazilian mobile forms without treating a LID as a phone", () => {
+    const ids = whatsappCommandPolicy.resolveOwnerSenderIds!;
+    const mobile = ["+551187654321", "+5511987654321"];
+    for (const value of [...mobile, "5511987654321@s.whatsapp.net"]) {
+      expect(ids(value)).toEqual(mobile);
+    }
+    expect(ids("5511987654321@lid")).toEqual(["5511987654321@lid"]);
+    expect(ids("+551132165432")).toEqual(["+551132165432"]);
   });
 
   it("normalizes direct JIDs to E.164", () => {

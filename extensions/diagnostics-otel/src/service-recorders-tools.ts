@@ -67,8 +67,11 @@ export function createToolAndSystemRecorders(
     };
     runtime.addRunAttrs(spanAttrs, evt);
     assignOtelToolIdentityAttributes(spanAttrs, evt);
-    if (evt.type === "tool.execution.error" && evt.errorCode) {
-      spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+    if (evt.type === "tool.execution.error") {
+      spanAttrs["error.type"] = normalizeDiagnosticValue(evt.errorCategory, "other");
+      if (evt.errorCode) {
+        spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+      }
     }
     assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
     const tracked = runtime.takeTrackedTrustedSpan(evt, metadata);
@@ -216,7 +219,9 @@ export function createToolAndSystemRecorders(
       if (evt.failureKind) {
         attrs["openclaw.failureKind"] = evt.failureKind;
       }
-      runtime.execProcessDurationHistogram.record(evt.durationMs, attrs);
+      if (!isInternalDiagnosticEventMetadata(metadata)) {
+        runtime.execProcessDurationHistogram.record(evt.durationMs, attrs);
+      }
       if (!runtime.tracesEnabled) {
         return;
       }

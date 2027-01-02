@@ -238,6 +238,7 @@ export async function createQaCrablineTransportAdapter(params: {
       },
       resetTransport,
       getSnapshot: baseState.getSnapshot.bind(baseState),
+      waitForMatch: baseState.waitForMatch,
       async getOutboundEvents() {
         return outboundEvents;
       },

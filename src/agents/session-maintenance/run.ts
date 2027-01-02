@@ -50,6 +50,8 @@ import {
 } from "../command/runtime-loaders.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import {
+  clearOwedNotes,
+  readOwedNotesSource,
   restoreHeldIdleSummary,
   settleIdleSummaryNotes,
 } from "../prompt-cache-idle-summary-store.js";
@@ -328,6 +330,7 @@ export function scheduleSessionMaintenance(
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
                         projectSessionActive: false,
+                        optionalMaintenance: true,
                       },
                       async (operation, operationSignal) => {
                         if (!operation) {
@@ -435,17 +438,20 @@ export function scheduleSessionMaintenance(
                                 agentId,
                                 sessionId: request.sessionId,
                               };
+                              const row = { agentId, sessionKey, storePath: prepared.storePath };
                               const held = restoreHeldIdleSummary({
                                 key,
                                 target: heldTarget,
                                 entry,
-                                row: { agentId, sessionKey, storePath: prepared.storePath },
+                                row,
                                 config: prepared.cfg,
                               });
+                              const notesOwed = readOwedNotesSource(entry) !== undefined;
                               const compactionPending =
                                 request.compactionPending ??
-                                (held?.notesDue &&
-                                  request.earlySummaryReady === (entry.compactionCount ?? 0));
+                                (notesOwed ||
+                                  (held?.notesDue &&
+                                    request.earlySummaryReady === (entry.compactionCount ?? 0)));
                               if (held && !held.notesDue && !compactionPending) {
                                 return;
                               }
@@ -468,6 +474,9 @@ export function scheduleSessionMaintenance(
                               });
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
+                              if (notesOwed && !notesFailed) {
+                                await clearOwedNotes(key, row);
+                              }
                               if (compactionPending && !notesFailed) {
                                 await settleIdleSummaryNotes(key, heldTarget);
                               }

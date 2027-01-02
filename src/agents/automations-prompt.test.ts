@@ -2,15 +2,27 @@ import { expect, it, vi } from "vitest";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import * as catalogReads from "../state/user-profile-catalog-read.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
+import type { ProfileDisplayRow } from "../state/user-profiles.types.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareAutomationsPrompt, preparePrivateChatAudience } from "./automations-prompt.js";
 import { promptDelta } from "./embedded-agent-runner/session-prompt-delta.js";
 
 vi.mock("../state/user-channel-identity-operations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/user-channel-identity-operations.js")>()),
-  listCanonicalUserChannelIdentities: async (profileId: string) =>
-    profileId === "ana"
+  listCanonicalUserChannelIdentities: async (profileId: string) => {
+    if (profileId === "deleted") {
+      throw new UserProfileNotFoundError(profileId);
+    }
+    if (profileId === "unavailable") {
+      throw new Error("Identity store unavailable");
+    }
+    return profileId === "ana"
       ? [{ profileId, identity: { channelId: "synology-chat", accountId: "home", senderId: "5" } }]
-      : [],
+      : [];
+  },
 }));
 
 const job = (id: string, createdAtMs: number, extra: Record<string, unknown> = {}) => ({
@@ -93,6 +105,11 @@ it.each([
     },
     expected: owners,
   },
+  {
+    name: "the owner after a former participant's profile was deleted",
+    chat: { participants: [profile("gateway-owner"), profile("deleted"), telegram("1")] },
+    expected: undefined,
+  },
   { name: "a teammate", chat: { participants: [profile("teammate")] }, expected: teammates },
   {
     name: "a group",
@@ -137,6 +154,75 @@ it.each([
     expect((await listed(jobs, chat))?.split("\n").slice(2)).toEqual(expected);
   },
 );
+
+it("filters by canonical owner with bounded profile reads per automation", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async () => {
+    let mergeReads = 0;
+    const entry = (id: string, target: string | null = null): [string, ProfileDisplayRow] => [
+      id,
+      {
+        id,
+        get merged_into() {
+          mergeReads++;
+          return target;
+        },
+        display_name: null,
+        avatar_mime: null,
+        avatar_sha256: null,
+        has_avatar: 0,
+        created_at: 0,
+        updated_at: 0,
+      },
+    ];
+    const ids = Array.from({ length: 128 }, (_, i) => `person-${i}`);
+    using snapshot = vi.spyOn(catalogReads, "readUserProfileCatalogSnapshot").mockResolvedValue({
+      ok: true,
+      sourceAdmitted: true,
+      type: "userProfiles.catalog",
+      profiles: [
+        ...ids.map((id) => entry(id)),
+        entry("former", "person-3"),
+        entry("other", "person-4"),
+      ],
+      emailBindings: [],
+    });
+    const catalog = await prepareUserProfileCatalog();
+    try {
+      const batch = [...ids, "former", "other", "missing", "unknown"].map((id, i) =>
+        job(id, i, { ownerProfileId: id }),
+      );
+      const visible = async (id: string, actorProfileId?: string) => {
+        mergeReads = 0;
+        const prompt = await listed(batch, { participants: [profile(id)], actorProfileId });
+        expect(mergeReads).toBeLessThanOrEqual(batch.length + 2);
+        return prompt?.split("\n").slice(2);
+      };
+      const merged = [...row("person-3"), ...row("former")];
+      expect(await visible("person-3")).toEqual(merged);
+      expect(await visible("former", "person-3")).toEqual(merged);
+      expect(await visible("missing")).toEqual(row("missing"));
+      expect(await visible("former", "other")).toBeUndefined();
+      expect(snapshot).toHaveBeenCalledOnce();
+    } finally {
+      catalog.release();
+    }
+  });
+});
+
+it("propagates a lookup failure even when another participant was deleted", async () => {
+  const participants = [profile("deleted"), profile("unavailable"), telegram("1")];
+  await expect(listed(jobs, { participants })).rejects.toThrow("Identity store unavailable");
+});
+
+it("marks the chat shared when a cron actor encounters a deleted participant", async () => {
+  const audience = await preparePrivateChatAudience({
+    chatType: "direct",
+    config,
+    actorProfileId: "gateway-owner",
+    readParticipants: async () => [profile("gateway-owner"), profile("deleted"), telegram("1")],
+  });
+  expect(audience?.size).toBe(0);
+});
 
 it("previews long tasks and descriptions without crowding out other automations", async () => {
   const prefix = "Weekly garden notes".padEnd(318, ".");

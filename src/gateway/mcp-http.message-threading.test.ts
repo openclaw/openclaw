@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
@@ -5,12 +7,14 @@ import {
   finalizeCliMcpGrant,
 } from "../agents/cli-runner/mcp-grant-context.js";
 import { buildThreadingToolContext } from "../auto-reply/reply/agent-runner-utils.js";
-import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import type { ChannelOutboundAdapter, ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as outboundAttachment from "../media/outbound-attachment.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -47,7 +51,10 @@ const identity = {
   sessionKey: "agent:main:test:threading",
   sessionId: "cli-message-threading-session",
 };
-const sendText = vi.fn(async () => ({ channel: "zulip" as const, messageId: "sent" }));
+const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(async () => ({
+  channel: "zulip",
+  messageId: "sent",
+}));
 const plugin: ChannelPlugin = {
   ...createChannelTestPluginBase({
     id: "zulip",
@@ -100,7 +107,8 @@ beforeAll(async () => {
   });
   runtimeConfig.value = {
     agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
-    tools: { allow: ["message"] },
+    tools: { allow: ["message", "read"] },
+    channels: { zulip: { groups: { private: { tools: { deny: ["read"] } } } } },
   };
   setRuntimeConfigSnapshot(runtimeConfig.value);
   registry = captureActivePluginRegistrySnapshot();
@@ -129,7 +137,11 @@ afterAll(async () => {
   }
 });
 
-async function sendMessage(args: Record<string, unknown>, options?: { revokeTurn: boolean }) {
+async function sendMessage(
+  args: Record<string, unknown>,
+  options?: { revokeTurn?: boolean; provider?: "webchat" },
+) {
+  const webchat = options?.provider === "webchat";
   const toolContext = buildThreadingToolContext({
     config: runtimeConfig.value,
     sessionCtx: {
@@ -159,7 +171,8 @@ async function sendMessage(args: Record<string, unknown>, options?: { revokeTurn
         provider: "claude-cli",
         prompt: "Send an update",
         timeoutMs: 1000,
-        messageProvider: "zulip",
+        messageProvider: options?.provider ?? "zulip",
+        ...(webchat ? { sourceReplyDeliveryMode: "message_tool_only" as const } : {}),
         currentChannelId: toolContext.currentChannelId,
         currentMessagingTarget: toolContext.currentMessagingTarget,
         currentThreadTs: toolContext.currentThreadTs,
@@ -230,6 +243,19 @@ it("uses the named topic once when the CLI omits the destination", async () => {
   );
 });
 
+it("shows accepted message ids when a CLI send fails partway", async () => {
+  sendText.mockImplementationOnce(async ({ onDeliveryResult }) => {
+    await onDeliveryResult?.({ channel: "zulip", messageId: "accepted-1" });
+    throw new Error("attachment rejected");
+  });
+  const payload = await sendMessage({ channel: "zulip", target: "stream:18" });
+  expect(payload.result?.isError).toBe(true);
+  expect(payload.result?.content?.[0]?.text).toContain(
+    "Delivered some content before the send failed (accepted message ids, may be incomplete: accepted-1)",
+  );
+  expect(sendText).toHaveBeenCalledOnce();
+});
+
 it("rejects a revoked capability instead of using the projected fallback", async () => {
   const payload = await sendMessage(
     { channel: "zulip", target: "stream:18" },
@@ -240,4 +266,47 @@ it("rejects a revoked capability instead of using the projected fallback", async
     "message action turn capability is no longer active",
   );
   expect(sendText).not.toHaveBeenCalled();
+});
+
+it.each([
+  { send: "a reply", args: {} },
+  { send: "a channel message", args: { channel: "zulip", target: "stream:18" } },
+])("sends $send from a saved web chat", async ({ args }) => {
+  const scope = { agentId: identity.agentId, sessionKey: identity.sessionKey };
+  await replaceSessionEntry(scope, { sessionId: identity.sessionId, updatedAt: 1 });
+  const payload = await sendMessage(args, { provider: "webchat" });
+  expect(payload.result?.isError, JSON.stringify(payload)).toBe(false);
+  expect(sendText).toHaveBeenCalledTimes("target" in args ? 1 : 0);
+});
+
+it.each([
+  { chat: "a web chat", entry: {}, refused: false },
+  {
+    chat: "a helper of a room without file access",
+    entry: { spawnedBy: "agent:main:zulip:group:private" },
+    refused: true,
+  },
+])("sends text and applies file access from $chat", async ({ entry, refused }) => {
+  const scope = { agentId: identity.agentId, sessionKey: identity.sessionKey };
+  await replaceSessionEntry(scope, { sessionId: identity.sessionId, updatedAt: 1, ...entry });
+  const media = path.join(state.workspaceDir, "report.txt");
+  await fs.writeFile(media, "report");
+
+  const stage = vi.spyOn(outboundAttachment, "resolveOutboundAttachmentFromUrl");
+  const text = await sendMessage({}, { provider: "webchat" });
+  expect(text.result?.isError, JSON.stringify(text)).toBe(false);
+  const file = await sendMessage({ media }, { provider: "webchat" });
+  expect(file.result?.isError, JSON.stringify(file)).toBe(refused);
+  expect(stage).toHaveBeenCalledOnce();
+  const staged = stage.mock.results[0]?.value;
+  stage.mockRestore();
+  if (refused) {
+    expect(file.result?.content?.[0]?.text).toContain("Current-source media could not be staged.");
+    await expect(staged).rejects.toMatchObject({
+      name: "LocalMediaAccessError",
+      code: "path-not-allowed",
+    });
+  } else {
+    await expect(staged).resolves.toMatchObject({ contentType: "text/plain" });
+  }
 });
