@@ -171,10 +171,9 @@ describe("session-memory hook", () => {
         });
         if (saved) {
           const files = await fs.readdir(path.join(workspaceDir, "memory"));
-          expect(files).toHaveLength(1);
-          await expect(readMemory(workspaceDir, files[0])).resolves.toContain(
-            "user: Synthetic retained excerpt",
-          );
+          await expect(
+            Promise.all(files.map((file) => readMemory(workspaceDir, file))),
+          ).resolves.toEqual([expect.stringContaining("user: Synthetic retained excerpt")]);
         } else {
           await expectPathMissing(path.join(workspaceDir, "memory"));
         }
