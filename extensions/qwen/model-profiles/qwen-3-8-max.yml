@@ -15,3 +15,6 @@ spec:
         defaults:
           reasoning:
             level: xhigh
+        prompt:
+          instructions:
+            text: "Use the native tool call, not a text imitation."

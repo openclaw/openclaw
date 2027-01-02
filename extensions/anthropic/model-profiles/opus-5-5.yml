@@ -15,3 +15,6 @@ spec:
         defaults:
           reasoning:
             level: medium
+        prompt:
+          instructions:
+            text: "Wait for the tool result before using it in another call."

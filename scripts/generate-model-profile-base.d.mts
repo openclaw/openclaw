@@ -6,7 +6,7 @@ export type ProfileSource = readonly [
   exportStem: string,
   source: string,
   binding?:
-    | { selector: { classId: string } }
+    | { selector: { classId: string }; inlineInstructions?: true }
     | {
         selector: { canonicalModelId: string };
         route: { provider: string | readonly string[]; wireModelId: string };
@@ -16,6 +16,7 @@ export type ProfileSource = readonly [
         provider: string;
         classId?: string;
         runtime?: "muse";
+        inlineInstructions?: true;
         canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
       }
@@ -24,6 +25,7 @@ export type ProfileSource = readonly [
         canonicalModelId: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
         fallback: "defaultThinkingLevel";
+        inlineInstructions?: true;
         classId?: never;
       }
     | {
