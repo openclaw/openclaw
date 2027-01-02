@@ -181,6 +181,99 @@ it("creates a new skill from a draft and leaves the inbox when a draft changes n
   expect(await listWorkshopDrafts({}, "main")).toEqual([]);
 });
 
+it("applies pre-existing legacy drafts with wrapper mentions while enforcing the aggregate markdown budget", async () => {
+  const legacyId = "deploy-legacy-wrapper";
+  const legacyDir = path.join(resolveWorkshopDraftsDir({}, "main"), legacyId);
+  await fs.mkdir(legacyDir, { recursive: true });
+  await fs.writeFile(
+    path.join(legacyDir, "SKILL.md"),
+    skillFile("deploy", "1. Call openclaw_direct__node_exec."),
+  );
+  const [applied] = await applyWorkshopDraft(ctx, legacyId);
+  expect(applied?.action).toBe("write_file");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain(
+    "openclaw_direct__node_exec",
+  );
+
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
+    content: `${"r".repeat(20_000)}\n`,
+  });
+  const newDraftId = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "s".repeat(19_000)),
+  });
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
+    content: `${"r".repeat(30_000)}\n`,
+  });
+  await expect(applyWorkshopDraft(ctx, newDraftId)).rejects.toThrow("markdown files would total");
+
+  await expect(
+    saveWorkshopDraft({}, "main", {
+      name: "deploy",
+      content: skillFile("deploy", "s".repeat(19_000)),
+    }),
+  ).rejects.toThrow("markdown files would total");
+
+  const stableDraftId = "deploy-stable-oversized";
+  const stableDraftDir = path.join(resolveWorkshopDraftsDir({}, "main"), stableDraftId);
+  await fs.mkdir(stableDraftDir, { recursive: true });
+  await fs.writeFile(
+    path.join(stableDraftDir, "SKILL.md"),
+    skillFile("deploy", "s".repeat(19_000)),
+  );
+  const [appliedStable] = await applyWorkshopDraft(ctx, stableDraftId);
+  expect(appliedStable?.action).toBe("write_file");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain("s".repeat(100));
+});
+
+it("keeps a newer edit instead of applying a draft that still names an internal harness wrapper", async () => {
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
+    content: "clean notes\n",
+  });
+  await fs.writeFile(
+    path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md"),
+    skillFile("deploy", "1. Call openclaw_direct__node_exec."),
+  );
+  const newDraftId = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "1. Call openclaw_direct__node_exec.\n2. Verify."),
+  });
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "SKILL.md",
+    content: skillFile("deploy", "1. Run git commit -S."),
+  });
+  await expect(applyWorkshopDraft(ctx, newDraftId)).rejects.toThrow("Ask your agent to compare");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain("git commit -S");
+  expect(await listWorkshopDrafts({}, "main")).toMatchObject([{ id: newDraftId }]);
+});
+
+it("rejects saving a draft when the live SKILL.md is a symlink", async () => {
+  const outsideDir = path.join(
+    path.dirname(resolveWorkshopSkillsDir({}, "main")),
+    "outside-secret",
+  );
+  await fs.mkdir(outsideDir, { recursive: true });
+  const outsideFile = path.join(outsideDir, "SKILL.md");
+  await fs.writeFile(outsideFile, skillFile("deploy", "1. Call openclaw_direct__secret."));
+  const liveFile = path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md");
+  await fs.unlink(liveFile);
+  await fs.symlink(outsideFile, liveFile);
+
+  await expect(
+    saveWorkshopDraft({}, "main", {
+      name: "deploy",
+      content: skillFile("deploy", "1. Run make ship."),
+    }),
+  ).rejects.toThrow(/symlink|link/i);
+});
+
 it("keeps a newer edit and the pending draft when Apply is refused", async () => {
   const content = skillFile("deploy", "Draft");
   const id = await saveWorkshopDraft({}, "main", { name: "deploy", content });
