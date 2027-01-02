@@ -133,6 +133,58 @@ describe.skipIf(process.platform === "win32")("Signal UNIX transport", () => {
     });
   });
 
+  it.each([
+    [
+      "retry and proof",
+      [
+        { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 61 },
+        { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 120, token: "challenge-secret" },
+      ],
+      "Signal RPC -5: remote error (rate limited: retry after 120s; verification proof also requested)",
+    ],
+    [
+      "no usable facts",
+      [{ type: "RATE_LIMIT_FAILURE", retryAfterSeconds: -1, token: 42 }],
+      "Signal RPC -5: remote error (rate limited)",
+    ],
+  ] as const)("surfaces rate-limit facts over UNIX: %s", async (_name, results, message) => {
+    const { baseUrl } = await serve((request, socket) =>
+      socket.end(
+        frame({
+          id: request.id,
+          error: {
+            code: -5,
+            message: "Failed to send message due to rate limiting for +15550000001",
+            data: { response: { timestamp: 1, results } },
+          },
+        }),
+      ),
+    );
+    const request = send(baseUrl);
+    await expect(request).rejects.toMatchObject({ message });
+    const error = await request.catch((err: unknown) => err);
+    expect((error as Error).message).not.toContain("challenge-secret");
+    expect((error as Error).message).not.toContain("+15550000001");
+  });
+
+  it.each([
+    [{ code: -5, message: "private", data: { response: { results: "junk" } } }],
+    [
+      {
+        code: -32000,
+        message: "private",
+        data: { response: { results: [{ type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 30 }] } },
+      },
+    ],
+  ] as const)("keeps other UNIX errors redacted %#", async (rpcError) => {
+    const { baseUrl } = await serve((request, socket) =>
+      socket.end(frame({ id: request.id, error: rpcError })),
+    );
+    await expect(send(baseUrl)).rejects.toMatchObject({
+      message: `Signal RPC ${rpcError.code}: remote error`,
+    });
+  });
+
   it.each(["request", "subscription"] as const)(
     "bounds an unanswered %s and closes its socket",
     async (mode) => {
