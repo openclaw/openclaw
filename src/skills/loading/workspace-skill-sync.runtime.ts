@@ -900,17 +900,28 @@ export async function syncWorkspaceSkills(params: {
       sandboxRuntime.signal?.throwIfAborted();
       return releasedRuntimeReady;
     };
-    const retainPredecessor = async (
-      plan: (typeof plans)[number],
+    type RuntimeChoice = { usage: SkillUsagePath; generation?: SyncedSkillGeneration };
+    type Plan = (typeof plans)[number];
+    const select = (plan: Plan, { usage, generation }: RuntimeChoice) => {
+      plan.destinationPath = path.dirname(usage.readPath);
+      retainedUsage.set(plan.identity, usage);
+      if (generation) {
+        selectedRuntime.set(plan.identity, generation);
+      } else {
+        selectedRuntime.delete(plan.identity);
+      }
+    };
+    const resolvePredecessor = async (
+      plan: Plan,
       source: BundledSandboxSkillSource,
       rejected?: ReadonlySet<string>,
-    ) => {
+    ): Promise<RuntimeChoice | undefined> => {
       if (
         !sandboxRuntime ||
         !source.predecessors?.length ||
         !globallyAllowed({ identity: plan.identity, skillName: plan.entry.skill.name })
       ) {
-        return false;
+        return undefined;
       }
       const prior = preservedLegacyDestinations.get(plan.identity);
       let destination = prior;
@@ -932,11 +943,11 @@ export async function syncWorkspaceSkills(params: {
       ) {
         const name = path.basename(plan.destinationPath);
         if (!isSkillRuntimeDestination(name)) {
-          return false;
+          return undefined;
         }
         preservedRuntime.add(name);
         if (live ? !(await canUseReleased()) : !sandboxRuntime.seedReleased) {
-          return false;
+          return undefined;
         }
         if (!(await entryIdentity(name))) {
           const written = await writeGeneration(
@@ -945,60 +956,59 @@ export async function syncWorkspaceSkills(params: {
             source.revision,
           );
           if (!written.ok) {
-            return false;
+            return undefined;
           }
         }
         destination = name;
       }
       if (!destination || rejected?.has(destination) || !canReport(plan.identity, destination)) {
-        return false;
+        return undefined;
       }
       const folder = path.join(targetSkillsDir, destination);
       let revision: string;
       try {
         if (!(await fsp.lstat(folder)).isDirectory()) {
-          return false;
+          return undefined;
         }
         revision = prepareSkillBundle(await readSkillBundleTree(folder)).revision;
       } catch {
-        return false;
+        return undefined;
       } finally {
         assertCurrent?.();
         sandboxRuntime.signal?.throwIfAborted();
       }
       if (!source.predecessors.includes(revision)) {
-        return false;
+        return undefined;
       }
       if (!prior) {
         if (source.kind !== "ready" || revision !== source.revision) {
-          return false;
+          return undefined;
         }
         preservedLegacyDestinations.set(plan.identity, destination);
         runtimeSelectionChanged = true;
       }
       if (prior && sandboxRuntime.backend && !(await canUseReleased())) {
-        return false;
+        return undefined;
       }
-      plan.destinationPath = folder;
-      selectedRuntime.delete(plan.identity);
-      retainedUsage.set(plan.identity, {
-        skillName: plan.entry.skill.name,
-        skillFile: plan.entry.skill.filePath,
-        sourceFilePath: plan.entry.skill.filePath,
-        readPath: path.join(folder, "SKILL.md"),
-        skillSource: "bundled",
-        sourceArtifact: source.relativePath,
-        sourceRevision: revision,
-      });
-      return true;
+      return {
+        usage: {
+          skillName: plan.entry.skill.name,
+          skillFile: plan.entry.skill.filePath,
+          sourceFilePath: plan.entry.skill.filePath,
+          readPath: path.join(folder, "SKILL.md"),
+          skillSource: "bundled",
+          sourceArtifact: source.relativePath,
+          sourceRevision: revision,
+        },
+      };
     };
-    const retainGeneration = async (
-      plan: (typeof plans)[number],
+    const resolveGeneration = async (
+      plan: Plan,
       source: BundledSandboxSkillSource,
       rejected?: ReadonlySet<string>,
-    ) => {
+    ): Promise<RuntimeChoice | undefined> => {
       if (!sandboxRuntime || source.retentionUnavailable) {
-        return false;
+        return undefined;
       }
       const previous =
         source.retained ??
@@ -1013,7 +1023,7 @@ export async function syncWorkspaceSkills(params: {
         rejected?.has(previous.destination) ||
         !canReport(plan.identity, previous.destination)
       ) {
-        return false;
+        return undefined;
       }
       const usage = await readSyncedSkillGeneration(
         targetSkillsDir,
@@ -1022,13 +1032,13 @@ export async function syncWorkspaceSkills(params: {
       );
       assertCurrent?.();
       if (!usage) {
-        return false;
+        return undefined;
       }
       if (sandboxRuntime.backend) {
         const retained = await admit(previous.runtime);
         assertCurrent?.();
         if (!retained || retained.kind === "pending") {
-          return false;
+          return undefined;
         }
       } else if (previous.runtime.kind === "bundled") {
         const arch = (["x64", "arm64"] as const).find(
@@ -1037,29 +1047,138 @@ export async function syncWorkspaceSkills(params: {
             previous.runtime.executable,
         );
         if (!arch) {
-          return false;
+          return undefined;
         }
         if (!verifiedOffline.has(arch)) {
           const verified = await verifyExisting(arch, admissionBudget()).catch(admissionFailure);
           assertCurrent?.();
           if (!("executable" in verified) || verified.executable !== sandboxNodeExecutable(arch)) {
-            return false;
+            return undefined;
           }
           verifiedOffline.add(arch);
         }
       }
-      plan.destinationPath = path.join(targetSkillsDir, previous.destination);
-      retainedUsage.set(plan.identity, usage);
-      selectedRuntime.set(plan.identity, previous);
-      return true;
+      return { usage, generation: { ...previous } };
     };
+    const publishSelection = sandboxRuntime?.backend?.skillRuntimeTransport?.publish;
+    const publish =
+      publishSelection &&
+      (async ({ usage, generation }: RuntimeChoice) => {
+        const folder = path.dirname(usage.readPath);
+        const expected = generation?.revision ?? usage.sourceRevision;
+        try {
+          const files = await readSkillBundleTree(folder);
+          const bundle = prepareSkillBundle(files);
+          assertCurrent?.();
+          if (bundle.revision !== expected) {
+            throw new Error(
+              "Sandbox skill files do not match the selected revision. Sync the skills and retry.",
+            );
+          }
+          const { signal } = admissionBudget();
+          signal.throwIfAborted();
+          const destination = path.basename(folder);
+          const result = await publishSelection({ destination, files: bundle.files, signal });
+          assertCurrent?.();
+          signal.throwIfAborted();
+          if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
+            if (generation?.destination === destination) {
+              generation.guestReceipt = result.created;
+            }
+            return "verified" as const;
+          }
+          if (result !== "verified" && result !== "occupied") {
+            throw new Error("The sandbox did not confirm skill delivery.");
+          }
+          return result;
+        } catch (error) {
+          assertCurrent?.();
+          sandboxRuntime?.signal?.throwIfAborted();
+          if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+            throw error;
+          }
+          skillsLogger.warn("Remote sandbox skill publication failed", {
+            skill: usage.skillName,
+            error,
+          });
+          return "failed" as const;
+        }
+      });
+    const verifiedChoices = new Map<string, RuntimeChoice | undefined>();
     const retainAvailable = async (
-      plan: (typeof plans)[number],
+      plan: Plan,
       source: BundledSandboxSkillSource,
       rejected?: ReadonlySet<string>,
-    ) =>
-      (await retainGeneration(plan, source, rejected)) || retainPredecessor(plan, source, rejected);
+    ) => {
+      const choice =
+        verifiedChoices.get(plan.identity) ??
+        (sharedBudget?.signal.aborted
+          ? undefined
+          : ((await resolveGeneration(plan, source, rejected)) ??
+            (await resolvePredecessor(plan, source, rejected))));
+      if (!choice) {
+        return false;
+      }
+      select(plan, choice);
+      return true;
+    };
+    // Confirm the current selection before spending its shared deadline on a
+    // different generation. An expired replacement cannot re-probe the guest.
+    const confirmPrevious = async (
+      plan: Plan,
+      source: BundledSandboxSkillSource,
+      proposed?: string,
+    ) => {
+      if (
+        !publish ||
+        !sandboxRuntime ||
+        source.kind !== "ready" ||
+        verifiedChoices.has(plan.identity)
+      ) {
+        return;
+      }
+      const { identity } = plan;
+      const slot = generationSlot({ contextKey: sandboxRuntime.contextKey, identity });
+      const destination = selections.get(slot)?.destination;
+      if (!destination || destination === proposed) {
+        return;
+      }
+      const isReleased = preservedLegacyDestinations.get(identity) === destination;
+      // For unchanged source, wait for runtime selection to identify whether
+      // this is a replacement. Ordinary refreshes need only one guest check.
+      if (
+        !isReleased &&
+        !proposed &&
+        committedGenerations.some(
+          (row) =>
+            generationSlot(row) === slot &&
+            row.destination === destination &&
+            row.sourceRevision === source.revision,
+        )
+      ) {
+        return;
+      }
+      verifiedChoices.set(identity, undefined);
+      const choice = isReleased
+        ? await resolvePredecessor(plan, source)
+        : await resolveGeneration(plan, source);
+      if (
+        choice &&
+        path.basename(path.dirname(choice.usage.readPath)) === destination &&
+        (await publish(choice)) === "verified"
+      ) {
+        verifiedChoices.set(identity, choice);
+      }
+    };
     if (sandboxRuntime && runtimeSources.size > 0) {
+      if (publish) {
+        for (const plan of plans) {
+          const source = runtimeSources.get(plan.entry);
+          if (source && plan.destinationPath) {
+            await confirmPrevious(plan, source);
+          }
+        }
+      }
       const admission = packagedSource ? await admit() : undefined;
       assertCurrent?.();
       for (const plan of plans) {
@@ -1584,61 +1703,31 @@ export async function syncWorkspaceSkills(params: {
       survivingPlans.push({ destinationPath, entry });
     }
     if (sandboxRuntime) {
-      const publishSelection = sandboxRuntime.backend?.skillRuntimeTransport?.publish;
-      if (publishSelection) {
-        const publish = async (
-          plan: (typeof plans)[number],
-          usage: SkillUsagePath,
-          rejected: Set<string>,
-        ) => {
-          const { identity } = plan;
-          const folder = path.dirname(usage.readPath);
-          const expected = selectedRuntime.get(identity)?.revision ?? usage.sourceRevision;
-          const mayRelocate = !rejected.size;
-          rejected.add(path.basename(folder));
-          try {
-            const files = await readSkillBundleTree(folder);
-            const bundle = prepareSkillBundle(files);
-            assertCurrent?.();
-            if (bundle.revision !== expected) {
-              throw new Error(
-                "Sandbox skill files do not match the selected revision. Sync the skills and retry.",
-              );
-            }
-            const { signal } = admissionBudget();
-            signal.throwIfAborted();
-            const deliver = async (destination: string) => {
-              rejected.add(destination);
-              const result = await publishSelection({ destination, files: bundle.files, signal });
-              assertCurrent?.();
-              signal.throwIfAborted();
-              if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
-                const selection = selectedRuntime.get(identity);
-                if (selection?.destination === destination) {
-                  selectedRuntime.set(identity, { ...selection, guestReceipt: result.created });
-                }
-                return true;
-              }
-              if (result !== "verified" && result !== "occupied") {
-                throw new Error("The sandbox did not confirm skill delivery.");
-              }
-              return result === "verified";
-            };
-            if (!(await deliver(path.basename(folder)))) {
-              const previous = selectedRuntime.get(identity);
-              const copy = runtimeCopies.get(identity);
-              if (
-                !previous ||
-                !copy ||
-                !mayRelocate ||
-                previous.destination !== path.basename(folder)
-              ) {
-                throw new Error("The remote workspace already owns the released skill path.");
-              }
+      if (publish) {
+        for (const plan of plans) {
+          const { identity, entry } = plan;
+          const usage = retainedUsage.get(identity);
+          const source = runtimeSources.get(entry);
+          if (!usage || !source || verifiedChoices.get(identity)?.usage === usage) {
+            continue;
+          }
+          const destination = path.basename(path.dirname(usage.readPath));
+          if (!pendingRuntimePlans.has(identity)) {
+            await confirmPrevious(plan, source, destination);
+          }
+          const rejected = new Set([destination]);
+          const generation = selectedRuntime.get(identity);
+          const result = await publish({ usage, generation });
+          if (result === "verified") {
+            continue;
+          }
+          const copy = runtimeCopies.get(identity);
+          if (result === "occupied" && copy && generation?.destination === destination) {
+            try {
               const { relative, resolved: nextPath } = await allocateDestination(copy.base, true);
-              const fresh = { ...previous, destination: relative };
+              const fresh = { ...generation, destination: relative };
               delete fresh.guestReceipt;
-              const written = await writeGeneration(nextPath, files, fresh.revision);
+              const written = await writeGeneration(nextPath, copy.files, fresh.revision);
               if (!written.ok) {
                 throw new Error("Could not allocate a fresh sandbox skill generation.");
               }
@@ -1648,46 +1737,30 @@ export async function syncWorkspaceSkills(params: {
                 plan.entry.skill.filePath,
               );
               assertCurrent?.();
-              signal.throwIfAborted();
+              admissionBudget().signal.throwIfAborted();
               if (!next) {
                 throw new Error("Could not verify the new sandbox skill generation.");
               }
-              selectedRuntime.set(identity, fresh);
-              plan.destinationPath = nextPath;
-              runtimeSelectionChanged = true;
-              if (!(await deliver(fresh.destination))) {
-                throw new Error("The remote workspace also owns the new skill path.");
+              rejected.add(relative);
+              const relocated = { usage: next, generation: fresh };
+              if ((await publish(relocated)) === "verified") {
+                select(plan, relocated);
+                runtimeSelectionChanged = true;
+                continue;
               }
-              retainedUsage.set(identity, next);
+            } catch (error) {
+              admissionFailure(error);
             }
-            return true;
-          } catch (error) {
-            assertCurrent?.();
-            sandboxRuntime.signal?.throwIfAborted();
-            if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
-              throw error;
-            }
-            skillsLogger.warn("Remote sandbox skill publication failed", {
-              skill: usage.skillName,
-              error,
-            });
-            return false;
-          }
-        };
-        for (const plan of plans) {
-          const { identity, entry } = plan;
-          const usage = retainedUsage.get(identity);
-          const source = runtimeSources.get(entry);
-          if (!usage || !source) {
-            continue;
-          }
-          const rejected = new Set<string>();
-          if (await publish(plan, usage, rejected)) {
-            continue;
           }
           if (await retainAvailable(plan, source, rejected)) {
-            const previous = retainedUsage.get(identity);
-            if (previous && (await publish(plan, previous, rejected))) {
+            const previous = retainedUsage.get(identity)!;
+            if (
+              verifiedChoices.get(identity)?.usage === previous ||
+              (!admissionBudget().signal.aborted &&
+                (await publish({ usage: previous, generation: selectedRuntime.get(identity) })) ===
+                  "verified")
+            ) {
+              pendingRuntimePlans.add(identity);
               continue;
             }
           }

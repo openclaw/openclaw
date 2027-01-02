@@ -904,9 +904,13 @@ it.skipIf(process.platform === "win32").each([
   },
 );
 
-it.each(["python", "node"] as const)(
-  "keeps the verified %s selection online and offline when the next guest write fails",
-  async (previous) => {
+it.each(
+  ["python", "node"].flatMap((previous) =>
+    ["storage", "deadline", "cancel", "edited"].map((failure) => ({ previous, failure })),
+  ),
+)(
+  "protects the verified $previous selection during a guest upgrade ($failure)",
+  async ({ previous, failure }) => {
     const f = await createFixture();
     f.admission.mockRestore();
     if (previous === "python") {
@@ -929,7 +933,15 @@ it.each(["python", "node"] as const)(
       id: "managed",
       skillRuntimeTransport: { prepare: vi.fn(async () => {}), runCommand, publish },
     };
-    const sync = () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
+    const caller = new AbortController();
+    const sync = () => {
+      const options = f.syncOptions();
+      return syncWorkspaceSkills({
+        ...options,
+        readOnlyTarget: false,
+        sandboxRuntime: { ...options.sandboxRuntime, signal: caller.signal },
+      });
+    };
     f.selection.backend = backend;
     const [working] = await sync();
     const accepted = publish.mock.calls[0]![0];
@@ -940,22 +952,55 @@ it.each(["python", "node"] as const)(
       nextRevision = await f.publish();
     }
     hasNode = true;
-    publish.mockImplementation(async ({ destination }) => {
-      if (destination !== accepted.destination) {
+    const deadline = new AbortController();
+    const budget = vi.spyOn(runtimeAdmission, "createSkillRuntimeBudget").mockReturnValueOnce({
+      signal: AbortSignal.any([caller.signal, deadline.signal]),
+      timeoutMs: 30_000,
+    });
+    publish.mockImplementation(async ({ destination, signal }) => {
+      signal.throwIfAborted();
+      if (destination === accepted.destination) {
+        return failure === "edited" ? "occupied" : "verified";
+      }
+      if (failure === "storage") {
         throw new Error("guest storage full");
       }
-      return "verified";
+      if (failure === "cancel") {
+        caller.abort(new Error("session ended"));
+      } else {
+        deadline.abort(new DOMException("admission expired", "TimeoutError"));
+      }
+      signal.throwIfAborted();
+      throw new Error("unexpected replacement budget");
     });
-    expect(await sync()).toEqual([working]);
-    const rejected = publish.mock.calls[1]![0];
+    if (failure === "cancel") {
+      await expect(sync()).rejects.toThrow("session ended");
+    } else {
+      expect(await sync()).toEqual(failure === "edited" ? [] : [working]);
+    }
+    expect(budget).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(3);
+    expect(publish.mock.calls[1]![0].files).toEqual(accepted.files);
+    const rejected = publish.mock.calls[2]![0];
     expect(rejected.destination).not.toBe(accepted.destination);
-    expect(publish.mock.calls[2]![0].files).toEqual(accepted.files);
-    expect(await f.qualify()).toEqual([]);
+    expect(rejected.signal).toBe(publish.mock.calls[1]![0].signal);
+    expect(rejected.signal.aborted).toBe(failure !== "storage");
     const state = JSON.parse(
       await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
     );
+    if (failure === "edited") {
+      expect(state.runtime.selections).toMatchObject([{ destination: null }]);
+      expect(f.pending).toHaveBeenCalled();
+      return;
+    }
     expect(state.runtime.selections).toMatchObject([{ destination: accepted.destination }]);
     expect(JSON.stringify(state.runtime)).not.toContain(rejected.destination);
+    if (failure === "cancel") {
+      return;
+    }
+    if (failure === "storage") {
+      expect(await f.qualify()).toEqual([]);
+    }
     f.selection.backend = undefined;
     expect(await sync()).toEqual([working]);
     expect(f.pending).not.toHaveBeenCalled();
