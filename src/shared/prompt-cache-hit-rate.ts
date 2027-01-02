@@ -34,6 +34,7 @@ function readProviderCosts(value: unknown): ProviderCosts | undefined {
   ) {
     return { input, output, cacheRead, cacheWrite };
   }
+  return undefined;
 }
 
 export function latestRunUsage(messages: readonly unknown[] | undefined, turnCost?: number) {
