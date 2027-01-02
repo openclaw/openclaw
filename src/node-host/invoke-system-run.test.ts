@@ -1176,7 +1176,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     async () => {
       const cwd = fixtureDir("env-split-");
       const command = (payload: string) => ["/usr/bin/env", "-S", payload, "/bin/echo", "OK"];
-      for (const payload of ["REPORT_TAG='build#42'", 'REPORT_TAG="build #42"']) {
+      for (const payload of [
+        "REPORT_TAG='build#42'",
+        'REPORT_TAG="build #42"',
+        "REPORT_TAG='build#42' REPORT_FILTER=*.csv",
+        "REPORT_FILTER=report?.csv REPORT_TAG='batch #7'",
+      ]) {
         const argv = command(payload);
         const run = await reviewedOnce(argv, cwd);
         expect(runArgv((await run()).runCommand)).toEqual(argv);
@@ -1187,7 +1192,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           message: expect.stringContaining("blocked env assignment keys: BASH_ENV"),
         },
       );
-      for (const payload of ["REPORT_TAG=build # comment", "REPORT_TAG='build#42' /bin/echo"]) {
+      for (const payload of [
+        "REPORT_TAG=build # comment",
+        "REPORT_TAG='build#42' /bin/echo",
+        "REPORT_TAG='build#42' ''",
+      ]) {
         expect(await prepareCwd(command(payload), cwd)).toMatchObject({ ok: false });
       }
     },

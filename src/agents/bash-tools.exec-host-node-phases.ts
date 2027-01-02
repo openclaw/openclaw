@@ -681,7 +681,7 @@ export async function prepareNodeSystemRun(params: {
   const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload, params.target.argv, {
     ...params.request,
     nodeId: params.target.nodeId,
-    windows: isWindowsNodePlatform(params.target.platform),
+    platform: params.target.platform,
   });
   if (!prepared) {
     throw new Error(INVALID_NODE_PREPARE_RESPONSE);

@@ -161,7 +161,7 @@ function resolveEnvSplitPayload(
   if (/[\\$]|[^\S \t]/u.test(payload)) {
     return null;
   }
-  const innerArgv = splitShellArgs(payload, { rejectShellSyntax: payload.includes("#") });
+  const innerArgv = splitShellArgs(payload, { rejectComments: true });
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }

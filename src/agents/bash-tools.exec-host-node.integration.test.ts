@@ -2338,6 +2338,7 @@ it("preserves a target deny introduced while approval was pending", async () => 
 });
 
 it.each([
+  ...(process.platform === "darwin" ? [["/var/tmp", "full", "always", false] as const] : []),
   ["node://node-1/skills/demo", "full", "always", false],
   ["src/agents", "full", "always", false],
   ["src/agents/../agents", "full", "always", false],

@@ -8,6 +8,7 @@ import type {
   SystemRunApprovalPlan,
 } from "./exec-approvals.js";
 import { isShellWrapperExecutable, normalizeExecutableToken } from "./exec-wrapper-resolution.js";
+import { isWindowsNodePlatform } from "./node-shell.js";
 import { normalizeSystemRunApprovalPlan } from "./system-run-approval-plan.js";
 import { resolveSystemRunCommandRequest } from "./system-run-command.js";
 import {
@@ -211,8 +212,12 @@ function normalizeAllowAlwaysCoverage(raw: unknown): NodeAllowAlwaysCoverage | n
   return result;
 }
 
-function matchesLegacyWorkdir(requested: string, prepared: string, windows: boolean): boolean {
-  if (windows) {
+function matchesLegacyWorkdir(
+  requested: string,
+  prepared: string,
+  platform?: string | null,
+): boolean {
+  if (isWindowsNodePlatform(platform)) {
     const parts = requested.split(/[\\/]/u);
     const unc =
       parts[0] === "" &&
@@ -224,23 +229,35 @@ function matchesLegacyWorkdir(requested: string, prepared: string, windows: bool
       path.win32.resolve(requested) === prepared
     );
   }
+  if (
+    !requested.startsWith("/") ||
+    requested.startsWith("//") ||
+    requested.split("/").includes("..")
+  ) {
+    return false;
+  }
+  const resolved = path.posix.resolve(requested);
   return (
-    requested.startsWith("/") &&
-    !requested.startsWith("//") &&
-    !requested.split("/").includes("..") &&
-    path.posix.resolve(requested) === prepared
+    resolved === prepared ||
+    ((platform === "darwin" || platform === "macos") &&
+      /^\/(?:tmp|var|etc)\//u.test(resolved) &&
+      `/private${resolved}` === prepared)
   );
 }
 
-function matchesRelativeWorkdir(requested: string, prepared: string, windows: boolean): boolean {
-  const target = windows ? path.win32 : path.posix;
+function matchesRelativeWorkdir(
+  requested: string,
+  prepared: string,
+  platform?: string | null,
+): boolean {
+  const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
   const parts = target
     .normalize(requested)
     .split(target.sep)
     .filter((part) => part && part !== ".");
   return (
     !prepared.includes("\0") &&
-    matchesLegacyWorkdir(prepared, prepared, windows) &&
+    matchesLegacyWorkdir(prepared, prepared, platform) &&
     !parts.includes("..") &&
     (parts.length === 0 || prepared.endsWith(target.sep + parts.join(target.sep)))
   );
@@ -255,7 +272,7 @@ export function parsePreparedSystemRunPayload(
     security: ExecSecurity;
     ask: ExecAsk;
     strictInlineEval?: boolean;
-    windows: boolean;
+    platform?: string | null;
   },
 ): PreparedRunPayload | null {
   if (!isRecord(raw)) {
@@ -269,14 +286,14 @@ export function parsePreparedSystemRunPayload(
   }
   let legacyRelativeCwd = false;
   if (request?.workdir) {
-    const { workdir, windows } = request;
+    const { workdir, platform } = request;
     const skill = workdir.startsWith("node://");
     if (
       skill &&
       (!nodeSkillDirectoryName(workdir, request.nodeId) ||
         !plan.cwd ||
         plan.cwd.includes("\0") ||
-        !matchesLegacyWorkdir(plan.cwd, plan.cwd, windows))
+        !matchesLegacyWorkdir(plan.cwd, plan.cwd, platform))
     ) {
       return null;
     }
@@ -284,10 +301,10 @@ export function parsePreparedSystemRunPayload(
     if (
       resolution === undefined &&
       !skill &&
-      !(windows ? path.win32 : path.posix).parse(workdir).root &&
+      !(isWindowsNodePlatform(platform) ? path.win32 : path.posix).parse(workdir).root &&
       (request.ask !== "off" || (execPolicy && execPolicy.ask !== "off"))
     ) {
-      if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, windows)) {
+      if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, platform)) {
         return null;
       }
       legacyRelativeCwd = true;
@@ -298,7 +315,7 @@ export function parsePreparedSystemRunPayload(
       (plan.cwd &&
         (resolution === undefined
           ? skill ||
-            matchesLegacyWorkdir(workdir, plan.cwd, windows) ||
+            matchesLegacyWorkdir(workdir, plan.cwd, platform) ||
             (request.security === "full" &&
               request.ask === "off" &&
               !request.strictInlineEval &&
