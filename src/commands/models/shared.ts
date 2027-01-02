@@ -375,8 +375,9 @@ export function requireKnownModelProvider(
 export async function updateDefaultModelPrimaryConfig(params: {
   modelRaw: string;
   field: "model" | "imageModel";
-}): Promise<{ updated: OpenClawConfig; warning?: string }> {
+}): Promise<{ updated: OpenClawConfig; warning?: string; uncatalogued?: ModelRef }> {
   let warning: string | undefined;
+  let uncatalogued: ModelRef | undefined;
   const updated = await updateConfig(
     (cfg, context) => {
       const resolvedTarget = resolveDefaultModelPrimaryTarget({
@@ -390,6 +391,7 @@ export async function updateDefaultModelPrimaryConfig(params: {
         context.providerRegistryAvailable,
       );
       warning = inspection.warning;
+      uncatalogued = inspection.status === "uncatalogued-provider" ? resolvedTarget : undefined;
       if (inspection.status === "unknown-model") {
         warning = `Warning: Model "${inspection.ref}" is not in the local model catalog for provider "${inspection.provider}". The provider is installed or configured, so the selection was saved; verify the model ID if it is not a newly released or self-hosted model.`;
       } else if (inspection.status === "uncatalogued-provider") {
@@ -412,7 +414,7 @@ export async function updateDefaultModelPrimaryConfig(params: {
       }),
     ],
   );
-  return { updated, ...(warning ? { warning } : {}) };
+  return { updated, ...(warning ? { warning } : {}), ...(uncatalogued ? { uncatalogued } : {}) };
 }
 
 export { modelKey };

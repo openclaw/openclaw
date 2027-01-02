@@ -153,6 +153,26 @@ describe("node-host skill-bin cache", () => {
 });
 
 describe("node-host invocation cancellation", () => {
+  it("does not launch an invocation cancelled while disconnect cleanup is pending", async () => {
+    const cleanup = createDeferred();
+    mocks.disconnectPlugins.mockImplementationOnce(() => cleanup.promise);
+    const runtime = await startRuntime();
+    try {
+      const disconnect = runtime.cancelAll();
+      const pending = runtime.invoke(frame);
+      runtime.cancel(frame.id);
+      cleanup.resolve();
+      await Promise.all([disconnect, pending]);
+      expect(mocks.handleInvoke).not.toHaveBeenCalled();
+
+      await runtime.invoke(frame);
+      expect(mocks.handleInvoke).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup.resolve();
+      await runtime.close();
+    }
+  });
+
   it("does not admit a queued invocation after its connection is retired", async () => {
     const runtime = await startRuntime();
     const pending = runtime.invoke({ ...frame, command: "system.run" });

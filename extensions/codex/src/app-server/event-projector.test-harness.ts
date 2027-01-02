@@ -133,7 +133,7 @@ export async function createProjectorWithHooks(options?: CodexAppServerEventProj
   const afterCompaction = vi.fn();
   initializeGlobalHookRunner(
     createMockPluginRegistry([
-      { hookName: "before_compaction", handler: beforeCompaction },
+      { hookName: "before_compaction", handler: beforeCompaction, conversationAccessAllowed: true },
       { hookName: "after_compaction", handler: afterCompaction },
     ]),
   );
@@ -323,4 +323,13 @@ export function pendingCommandStarted(id: string): ProjectorNotification {
       durationMs: null,
     },
   });
+}
+
+export function saveAnswersForSteer(projector: CodexAppServerEventProjector) {
+  const enqueue = vi.spyOn(projector.transcriptCheckpoint, "enqueue");
+  projector.saveAnswers(true);
+  projector.acceptSteer();
+  const messages = enqueue.mock.calls.flatMap(([entry]) => entry.read() ?? []);
+  enqueue.mockRestore();
+  return messages;
 }

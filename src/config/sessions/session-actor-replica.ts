@@ -1,3 +1,4 @@
+import { sqliteDatabaseWriteScopeOwnerForPath } from "../../infra/sqlite-database-admission.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { sessionChangeAffectsStoredRow } from "../../sessions/session-row-facts.js";
@@ -47,13 +48,14 @@ import {
   projectSessionRowEntry,
 } from "./session-entry-snapshot-values.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
+import type { SessionTranscriptAccountingSeed } from "./session-transcript-accounting.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts.types.js";
 
 const MAX_SNAPSHOTS = 128;
-const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_BYTES = 64 * 1024 * 1024;
 
 const transcriptSizes = new WeakMap<object, number>();
 
@@ -118,6 +120,7 @@ export function ensureReplicaSubscription(): void {
       const unchangedEntry =
         unchangedMarker && cell.entry ? { ...cell.entry, projection: undefined } : undefined;
       const previousTranscript = cell.transcript;
+      const accountingSeed = cell.accountingSeed;
       const participantPostimage = readSessionActorParticipantPostimage(
         { database, sessionKey },
         cell.snapshot,
@@ -129,7 +132,7 @@ export function ensureReplicaSubscription(): void {
         : cell.entry?.projection;
       discard(cell);
       if (participantPostimage) {
-        retainSnapshot(cell, participantPostimage, cell.generation);
+        retainSnapshot(cell, participantPostimage, cell.generation, accountingSeed);
         if (previousTranscript) {
           retainTranscript(cell, previousTranscript);
         }
@@ -178,7 +181,12 @@ export function ensureReplicaSubscription(): void {
               )))
       ) {
         if (prepared.actorPostimage) {
-          retainSnapshot(cell, prepared.actorPostimage, prepared.source.incarnation);
+          retainSnapshot(
+            cell,
+            prepared.actorPostimage,
+            prepared.source.incarnation,
+            accountingSeed,
+          );
           if (
             previousTranscript &&
             previousTranscript.sessionId === prepared.actorPostimage.entry?.sessionId &&
@@ -237,14 +245,29 @@ function retainEntry(cell: ReplicaCell, entry: SessionActorEntryFacts): void {
 
 function retainSnapshot(
   cell: ReplicaCell,
-  state: SessionActorHotState,
+  incoming: SessionActorHotState,
   generation: string | undefined,
+  seed = cell.accountingSeed,
 ): void {
+  const { transcript } = incoming;
+  const matchingSeed =
+    seed &&
+    generation === cell.generation &&
+    seed.sessionId === incoming.entry?.sessionId &&
+    sameSessionTranscriptContextVersion(seed.version, transcript.version) &&
+    (!transcript.contextStats || transcript.contextStats === seed.stats)
+      ? seed
+      : undefined;
+  const state =
+    matchingSeed && !transcript.contextStats
+      ? { ...incoming, transcript: { ...transcript, contextStats: matchingSeed.stats } }
+      : incoming;
   if (cell.snapshot === state && cell.generation === generation) {
     return touch(cell);
   }
   const previousTranscript = cell.transcript;
   discard(cell);
+  cell.accountingSeed = matchingSeed;
   freezeTrustedJsonSnapshot(state.target);
   state.entry = shareSessionActorEntryFields(state.entry);
   freezeTrustedJsonSnapshot(state.entry);
@@ -254,6 +277,24 @@ function retainSnapshot(
   Object.freeze(state.transcript.watermark);
   cell.snapshot = state;
   cell.generation = generation;
+  if (
+    generation &&
+    state.version.postgresWriter !== undefined &&
+    cell.target.database.kind === "file"
+  ) {
+    const scope = sqliteDatabaseWriteScopeOwnerForPath(
+      cell.target.database.nativeLocation,
+      cell.target.sessionKey,
+    );
+    if (scope) {
+      pool.postgresOwners.set(scope, {
+        key: sessionActorReplicaTargetKey(cell.target),
+        generation,
+        version: Object.freeze(state.version),
+        writeToken: state.writeToken,
+      });
+    }
+  }
   cell.bytes = chargeSessionActorReplicaEntryFields(pool, cell, state);
   pool.snapshots += 1;
   pool.bytes += cell.bytes;
@@ -380,6 +421,11 @@ function readCurrentEntryCell(target: FileTarget, admitted?: DatabasePathIdentit
   return token ? { cell, state, incarnation: cell.generation } : undefined;
 }
 
+export function preferredSessionPatchWriter(path: string, sessionKey: string): number | undefined {
+  const scope = sqliteDatabaseWriteScopeOwnerForPath(path, sessionKey);
+  return scope && pool.postgresOwners.get(scope)?.version.postgresWriter;
+}
+
 export function readSessionActorEntryFacts(
   target: FileTarget,
   snapshotFields: SessionActorEntryFacts["snapshots"] = "full",
@@ -443,8 +489,7 @@ export function readSessionActorEmptyPendingInputHistory(
     { path: admitted.canonicalPath, sessionKey },
     admitted,
   )?.cell.snapshot;
-  return snapshot?.entry?.sessionId === sessionId &&
-    snapshot.pendingInputs.every((row) => row.consumed_event_id !== null)
+  return snapshot?.entry?.sessionId === sessionId && snapshot.hasUnconsumedInputs === false
     ? { status: snapshot.entry.status, lastRunId: snapshot.entry.lastRunId }
     : undefined;
 }
@@ -456,6 +501,24 @@ export function readSessionActorTranscriptStateFromReplica(params: {
 }) {
   const snapshot = readCurrentEntryCellForPath(params)?.cell.snapshot;
   return snapshot?.entry?.sessionId === params.sessionId ? snapshot : undefined;
+}
+
+export function retainSessionActorAccounting(
+  target: { path: string; sessionKey: string; sessionId: string },
+  seed: SessionTranscriptAccountingSeed,
+) {
+  const cell = readCurrentEntryCellForPath(target)?.cell;
+  const snapshot = cell?.snapshot;
+  if (
+    !cell ||
+    !snapshot ||
+    snapshot.transcript.contextStats ||
+    snapshot.entry?.sessionId !== target.sessionId ||
+    seed.sessionId !== target.sessionId
+  ) {
+    return;
+  }
+  retainSnapshot(cell, snapshot, cell.generation, seed);
 }
 
 export function readSessionActorCompleteTranscriptFromReplica(params: {
@@ -572,7 +635,8 @@ export function retainSessionActorEntryFacts(
 export function createSessionActorReplica(params: {
   lifetime: SessionActorLifetime;
   target: FileTarget;
-  currentGeneration: () => string | undefined;
+  postgres?: boolean;
+  currentGeneration: (postgresWriter?: number) => string | undefined;
 }) {
   ensureReplicaSubscription();
   const target = structuredClone(params.target);
@@ -585,9 +649,9 @@ export function createSessionActorReplica(params: {
     discard(owned);
     forgetUnused(owned);
   };
-  const generation = (): string | undefined => {
+  const generation = (postgresWriter?: number): string | undefined => {
     try {
-      return params.currentGeneration();
+      return params.currentGeneration(postgresWriter);
     } catch {
       return undefined;
     }
@@ -598,9 +662,36 @@ export function createSessionActorReplica(params: {
     writeToken = scopedWriteToken(target, state.dependencySessionIds),
   ): boolean =>
     expectedGeneration !== undefined &&
-    expectedGeneration === generation() &&
+    expectedGeneration === generation(state.version.postgresWriter) &&
     sessionActorReplicaTargetKey(state.target) === key &&
     state.writeToken === writeToken;
+  const postgresOwner = () => {
+    const scope =
+      params.postgres &&
+      sqliteDatabaseWriteScopeOwnerForPath(target.database.nativeLocation, target.sessionKey);
+    const owner = scope && pool.postgresOwners.get(scope);
+    return owner &&
+      owner.key === key &&
+      owner.generation === generation(owner.version.postgresWriter)
+      ? owner
+      : undefined;
+  };
+  const postgresHandoff = () => {
+    const owner = postgresOwner();
+    return owner && { version: owner.version, writeToken: owner.writeToken };
+  };
+  const reconcile = (state: SessionActorHotState, expectedGeneration: string | undefined) => {
+    const owner = postgresOwner();
+    if (
+      owner &&
+      owner.version.postgresWriter !== state.version.postgresWriter &&
+      owner.writeToken === state.writeToken &&
+      accepts(state, expectedGeneration)
+    ) {
+      return { state: { ...state, version: owner.version }, generation: owner.generation };
+    }
+    return { state, generation: expectedGeneration };
+  };
   const install = (
     state: SessionActorHotState,
     expectedGeneration: string | undefined,
@@ -638,9 +729,13 @@ export function createSessionActorReplica(params: {
       return owned.snapshot;
     },
     readEntry: () => (!closed ? readCurrentEntryCell(target)?.state : undefined),
+    postgresHandoff,
     beginRead() {
       const expectedGeneration = begin();
-      return (state: SessionActorHotState) => install(state, expectedGeneration);
+      return (state: SessionActorHotState) => {
+        const current = reconcile(state, expectedGeneration);
+        return install(current.state, current.generation);
+      };
     },
     beginCommand() {
       const previous = owned.snapshot;
@@ -648,8 +743,17 @@ export function createSessionActorReplica(params: {
       const reference = previous ?? (owned.entry?.snapshots === "full" ? owned.entry : undefined);
       const previousGeneration = owned.generation;
       const expectedGeneration = begin();
+      let staleGeneration = expectedGeneration;
       return {
         preimage: previousGeneration === expectedGeneration ? reference : undefined,
+        handoff: postgresHandoff(),
+        accountingSeed:
+          previousGeneration === expectedGeneration ? owned.accountingSeed : undefined,
+        stalePostimage(state: SessionActorHotState): SessionActorHotState {
+          const current = reconcile(state, expectedGeneration);
+          staleGeneration = current.generation;
+          return current.state;
+        },
         settle<Value>(outcome: SessionActorOutcome<Value>): boolean {
           if (outcome.kind === "rolled-back") {
             const restored = previous !== undefined && install(previous, previousGeneration);
@@ -663,7 +767,7 @@ export function createSessionActorReplica(params: {
             return false;
           }
           if (outcome.kind === "stale-version") {
-            return install(outcome.postimage, expectedGeneration);
+            return install(outcome.postimage, staleGeneration);
           }
           const installed = install(outcome.receipt.postimage, expectedGeneration);
           if (installed) {

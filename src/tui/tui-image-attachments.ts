@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
+import { hasErrnoCode } from "../infra/errno.js";
 import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import { MAX_IMAGE_INPUT_PIXELS } from "../media/image-processor-config.js";
 import type { TuiChatAttachment } from "./tui-backend.js";
@@ -184,8 +185,13 @@ export function createPendingImageAttachmentFromBytes(params: {
   };
 }
 
-function splitShellLikeTokens(input: string, platform: NodeJS.Platform): string[] | null {
-  const tokens: string[] = [];
+function parseShellLikePaths(
+  input: string,
+  platform: NodeJS.Platform,
+  toPath: (token: string) => string | null,
+): string[] | null {
+  const paths: string[] = [];
+  const tokenSeparator = platform === "win32" ? /\s/u : /[ \t\r\n]/u;
   let current = "";
   let quote: "'" | '"' | null = null;
   let hasToken = false;
@@ -219,9 +225,13 @@ function splitShellLikeTokens(input: string, platform: NodeJS.Platform): string[
       hasToken = true;
       continue;
     }
-    if (/\s/u.test(ch)) {
+    if (tokenSeparator.test(ch)) {
       if (hasToken) {
-        tokens.push(current);
+        const resolved = toPath(current);
+        if (resolved === null) {
+          return null;
+        }
+        paths.push(resolved);
         current = "";
         hasToken = false;
       }
@@ -235,9 +245,13 @@ function splitShellLikeTokens(input: string, platform: NodeJS.Platform): string[
     return null;
   }
   if (hasToken) {
-    tokens.push(current);
+    const resolved = toPath(current);
+    if (resolved === null) {
+      return null;
+    }
+    paths.push(resolved);
   }
-  return tokens;
+  return paths;
 }
 
 function normalizeCandidateImagePath(
@@ -292,35 +306,31 @@ export function parsePastedImageFilePaths(
   const platform = options?.platform ?? process.platform;
   const homeDir = options?.homeDir ?? os.homedir();
 
-  const tokens = splitShellLikeTokens(trimmed, platform);
-  if (tokens && tokens.length > 0) {
-    const normalizedTokens = tokens.map((token) =>
-      normalizeCandidateImagePath(token, { homeDir, platform }),
-    );
-    if (normalizedTokens.every((entry): entry is string => entry !== null)) {
-      return normalizedTokens;
+  const toPath = (candidate: string) =>
+    normalizeCandidateImagePath(candidate, { homeDir, platform });
+
+  const shellPaths = parseShellLikePaths(trimmed, platform, toPath);
+  if (shellPaths && shellPaths.length > 0) {
+    return shellPaths;
+  }
+
+  const linePaths: string[] = [];
+  for (const rawLine of trimmed.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) {
+      continue;
     }
-  }
-
-  const rawLines = trimmed
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (rawLines.length === 0) {
-    return null;
-  }
-
-  const wholeLinesNormalized = rawLines.map((line) => {
     const unquoted =
       (line.startsWith("'") && line.endsWith("'")) || (line.startsWith('"') && line.endsWith('"'))
         ? line.slice(1, -1)
         : line;
-    return normalizeCandidateImagePath(unquoted, { homeDir, platform });
-  });
-  if (wholeLinesNormalized.every((entry): entry is string => entry !== null)) {
-    return wholeLinesNormalized;
+    const resolved = toPath(unquoted);
+    if (resolved === null) {
+      return null;
+    }
+    linePaths.push(resolved);
   }
-  return null;
+  return linePaths;
 }
 
 export function resolveExistingPastedImagePaths(
@@ -365,8 +375,7 @@ export async function readBoundedRegularFile(
   try {
     handle = await open(filePath, flags);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === "ENOENT") {
+    if (hasErrnoCode(error, "ENOENT")) {
       return { ok: false, reason: "not-found" };
     }
     return {

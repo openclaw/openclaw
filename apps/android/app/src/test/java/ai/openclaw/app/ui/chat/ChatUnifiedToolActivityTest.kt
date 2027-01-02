@@ -1,6 +1,8 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -30,6 +32,17 @@ class ChatUnifiedToolActivityTest {
     calls: List<ChatPendingToolCall>,
     runs: Int = 1,
   ): ChatTimeline = prepareChatHistory(messages, "agent:main:dashboard:tools", "agent:main:main").buildTimeline(runs, calls, null)
+
+  @Test fun staleToolActivityCannotSeedAnotherChatsBridge() {
+    val oldOwner = ChatComposerOwner("gateway", "main", "old-chat")
+    val newOwner = oldOwner.copy(sessionKey = "new-chat")
+    val stale = ChatController.ToolActivitySnapshot(oldOwner, listOf(first))
+    val bridge = LiveToolActivityBridge()
+
+    assertEquals(listOf(first), stale.forOwner(oldOwner))
+    assertTrue(bridge.update("root", stale.forOwner(newOwner)).isEmpty())
+    assertTrue(bridge.update("root", emptyList()).isEmpty())
+  }
 
   @Test fun dispatcherLiveRowsUnwrapWithoutRewritingPendingCallsOrKeys() {
     val args = Json.parseToJsonElement("""{"id":"web_search","args":{"query":"OpenClaw release notes October 2026"}}""").jsonObject
@@ -135,7 +148,7 @@ class ChatUnifiedToolActivityTest {
     val history = listOf(user, result("read"), result("check", "publish"), draft)
     val live = timeline(history, listOf(second.copy(runId = "publish", startedAtMs = 5)))
     val finished = history + result("exec", "publish").copy(timestampMs = 6) + draft.copy(id = "done", runId = "publish", timestampMs = 7)
-    val expanded = prepareChatHistory(finished, "main", "main").buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf("answer", "done"))
+    val expanded = prepareChatHistory(finished, "main", "main").buildTimeline(0, emptyList(), null).withWork()
     val expected = listOf("user", "run:read, publish:check", "answer", "publish:exec")
     assertEquals(expected, displayOrder(live))
     assertEquals(expected + "done", displayOrder(expanded))
@@ -156,7 +169,7 @@ class ChatUnifiedToolActivityTest {
     )
     val live = timeline(history, listOf(second.copy(runId = "publish", startedAtMs = 6)))
     val finished = history + result("exec", "publish").copy(timestampMs = 7) + answer.copy(id = "done", runId = "publish", timestampMs = 8)
-    val expanded = prepareChatHistory(finished, "main", "main").buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf("answer", "done"))
+    val expanded = prepareChatHistory(finished, "main", "main").buildTimeline(0, emptyList(), null).withWork()
     assertEquals(listOf("user", "run:read", "answer", "review", "publish:exec", "done"), displayOrder(expanded))
     assertEquals(toolKeys(live), toolKeys(expanded))
   }
@@ -204,7 +217,7 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf("user") + answers, displayOrder(collapsed))
     val summaries = collapsed.items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
     assertEquals(answers, summaries.asReversed().map { it.key })
-    val expanded = completed.buildTimeline(0, emptyList(), null, expandedWorkKeys = answers.toSet())
+    val expanded = completed.buildTimeline(0, emptyList(), null).withWork()
     assertEquals(expected + "publish-answer", displayOrder(expanded))
     assertEquals(toolKeys(live), toolKeys(expanded))
   }
@@ -252,9 +265,12 @@ class ChatUnifiedToolActivityTest {
 
   @Test fun completedWorkDoesNotReappearAsALiveDuplicate() {
     val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
-    val rows = timeline(listOf(user, result("read"), answer), listOf(first.copy(isComplete = true)), runs = 0).items
-    assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
-    assertTrue(rows.filterIsInstance<ChatTimelineItem.ToolActivity>().isEmpty())
+    for (failed in listOf(false, true)) {
+      val saved = result("read").let { row -> row.copy(content = row.content.map { it.copy(toolActivity = it.toolActivity?.copy(isError = failed)) }) }
+      val rows = timeline(listOf(user, saved, answer), listOf(first.copy(isComplete = true, isError = failed)), runs = 0).items
+      assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+      assertTrue("failed=$failed", rows.filterIsInstance<ChatTimelineItem.ToolActivity>().isEmpty())
+    }
   }
 
   @Test fun acknowledgementRekeyDoesNotRetainTheProvisionalRow() {

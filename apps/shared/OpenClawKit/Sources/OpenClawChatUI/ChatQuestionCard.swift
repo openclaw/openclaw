@@ -109,7 +109,7 @@ public final class OpenClawQuestionCardModel: Identifiable {
 
     #if os(iOS)
     func answerAnchor(in cells: [ChatAssistantListCell]) -> Int? {
-        guard self.record.status == .answered else { return nil }
+        guard !self.isSubmitting, self.status() != .pending else { return nil }
         let created = Double(self.record.createdatms)
         return cells.last { cell in
             guard let part = cell.part else { return false }

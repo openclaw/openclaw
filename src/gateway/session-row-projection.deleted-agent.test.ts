@@ -81,3 +81,57 @@ it.each(["valid", "retired", "unrelated"])(
     });
   },
 );
+
+it("skips missing registered database paths on ENOENT while propagating lookup errors", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { createRetainedAgentDatabaseMatcherFromSnapshot } =
+      await import("../state/agent-deletion-discovery.js");
+    const removedPath = state.statePath("agents", "departed", "agent", "openclaw-agent.sqlite");
+    const matcher = createRetainedAgentDatabaseMatcherFromSnapshot(process.env, () => [], {
+      retainedDeletions: {
+        status: "present",
+        entries: [
+          {
+            agentId: "retired",
+            agentDir: path.dirname(removedPath),
+            databasePaths: [removedPath],
+            cleanupCompleted: true,
+          },
+        ],
+        held: [],
+      },
+      registeredAgentDatabases: [
+        {
+          agentId: "departed",
+          path: removedPath,
+          schemaVersion: 20,
+          lastSeenAt: 1,
+          sizeBytes: null,
+        },
+      ],
+    });
+
+    expect(matcher(removedPath, "other")).toMatchObject({
+      agentId: "retired",
+      cleanupCompleted: true,
+    });
+
+    const nativeRealpath = fs.realpathSync.native;
+    let removedPathCalls = 0;
+    const spy = vi.spyOn(fs.realpathSync, "native").mockImplementation((target, options) => {
+      if (String(target) === removedPath) {
+        removedPathCalls += 1;
+        if (removedPathCalls >= 2) {
+          throw Object.assign(new Error("EIO: input/output error, realpath"), { code: "EIO" });
+        }
+      }
+      return nativeRealpath(target, options);
+    });
+    try {
+      expect(() => matcher(removedPath, "other")).toThrow(/EIO/);
+      expect(removedPathCalls).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

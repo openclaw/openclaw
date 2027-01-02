@@ -29,12 +29,14 @@ import type { VerboseLevel } from "../thinking.shared.js";
 import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
 import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
+import type { QueuedThreadStarter } from "./queue/types.js";
 import type { ReplyCallbackCustodyBinding } from "./reply-callback-custody.js";
 import type { ReplyOptionsWithOperationRunState } from "./reply-operation-run-state.js";
 import type { ReplySourceBinding } from "./reply-source-binding.types.js";
 import type {
   ScheduledSessionAutomation,
   SessionEventExecution,
+  SessionEventOptions,
 } from "./session-event-contract.js";
 
 export type ReplySessionBinding = {
@@ -54,8 +56,10 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  questionPromptsHidden?: boolean;
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
     readQueuedEdit?: () => Promise<string | undefined>;
+    queuedThreadStarter?: QueuedThreadStarter;
   };
   normalizeThinkingLevelOverride?: boolean;
   withCommandNativeSubagents?: <T>(
@@ -75,7 +79,7 @@ type InternalReplySessionOptions = {
   awaitSessionDiffBaseline?: () => Promise<void>;
   modelOverride?: string;
   scheduledAutomation?: ScheduledSessionAutomation;
-  replyExpectation?: "optional";
+  replyExpectation?: SessionEventOptions["replyExpectation"];
   internalEventExecution?: SessionEventExecution;
   sessionPrincipalTurn?: boolean;
   queuedFollowupAbortSignal?: AbortSignal;
@@ -108,9 +112,11 @@ type InternalReplySessionOptions = {
   bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   onSessionCreated?: (created: SessionEntryCreationCommit) => void;
+  adoptConcurrentSessionCreation?: () => Promise<void>;
 
   onRawLlmResponse?: (response: string) => void;
   onSessionPrepared?: (binding: ReplySessionBinding) => void;
+  onMediaTitleSource?: (text: string) => void;
   onTranscriptStartPreparation?: () => (() => void) | undefined;
   onSessionMetadataChanges?: (changes: CommandSessionMetadataChange[]) => void;
   onRunVerbosityResolved?: (settings: ReplyRunVerbosity) => void;

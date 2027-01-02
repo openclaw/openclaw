@@ -125,6 +125,15 @@ the job's uploaded artifacts.
 
 A reducer-only rerun can reuse the successful combined screenshot capture from an earlier attempt of the same run. The reducer still requires matching source and workflow SHAs, run ID, pinned tooling, artifact digests, and successful captures. All three families must come from one capture attempt. The final manifest preserves that producer attempt and records the reducer attempt separately; future-attempt artifacts remain invalid.
 
+Android CI uses the runner's Temurin 17 and 21 installations when available.
+Signed APK and store builds retain Temurin 21.0.12.1+1 for Gradle. A missing JDK
+comes from a fixed GitHub release archive verified against a repository-pinned
+SHA-256 digest and the Adoptium signing key. Check digest updates against
+the [Foojay package records](https://api.foojay.io/disco/v3.0/) and GitHub
+release asset metadata. The signing key comes from the
+[pinned setup-java source](https://github.com/actions/setup-java/blob/b843ebf9b913146b38da2eaa7aeddf76074ae1ad/src/distributions/temurin/adoptium-key.ts).
+Gradle uses the selected installations with automatic provisioning disabled.
+
 Android screenshot capture runs phone and Wear serially on `ubuntu-24.04`, using
 the shared Android toolchain action's API 36 phone and API 34 Wear images and KVM
 setup. It calls `pnpm android:screenshots`, the script also invoked by the Android
@@ -714,7 +723,9 @@ small set of security policy and enforcement files that require SecOps approval.
 | Dependency changes requiring review        | Admin authors exempt; Maintain authors qualify for routine updates below | `/allow-dependencies-change` from a repository admin or active SecOps member; SecOps authors exempt |
 | SecOps-owned files in `.github/CODEOWNERS` | Independent SecOps code-owner approval                                   | Independent SecOps code-owner approval                                                              |
 
-The **Security Review** workflow runs both guards from trusted repository code.
+Changes that can raise a database reader floor have their own [schema floor review](#schema-floor-review).
+
+The **Security Review** workflow runs all guards from trusted repository code.
 It publishes a commit status named `openclaw/ci-gate` that requires both the
 applicable approvals and a successful native CI gate from the latest applicable
 CI run for the current PR head. Completed, wholly skipped pull-request runs do
@@ -738,8 +749,9 @@ covers creation times from three hours before the window through the current tim
 GitHub caps each filtered query at 1,000 results, so the resolver bisects ranges
 whose reported total exceeds that limit. Each smaller range is paged until a short
 page, and its distinct run count must cover the total reported on its first page.
-Ten full pages or fewer distinct runs than reported fail the pass before any
-status publication or matrix output, retaining the anchor for a complete retry.
+If the count falls short, the resolver warns and rereads only that range once
+from page one. If the new count still falls short or either read reaches ten
+full pages, the pass fails before publishing statuses or a review matrix.
 Inclusive range endpoints are separated by one second, and run IDs are deduplicated
 across pages and slices. A range shorter than ten minutes that still exceeds
 1,000 runs fails before status publication or matrix output, so the covered window
@@ -936,6 +948,13 @@ edit qualifies:
   still require approval. Transitive entries alone do not qualify. Registry
   version updates must remain npm semver versions or ranges; npm aliases must
   retain their target package.
+- New npm registry dependencies in the controlled `@openclaw/*` scope, in any of
+  the four declaration sections above and in existing or qualifying new manifests.
+  Versions must be npm semver versions or ranges. For npm aliases, the target
+  package must belong to `@openclaw/*`; a scoped alias name pointing to a third-party
+  package does not qualify. This trusts the controlled scope without querying npm
+  ownership. Tags, Git URLs, local paths, workspace additions without verified reuse,
+  and source changes retain their approval requirements.
 - Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
   must remain unchanged, values must remain npm semver versions or ranges, and npm
   aliases must retain their target package. Override additions/removals and package
@@ -946,8 +965,9 @@ edit qualifies:
   may change only through qualifying override version updates. Patch-only PRs qualify
   without a manifest version change.
 - Companion lockfile changes with qualifying dependency declarations, including
-  reuse in new manifests, override version updates, or patch changes. A new manifest
-  with only metadata does not exempt an otherwise standalone lockfile.
+  reuse in new manifests, new controlled-scope registry dependencies, override version
+  updates, or patch changes. A new manifest with only metadata does not exempt an
+  otherwise standalone lockfile.
   New transitive packages are permitted; individual lockfile edits are not verified
   against a regenerated graph.
 - Top-level release `version` changes in existing `package.json`,
@@ -958,10 +978,11 @@ Old and new release versions must satisfy the OpenClaw release-version parser,
 including alpha, beta, and correction forms; decreases and divergence are allowed.
 Unrelated source and unprotected metadata edits may coexist.
 
-Approval remains required for new dependency packages, unverified reuse, source changes,
-tags, nonqualifying new manifests, manifest removals/renames, renamed or standalone
-lockfiles, and other workspace policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
-also requires approval. Existing removal-only behavior and broader Admin/SecOps
+Approval remains required for new dependency packages outside `@openclaw/*`,
+unverified reuse, source changes, tags, nonqualifying new manifests, manifest
+removals/renames, renamed or standalone lockfiles, and other workspace policy edits.
+Mixed PRs retain these requirements. Unsupported patch configuration also requires
+approval. Existing removal-only behavior and broader Admin/SecOps
 author exemptions remain. Workflow and native merge admission share this classification
 against the PR merge base. External contributor patch changes still require Admin
 or SecOps approval. Maintainers can change third-party dependency code through
@@ -973,8 +994,9 @@ bypass the release-age cooldown, regardless of PR author. The exemptions live in
 `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. Other internally developed
 packages outside the controlled scope need a reviewed exact-name exemption after
 verifying OpenClaw project ownership and npm publishing control. A maintainer's
-unrelated packages do not qualify automatically. New packages still require
-approval. Existing third-party exemptions remain; other third-party dependencies,
+unrelated packages do not qualify automatically. Dependency approval follows the
+author and package rules above; release-age exemptions do not themselves waive it.
+Existing third-party exemptions remain; other third-party dependencies,
 including dependencies of internal packages, retain their cooldown.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
@@ -1080,6 +1102,41 @@ to `main` do not. Sensitive-path policy and permission changes
 take effect on the next automatic evaluation. Guard execution does not require
 manual dispatches or manual reruns.
 
+### Schema floor review
+
+The `openclaw/schema-floor-review` status protects the way back to an older
+release. It is published on every open, ready PR to `main`:
+
+| PR                                                                   | Result                                |
+| -------------------------------------------------------------------- | ------------------------------------- |
+| Changes no watched file                                              | Clear at once, without waiting for CI |
+| Changes a watched file, and the `schema-reader-floor` CI job passed  | Clear                                 |
+| The job failed, or CI did not run it although a watched file changed | Needs approval                        |
+| CI is still running                                                  | Pending                               |
+| The job was cancelled, timed out or failed before the check ran      | Failed; re-run CI                     |
+
+`scripts/lib/schema-reader-floor-files.mjs` owns the watched paths for CI and for
+this review. An edit to a watched file, the check, or CI needs no approval by itself.
+
+The command is a person's emergency exit; authors and agents must still never
+raise a floor.
+
+To approve, a user with the `maintain` or `admin` role posts
+`/allow-schema-floor-change` in a new PR comment after the notice shows the
+current revision. Nobody is exempt, including admins. The PR author and every
+author, co-author, or committer of a commit in the PR cannot approve it. This
+includes a maintainer who merged `main` into the branch. Bots cannot approve. If
+GitHub does not return every commit, or cannot link a commit identity to an
+account, nobody can approve until the commits are corrected.
+
+On PRs to `main`, the job does not fail the native CI gate; this review decides instead,
+and the combined `openclaw/ci-gate` status stays red until approval. Other CI
+failures still block. An exact-head release-gate run does not run the job, so it
+needs approval when a watched file changed.
+
+A `/refresh-security-review <head SHA>` comment from a maintainer publishes a
+missing status.
+
 ### Enable enforcement after deployment
 
 Merging workflow files does not enable GitHub merge protection. After the
@@ -1087,7 +1144,8 @@ workflow and the reviewed CODEOWNERS inventory are on the default branch:
 
 1. Keep `openclaw/ci-gate` required and bound to the GitHub Actions app. Preserve
    the existing maintainer bypass and leave **Require branches to be up to date**
-   disabled. The two review statuses remain visible without separate required-check entries.
+   disabled. The dependency and sensitive-change statuses remain visible without separate required-check entries.
+   Before requiring `openclaw/schema-floor-review`, refresh the PRs that were open at deployment; they have no such status yet.
 2. Verify the native CI check and security review commit status on a PR's current
    head, including after command approval, a subsequent push, and CI completion.
    Confirm approval updates do not start another test run.

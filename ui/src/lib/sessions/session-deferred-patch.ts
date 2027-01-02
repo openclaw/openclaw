@@ -85,6 +85,7 @@ export function deferSessionPatch(
   if (!target) {
     return null;
   }
+  const placementBefore = host.publishedRow(key);
   const preview: SessionPatchPreview = { target, claims: [] };
   const archived = patchParams.archived;
   const archiveClaim = () => {
@@ -108,7 +109,11 @@ export function deferSessionPatch(
     }
   }
   const prepared = prepareSessionDeferredMutation(
-    (runtime) => runtime.runSessionDeferredPatch(host, patch, preview, patchParams, options),
+    (runtime) =>
+      runtime.runSessionDeferredPatch(host, patch, preview, patchParams, {
+        ...options,
+        placementBefore,
+      }),
     host.connection,
     () => {
       releaseSessionPatchPreview(preview);

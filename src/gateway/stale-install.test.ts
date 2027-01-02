@@ -10,12 +10,14 @@ import {
   PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
 } from "../../scripts/lib/package-lifecycle-marker.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type * as GatewayTrial from "../update/gateway-trial.js";
+import { launcherStopEntrypoint } from "./launcher-stop-runtime.test-support.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
 const fixture = vi.hoisted(() => ({ root: "", buildId: "build-before" as string | null }));
@@ -119,46 +121,11 @@ async function registerRunHandoff(
   });
 }
 
-beforeEach(async () => {
-  resetGatewayWorkAdmission();
-  fixture.root = directories.make("openclaw-replaced-install-");
-  fixture.buildId = "build-before";
-  trial.ready.mockReset().mockResolvedValue(undefined);
-  trial.residentReady.mockReset().mockResolvedValue(undefined);
-  trial.plugins.mockReset();
-  await fs.mkdir(path.join(fixture.root, "dist"));
-  vi.resetModules();
-  owner = await import("./stale-install.js");
-  await import("../update/gateway-trial.js");
-});
-
-afterEach(() => {
-  dispose?.();
-  dispose = undefined;
-  resetGatewayWorkAdmission();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
-
 describe("launcher stop before readiness", () => {
   it("names the open startup phases and failing readiness, then stops", async () => {
     const child = spawn(
       process.execPath,
-      [
-        "--import",
-        "tsx",
-        "--input-type=module",
-        "--eval",
-        `const stale = await import(${JSON.stringify(new URL("./stale-install.ts", import.meta.url).href)});
-         const { withDiagnosticPhase } = await import(${JSON.stringify(new URL("../logging/diagnostic-phase.ts", import.meta.url).href)});
-         stale.registerGatewayInstallationReplacementHandler(() => {});
-         const read = () => ({ ready: false, coreReady: false, failing: ["startup-sidecars"], uptimeMs: 1 });
-         await stale.captureGatewayInstallationTrial(Object.assign(read, { prepare: async () => ({ publish: read }) }));
-         void withDiagnosticPhase("gateway.request-runtime", () =>
-           withDiagnosticPhase("sessions.materialize", () => new Promise(() => setInterval(() => {}, 1000))),
-         );
-         process.send("waiting");`,
-      ],
+      resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(launcherStopEntrypoint)),
       {
         env: {
           ...Object.fromEntries(
@@ -191,6 +158,27 @@ describe("launcher stop before readiness", () => {
 });
 
 describe("running installation replacement", () => {
+  beforeEach(async () => {
+    resetGatewayWorkAdmission();
+    fixture.root = directories.make("openclaw-replaced-install-");
+    fixture.buildId = "build-before";
+    trial.ready.mockReset().mockResolvedValue(undefined);
+    trial.residentReady.mockReset().mockResolvedValue(undefined);
+    trial.plugins.mockReset();
+    await fs.mkdir(path.join(fixture.root, "dist"));
+    vi.resetModules();
+    owner = await import("./stale-install.js");
+    await import("../update/gateway-trial.js");
+  });
+
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    resetGatewayWorkAdmission();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
   it("detects replacement while a history write is pending and retries after rejection", async () => {
     const handoff = registerReplacement();
     const release = createDeferredCore();
@@ -248,6 +236,47 @@ describe("running installation replacement", () => {
     await owner.checkGatewayInstallationReplacement();
     expect(trial.ready).toHaveBeenCalledExactlyOnceWith("build-before", fixture.root, undefined);
     expect(trial.residentReady).toHaveBeenCalledExactlyOnceWith("build-before");
+  });
+
+  it("defers the first database open until legacy readiness removes the trial", async () => {
+    const { pendingReleaseTrial, assertReleaseTrialSettledForMigration } =
+      await import("../infra/update-release-trial-migration.js");
+    const state = directories.make("legacy-first-boot-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", undefined);
+    const releases = path.join(state, "git-install", "releases");
+    await fs.mkdir(releases, { recursive: true });
+    const file = path.join(releases, ".trial");
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        target: "releases/candidate/openclaw",
+        previous: "previous",
+        version: "2026.9.4",
+        buildId: "build-before",
+        attempts: 1,
+        createdAt: 1,
+      }),
+    );
+    registerReplacement();
+    const stop = new AbortController();
+    const closing = await pendingReleaseTrial(stop.signal);
+    const opening = await pendingReleaseTrial(new AbortController().signal);
+    expect(opening).toBeDefined();
+    expect(() => assertReleaseTrialSettledForMigration(state)).toThrow(/not settled/);
+    stop.abort();
+    await expect(closing?.committed).rejects.toThrow();
+    const opened = vi.fn();
+    const read = opening?.committed.then(opened);
+    trial.ready.mockImplementationOnce(async () => {
+      expect(opened).not.toHaveBeenCalled();
+      await fs.unlink(file);
+      return async () => true;
+    });
+    await owner.announceGatewayInstallationReady(createPreparedReadinessFixture());
+    await read;
+    expect(opened).toHaveBeenCalledOnce();
+    expect(() => assertReleaseTrialSettledForMigration(state)).not.toThrow();
   });
 
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {

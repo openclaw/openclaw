@@ -575,6 +575,10 @@ export class DiscordRealtimeSpeakerSession {
     );
   }
 
+  get agentContext(): string | undefined {
+    return this.params.bootstrapContextInstructions;
+  }
+
   private get realtimeConfig(): DiscordRealtimeVoiceConfig {
     return this.params.discordConfig.voice?.realtime;
   }

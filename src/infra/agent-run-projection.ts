@@ -102,7 +102,7 @@ export function projectedAgentRunInputKey(context: Readonly<AgentRunContext>): s
     context.projectSessionActive ?? null,
     context.projectSessionLifecycle ?? null,
     context.isControlUiVisible ?? null,
-    (context.capacityWaits?.size ?? 0) > 0,
+    context.abandonedCapacityWait === true || (context.capacityWaits?.size ?? 0) > 0,
     context.activeModel?.provider ?? null,
     context.activeModel?.model ?? null,
   ]);
@@ -129,7 +129,7 @@ export function buildAgentRunProjectionIndex(params: {
     }
   };
   for (const context of params.contexts) {
-    const queued = (context.capacityWaits?.size ?? 0) > 0;
+    const queued = context.abandonedCapacityWait === true || (context.capacityWaits?.size ?? 0) > 0;
     const agentId = context.agentId ?? parseAgentSessionKey(context.sessionKey)?.agentId;
     if (
       context.lifecycleGeneration === params.lifecycleGeneration &&

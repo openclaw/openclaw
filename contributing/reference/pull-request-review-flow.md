@@ -27,9 +27,9 @@ diff against the target merge base. Read the request and existing evidence.
 2. Check the remaining design. Keep policy in one place, preserve distinct
    transport behavior and migrations, and remove unrelated changes. Keep a
    shared change together with the callers it migrates.
-3. Keep tests for distinct observable failures and independent contracts.
-   Remove duplicate cases and obsolete scaffolding. Investigate failing
-   assertions before dropping any coverage.
+3. Keep distinct failures and independent contracts. Check what a fixture
+   actually does, including helpers called indirectly. Simplify setup before
+   cutting a useful assertion. Investigate failures before dropping coverage.
 4. Repeat the reproduction and affected checks after edits. Verify that retired
    paths are unreachable and remaining callers still work. Reuse evidence for
    unchanged inputs.
@@ -49,8 +49,19 @@ authority permits inspection and findings, not edits.
 
 ## Local review before a PR
 
-Choose one local review route before asking for review. Complete the change and
-its focused validation first, then address actionable review findings together.
+During development, review your own diff and run focused checks as you go.
+Choose the local review route by what the complete change can affect:
+
+- **Mechanical edits:** Self-review and focused checks are enough for a typo
+  or formatting fix if the entire diff preserves meaning and behavior. Check
+  the rendered text or affected links, for example. A change to what a command
+  does or who can approve a PR is substantive, even in documentation.
+- **Substantive changes or uncertain impact:** Plan one independent local
+  review of the final committed range after focused checks pass. The table
+  below shows when it's required. Address actionable findings together.
+- **Security, permissions, persistence, or migrations:** Treat these changes
+  as substantive. Include the relevant failure cases in the same review, such
+  as unauthorized access, unreadable older data, or an interrupted upgrade.
 
 | Author      | Review route                                                                                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -62,8 +73,9 @@ repository `maintain` or `admin` access. Organization membership or repository
 `write` access alone does not qualify.
 
 A completed local ClawSweeper review does not require routine autoreview or a
-duplicate hosted review. This route does not replace required independent
-review, CI, security approval, release review, or the native maintainer workflow.
+duplicate hosted review. No local route, including self-review, replaces
+separately required independent review, CI, security approval, release review,
+or the native maintainer workflow.
 Maintainers may request missing review or validation evidence before reviewing
 a contributor PR.
 
@@ -83,6 +95,8 @@ exceptions are "Decide authority once" in the root `AGENTS.md`.
   Its committed-range mode requires a clean checkout. Follow the documented
   target-directory and base selection instead of changing the branch under review.
   This is a source workflow, not an npm or Homebrew package installation.
+  To keep compact history, [opt in on the first review](https://github.com/openclaw/clawsweeper/blob/main/.agents/skills/local-clawsweeper-review/SKILL.md#choose-history-before-the-first-review).
+  For PRs, read `reports[].review_action` in JSON or `review_action=` on stderr.
 
 Both tools use the configured model service. Send only material you are
 authorized to share with that service. Local review also works from fork
@@ -90,8 +104,12 @@ checkouts without adding fork workflows, labels, or repository configuration.
 
 ### Report the actual review
 
-In the PR's **Evidence** section, name the tool, reviewed base and head or local
-change snapshot, effective priority or coverage, outcome, and remaining findings.
+Keep the PR description focused on the problem, change and impact. Record the
+review tool, reviewed range or snapshot, coverage, outcome and unresolved
+findings in the review record. If readers need those details, link a public
+review or summarize them in the discussion. Describe any remaining risk in
+the PR itself.
+
 A smoke run, filtered result, failed run, or incomplete review is not a clean
 review of the complete change. Describe unavailable tools and remaining gaps
 instead of claiming success. Never switch tools to hide findings or bypass a refusal.
@@ -100,11 +118,17 @@ Local summaries are self-reported evidence. A hash or version does not attest
 that a review ran or replace separately required hosted checks.
 Keep credentials, private paths, and unrelated report contents out of public PRs.
 
-Check for a queued or running review of the current range before requesting one.
-Batch fixes, tests, and PR-body updates before requesting another
-review. A small edit alone is not a reason to start another hosted run.
-When the reviewed code or base changes, check what the existing result still
-covers and refresh the applicable review before claiming it covers the new range.
+After a repair or base change, check what the previous review still covers.
+Refresh the review for the affected behavior and its callers. Repeat the full
+local review if the scope or risk changes, you can't isolate the impact, or a
+rule requires it.
+Report the range each review actually covered.
+
+If findings recur or a proposed fix expands the PR, revisit the original goal
+before another patch. Separate unrelated work and agree on any wider scope.
+Batch fixes, tests, and PR description updates before requesting another hosted
+review. Check for a queued or running review first. A small edit alone isn't a
+reason to request another run.
 
 ## Barnacle
 
@@ -113,8 +137,6 @@ cases and responds with labels, comments, or closures.
 
 Barnacle may act when:
 
-- a PR body is mostly empty or missing problem context;
-- a PR has no useful evidence;
 - a docs-only, test-only, refactor-only, CI-only, or infra change lacks linked
   maintainer context;
 - a change looks like it belongs in ClawHub or a plugin instead of core;
@@ -178,14 +200,18 @@ whether the author was asked to provide proof or make other updates.
 
 ## Improve a PR during review
 
-Once Barnacle, ClawSweeper, or a maintainer responds, use that feedback as the
-next-step checklist for the PR.
+In local and hosted ClawSweeper reviews, P3 advice and rating guidance alone
+don't warrant more edits or a re-review. When a successful, current review says
+to hand off, check that blockers are resolved, required checks pass, and proof
+is current. Then stop iterating and leave the PR for maintainer review.
+Handoff is not merge approval.
 
-1. Read ClawSweeper's `Rank-up moves:` and `Proof guidance:` as the action list
-   for that PR. Ratings and labels are review signals, not fixed merge targets.
-2. Push the requested code or docs change, and update the PR description when
-   the problem, solution, user impact, or evidence has changed.
-3. Add the requested proof, using evidence that matches the change.
+1. In hosted ClawSweeper feedback, check **Next action** and the requirements
+   under **Before merge**.
+2. Push fixes for real blockers and explain any disagreement with reviewers.
+   Update the PR description when the problem, solution, impact or known limitations change.
+3. Provide the required proof in the discussion or link the relevant result.
+   Follow any specific evidence requirements for the change.
 4. Resolve addressed review conversations yourself. Reply and leave a
    conversation open only when you need maintainer or reviewer judgment.
 5. Ask for a re-review only when needed and after the branch, PR description,
@@ -196,7 +222,7 @@ next-step checklist for the PR.
    link, current status, and the specific question or remaining evidence.
 
 Keep the PR body current. Comments help with discussion, but the PR
-description is the durable summary maintainers and automation revisit.
+description should stand on its own for maintainers and contributors.
 
 `status: ⏳ waiting on author` means the next action is with the PR author:
 update the branch, PR description, proof, or reply with the missing context
@@ -204,7 +230,7 @@ before asking for another review.
 
 Useful evidence includes focused test output, CI results, screenshots,
 recordings, terminal output, live observations, redacted logs, or artifact
-links. For visual changes, include before and after screenshots when practical.
+links. For visual changes, follow the [screenshot completion gate](../../.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate).
 For proof files, prefer linking CI artifacts, GitHub-uploaded screenshots or
 recordings, or a short redacted log excerpt. Do not commit generated proof files
 unless they are part of the actual docs, tests, or product change.
@@ -216,8 +242,11 @@ Redacting sensitive data is the contributor's responsibility. Remove secrets,
 tokens, private URLs, user data, and unrelated logs before posting proof.
 
 OpenClaw also uses a separate [Barnacle inactivity lifecycle](../ci/scheduled-workflows.md#barnacle-inactivity-lifecycle).
-Its human-activity clock, full notice grace and durable holds apply independently
-of advisory review labels. Coordinate with the maintainer working on an active item.
+If your PR is [waiting for a maintainer](../ci/scheduled-workflows.md#waiting-for-a-maintainer)
+for review, a proof decision or CI authorization, you don't need to post a
+keepalive. Barnacle pauses inactivity notices and closure for verified handoffs.
+When the next step returns to you, you get a fresh inactivity window and full
+notice grace. Advisory labels and a reviewer request alone do not pause the clock.
 
 ## Maintainer review artifacts
 
@@ -327,7 +356,7 @@ Before asking for help, check:
 
 - the PR description is current;
 - the latest commit contains the requested change;
-- CI has finished, or the PR body explains why any remaining failure is
+- CI has finished, or the discussion explains why any remaining failure is
   unrelated to the PR;
 - the latest review request was made as a PR comment:
   `@clawsweeper re-review`;

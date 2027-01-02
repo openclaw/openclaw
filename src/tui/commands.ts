@@ -45,12 +45,12 @@ export function parseCommand(input: string) {
   if (!trimmed) {
     return { name: "", args: "" };
   }
-  const [name, ...rest] = trimmed.split(/\s+/);
-  const normalized = normalizeLowercaseStringOrEmpty(name);
-  const descriptor = resolveTuiCommandDescriptor(normalized);
+  const [rawName = "", ...rest] = trimmed.split(/\s+/);
+  const normalized = normalizeLowercaseStringOrEmpty(rawName);
+  const name = resolveTuiCommandDescriptor(normalized)?.name ?? normalized;
   return {
-    name: descriptor?.name ?? normalized,
-    args: rest.join(" ").trim(),
+    name,
+    args: name === "attach" ? trimmed.slice(rawName.length).trimStart() : rest.join(" ").trim(),
   };
 }
 
@@ -101,4 +101,21 @@ export function helpText(options: SlashCommandOptions = {}): string {
     "Shift+Enter or Ctrl+J: insert a newline",
     "Ctrl+V or Alt+V: paste image from clipboard (or paste/drop image file paths)",
   ].join("\n");
+}
+
+export function isTuiCommandImmediateWhileBusy(input: string, local: boolean): boolean {
+  if (resolveTuiCommandDescriptor(parseCommand(input).name)?.handler) {
+    return true;
+  }
+  const resolved = resolveTextCommand(input);
+  if (!resolved) {
+    return false;
+  }
+  const { key, activeRunSafe } = resolved.command;
+  return (
+    local ||
+    key === "steer" ||
+    activeRunSafe === true ||
+    (typeof activeRunSafe === "function" && activeRunSafe(resolved.args ?? ""))
+  );
 }

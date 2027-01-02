@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyRateLimitWindow,
   hasOrganizationTpmRateLimitEvidence,
+  hasSharedRateLimitEvidence,
   resolveRetryAfterMs,
 } from "./retry-evidence.js";
 
@@ -13,6 +14,27 @@ const expectDelay = (message: string, expected: number | undefined, errorBody?: 
 const tpm = "429 Rate limit reached for gpt in organization org-synthetic on tokens per min (TPM)";
 const retryInfo = (retryDelay: string, type = "RetryInfo") => ({
   error: { details: [{ retryDelay, "@type": `type.googleapis.com/google.rpc.${type}` }] },
+});
+
+it.each([
+  ["Organization-wide monthly usage limit reached", true],
+  ["Organization-wide monthly allowance exhausted", true],
+  ["Project monthly limit reached", true],
+  ["Organization spending limit exceeded", true],
+  ["Your organization has reached its monthly usage limit", true],
+  ["Your project exceeded the daily quota", true],
+  ["Your workspace has exhausted its allowance", true],
+  ["Your organization has a member who reached their monthly usage limit", false],
+  ["Workspace spend limit reached", true],
+  ["Account spending limit reached", false],
+  ["Project daily request limit", true],
+  ["Workspace's weekly quota exceeded", true],
+  ["Monthly usage limit reached", false],
+  ["Your monthly allowance is exhausted", false],
+  ["Project limitations apply", false],
+  ["This account has reached its monthly quota for the project", false],
+] as const)("recognizes shared rate limits in %s", (message, shared) => {
+  expect(hasSharedRateLimitEvidence(message)).toBe(shared);
 });
 
 describe("resolveRetryAfterMs", () => {

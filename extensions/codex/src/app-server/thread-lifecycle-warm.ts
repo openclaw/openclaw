@@ -35,6 +35,7 @@ import {
   getCodexInferenceThread,
   getCodexInferenceThreadQualification,
 } from "./inference-routing.js";
+import { isCodexThreadHeldByRetainedCommands } from "./native-process-authority.js";
 import { attestCodexThreadToolSurface } from "./plugin-thread-attestation.js";
 import {
   buildCodexPluginAppsConfigPatchFromPolicyContext,
@@ -50,6 +51,7 @@ import {
   fingerprintRestrictedThreadConfig,
 } from "./thread-fingerprints.js";
 import {
+  CodexThreadBackgroundCommandError,
   CodexThreadBindingConflictError,
   CodexThreadBusyError,
 } from "./thread-lifecycle-errors.js";
@@ -347,11 +349,14 @@ export async function releaseCodexBoundLiveThread(
         protected: protectedWork,
         backgroundOnly: isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId),
       });
-      throw new CodexThreadBusyError(
+      const message =
         options.resumeStart && !claimed && protectedWork
           ? `Codex thread ${options.threadId} still has background work after waiting for cleanup; stop its running work and retry.`
-          : `Codex thread ${options.threadId} is claimed by active work; stop it first.`,
-      );
+          : `Codex thread ${options.threadId} is claimed by active work; stop it first.`;
+      if (isCodexThreadHeldByRetainedCommands(client, options.threadId)) {
+        throw new CodexThreadBackgroundCommandError(message);
+      }
+      throw new CodexThreadBusyError(message);
     }
     released = await releaseCodexRetainedLiveThread({
       ...options,
@@ -642,6 +647,7 @@ export async function tryReuseCodexLiveThread(
       options,
       pluginAppsConfigPatch,
       prebuiltFinalConfigPatch.configPatch,
+      promptBinding.threadId,
     );
     const resumeParams = await lifecycleTiming.measure("warm-thread-resume-params", () =>
       options.buildResumeParams(promptBinding, resumeAuthProfileId, resumeConfig),
@@ -781,9 +787,12 @@ export async function tryReuseCodexLiveThread(
       modelProvider,
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
+      userMcpServersFingerprint: options.userMcpServersFingerprint,
+      mcpOAuthFingerprint: options.mcpOAuthFingerprint,
+      mcpOAuthIdentityVersion: params.mcpOAuthProjection?.hasRoutes ? 1 : undefined,
       webSearchThreadConfigFingerprint: options.webSearchThreadConfigFingerprint,
       ...(refreshesInstructions ? { threadPolicyFingerprint: undefined } : {}),
-    };
+    } satisfies Partial<CodexAppServerThreadBinding>;
     const committed =
       incognito ||
       (await lifecycleTiming.measure("warm-thread-write-binding", () =>

@@ -3,7 +3,10 @@ import { createMemo, createSignal } from "solid-js";
 import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { EDITOR_IDS, EDITOR_LABELS } from "../lib/editor-links.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
+import { formatRelativeTimestamp } from "../lib/reactive/format.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createTimeout } from "../lib/reactive/timers.ts";
+import { resolveSessionRowTitle } from "../lib/session-display.ts";
 import { formatSessionSnoozeWakeTime, isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import { MenuShortcut } from "./menu-shortcut.tsx";
@@ -15,6 +18,7 @@ import type {
 } from "./session-menu-actions.ts";
 import type { CompactSessionMenuView } from "./session-menu-compact.ts";
 import { useSessionMenuDetails } from "./session-menu-details-solid.tsx";
+import { sessionMenuIcon, sessionMenuItem } from "./session-menu-item.tsx";
 import { useSessionSnoozeEntries } from "./session-menu-snooze.tsx";
 import { HeaderSearch } from "./solid/header-search.tsx";
 import { Icon, type IconName } from "./solid/icon.tsx";
@@ -76,11 +80,6 @@ export function useSessionMenuEntries(
   const snoozeEntries = createMemo(() => useSessionSnoozeEntries(actions, readState), {
     lazy: true,
   });
-  const icon = (name: IconName) => (
-    <span class="session-menu__icon" aria-hidden="true">
-      <Icon name={name} />
-    </span>
-  );
   const content = (id: string, value: JSX.Element): MenuEntry => ({
     kind: "content",
     id,
@@ -92,28 +91,26 @@ export function useSessionMenuEntries(
   const involvementDivider = separator("involvement-divider");
   const deleteDivider = separator("delete-divider");
   const groupActionsDivider = separator("group-actions-divider");
-  const item = (entry: ItemOptions): MenuItem => ({
-    id: entry.kind,
-    label: entry.label,
-    class: ["session-menu__item", { "session-menu__item--destructive": entry.kind === "delete" }],
-    variant: entry.kind === "delete" ? "danger" : undefined,
-    disabled: disabled(entry.kind),
-    attributes: {
-      title: state.actionDisabledReasons[entry.kind] ?? entry.title,
-      "data-shortcut": entry.shortcut,
-      "aria-keyshortcuts": entry.shortcut?.toUpperCase(),
-      "data-new-tab-action":
-        entry.kind === "open-new-tab" || entry.kind === "open-new-window" ? "" : undefined,
-    },
-    icon: icon(entry.icon),
-    content: <span class="session-menu__text">{entry.label}</span>,
-    details: entry.shortcut ? (
-      <MenuShortcut
-        shortcut={entry.shortcut}
-        alias={entry.kind === "toggle-archived" ? archiveShortcut() : undefined}
-      />
-    ) : undefined,
-  });
+  const item = (entry: ItemOptions): MenuItem =>
+    sessionMenuItem({
+      id: entry.kind,
+      label: entry.label,
+      icon: entry.icon,
+      disabled: disabled(entry.kind),
+      attributes: {
+        title: state.actionDisabledReasons[entry.kind] ?? entry.title,
+        "data-shortcut": entry.shortcut,
+        "aria-keyshortcuts": entry.shortcut?.toUpperCase(),
+        "data-new-tab-action":
+          entry.kind === "open-new-tab" || entry.kind === "open-new-window" ? "" : undefined,
+      },
+      details: entry.shortcut ? (
+        <MenuShortcut
+          shortcut={entry.shortcut}
+          alias={entry.kind === "toggle-archived" ? archiveShortcut() : undefined}
+        />
+      ) : undefined,
+    });
   const submenu = (entry: SubmenuOptions): MenuItem => {
     const shortcut = !state.compact && entry.view === "icon" ? "i" : undefined;
     return {
@@ -124,7 +121,8 @@ export function useSessionMenuEntries(
         "session-menu__item": true,
         "people-menu__submenu": !state.compact && entry.view === "assign-owner",
         "session-menu__list-submenu":
-          !state.compact && (entry.view === "assign-owner" || entry.view === "group"),
+          !state.compact &&
+          (entry.view === "assign-owner" || entry.view === "group" || entry.view === "hand-over"),
         "session-menu__advanced": !state.compact && entry.view === "advanced",
       },
       disabled: entry.disabled,
@@ -133,7 +131,7 @@ export function useSessionMenuEntries(
         "data-shortcut": shortcut,
         "aria-keyshortcuts": shortcut?.toUpperCase(),
       },
-      icon: icon(entry.icon),
+      icon: sessionMenuIcon(entry.icon),
       details: (
         <>
           {shortcut ? <MenuShortcut shortcut={shortcut} /> : undefined}
@@ -147,7 +145,9 @@ export function useSessionMenuEntries(
       children: state.compact ? undefined : () => body(entry.view),
       closeOnSelect: false,
       onBeforeShow:
-        entry.view === "icon" || entry.view === "group" ? () => prepareView(entry.view) : undefined,
+        entry.view === "icon" || entry.view === "group" || entry.view === "hand-over"
+          ? () => prepareView(entry.view)
+          : undefined,
     };
   };
   const archive = (): MenuItem =>
@@ -193,32 +193,92 @@ export function useSessionMenuEntries(
     });
   const [groupQuery, setGroupQuery] = createSignal("");
   function prepareView(view: CompactSessionMenuView) {
-    if (view === "group") {
+    if (view === "group" || view === "hand-over") {
       setGroupQuery("");
+      if (view === "hand-over") {
+        actions.loadHandOverTargets("");
+      }
     } else if (view === "icon") {
       appearance.prepare();
     }
   }
-  const groupSearchEntry: MenuEntry = content(
-    "groups-search",
-    <div
-      class="people-menu__search session-menu__group-search"
-      ref={nativeListener("click", (event) => event.stopPropagation())}
-    >
-      <HeaderSearch
-        label={t("sessionsView.searchGroups")}
-        query={groupQuery()}
-        controlRef={() => options.controls?.ref()}
-        inputProps={{ "data-search": "", "data-form-control": "" }}
-        onQueryChange={setGroupQuery}
-      />
-    </div>,
-  );
-  function groupOptions(): MenuEntry[] {
-    const terms = groupQuery().trim().toLocaleLowerCase().normalize("NFC").split(/\s+/u);
-    const groups = state.groups.filter((group) =>
-      terms.every((term) => group.toLocaleLowerCase().normalize("NFC").includes(term)),
+  const chatSearch = createTimeout(() => actions.loadHandOverTargets(groupQuery().trim()), 200);
+  const searchEntry = (id: string, label: () => string, onSearch?: () => void) =>
+    content(
+      id,
+      <div
+        class="people-menu__search session-menu__group-search"
+        ref={nativeListener("click", (event) => event.stopPropagation())}
+      >
+        <HeaderSearch
+          label={label()}
+          query={groupQuery()}
+          controlRef={() => options.controls?.ref()}
+          inputProps={{ "data-search": "", "data-form-control": "" }}
+          onQueryChange={(query) => {
+            setGroupQuery(query);
+            onSearch?.();
+          }}
+        />
+      </div>,
     );
+  const groupSearchEntry = searchEntry("groups-search", () => t("sessionsView.searchGroups"));
+  const chatSearchEntry = searchEntry(
+    "chats-search",
+    () => t("sessionsView.searchChats"),
+    () => chatSearch.schedule(),
+  );
+  const noMatches = (id: string, label: string) =>
+    content(
+      id,
+      <div class="people-menu__status" role="status">
+        {label}
+      </div>,
+    );
+  const matchesQuery = (label: string) => {
+    const terms = groupQuery().trim().toLocaleLowerCase().normalize("NFC").split(/\s+/u);
+    const text = label.toLocaleLowerCase().normalize("NFC");
+    return terms.every((term) => text.includes(term));
+  };
+  function handOverOptions(): MenuEntry[] {
+    const targets = actions
+      .handOverTargets()
+      .map((row) => ({ key: row.key, label: resolveSessionRowTitle(row), at: row.updatedAt }));
+    const matches = targets.filter((target) => matchesQuery(target.label));
+    const list = actions.handOverList;
+    const searched = groupQuery().trim() === actions.handOverSearch[0]();
+    return [
+      ...(targets.length > GROUP_SEARCH_MIN_COUNT || actions.hasMoreChats ? [chatSearchEntry] : []),
+      ...(matches.length
+        ? matches.map((target) => ({
+            id: `hand-over:${encodeURIComponent(target.key)}`,
+            label: target.label,
+            class: "session-menu__item",
+            labelClass: "session-menu__text",
+            details:
+              matches.some((other) => other !== target && other.label === target.label) &&
+              formatRelativeTimestamp(target.at),
+            disabled: actions.actionDisabled("hand-over"),
+          }))
+        : [
+            {
+              id: "chats-empty",
+              label:
+                list?.error ??
+                t(searched && list?.result ? "sessionsView.noChatsMatch" : "common.loading"),
+              class: "session-menu__item",
+              labelClass: "session-menu__text",
+              disabled: true,
+              focusableWhenDisabled: true,
+            },
+          ]),
+      ...(list?.error
+        ? [{ id: "chats-retry", label: t("common.retry"), closeOnSelect: false }]
+        : []),
+    ];
+  }
+  function groupOptions(): MenuEntry[] {
+    const groups = state.groups.filter(matchesQuery);
     const choices = groups.map((group) => ({
       label: group,
       value: `move-to-group:${encodeURIComponent(group)}`,
@@ -265,14 +325,7 @@ export function useSessionMenuEntries(
       ...(state.groups.length > GROUP_SEARCH_MIN_COUNT ? [groupSearchEntry] : []),
       ...(groups.length || !state.groups.length
         ? choices.map(row)
-        : [
-            content(
-              "groups-empty",
-              <div class="people-menu__status" role="status">
-                {t("sessionsView.noGroupsMatch")}
-              </div>,
-            ),
-          ]),
+        : [noMatches("groups-empty", t("sessionsView.noGroupsMatch"))]),
       ...(state.groups.length ? [groupActionsDivider] : []),
       ...commands.map(row),
     ];
@@ -343,6 +396,8 @@ export function useSessionMenuEntries(
         return [content("appearance", appearanceContent())];
       case "group":
         return groupOptions();
+      case "hand-over":
+        return handOverOptions();
       case "assign-owner":
         return ownerStatus().owners.length > 1 ? details.ownerOptions() : details.ownerStatus();
       case "root":
@@ -453,11 +508,23 @@ export function useSessionMenuEntries(
         ? [
             item({
               kind: "move-to-top-level",
-              label: t("sessionsView.moveToTopLevel"),
+              label: t(
+                actions.handedOver ? "sessionsView.takeBack" : "sessionsView.moveToTopLevel",
+              ),
               icon: "arrowUpRight",
             }),
           ]
-        : []),
+        : !batch() && actions.canHandOver
+          ? [
+              submenu({
+                view: "hand-over",
+                label: t("sessionsView.handOver"),
+                icon: "workflow",
+                disabled: actions.actionDisabled("hand-over"),
+                title: state.actionDisabledReasons["hand-over"],
+              }),
+            ]
+          : []),
       ...(state.involvingMeContext ? involvement() : []),
       ...(!batch() && !actions.actionExtraDisabled("snooze")
         ? [
@@ -491,7 +558,7 @@ export function useSessionMenuEntries(
       id: view === "icon" || view === "copy" ? "compact:back-advanced" : "compact:back",
       label: t("common.back"),
       class: "session-menu__item session-menu__back",
-      icon: icon("arrowLeft"),
+      icon: sessionMenuIcon("arrowLeft"),
       closeOnSelect: false,
     },
     backDivider,

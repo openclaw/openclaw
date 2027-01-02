@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createPendingImageAttachmentFromBytes,
   detectImageMimeFromMagicBytes,
@@ -136,19 +136,44 @@ describe("tui-image-attachments", () => {
     expect(parsePastedImageFilePaths("screenshot.png")).toBeNull();
   });
 
+  it("stops scanning a pasted draft at the first word that cannot be an image path", () => {
+    const draft = Array.from({ length: 500 }, (_, index) => `line ${index} of a draft`).join("\n");
+    const patternChecks = vi.spyOn(RegExp.prototype, "test");
+    expect(parsePastedImageFilePaths(draft)).toBeNull();
+    const checks = patternChecks.mock.calls.length;
+    patternChecks.mockRestore();
+
+    expect(checks).toBeLessThan(20);
+  });
+
+  it("accepts unquoted paths with spaces and apostrophes on their own lines", () => {
+    expect(
+      parsePastedImageFilePaths("/tmp/My Shot.png\r\n\r\n/tmp/it's here.jpg", {
+        platform: "linux",
+      }),
+    ).toEqual(["/tmp/My Shot.png", "/tmp/it's here.jpg"]);
+    expect(parsePastedImageFilePaths("/tmp/My Shot.png\nplain text")).toBeNull();
+  });
+
   it("resolves existing pasted image files and loads them from disk", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-img-"));
     tempDirs.push(dir);
-    const pngPath = path.join(dir, "My Shot.png");
+    const fileName = "Screenshot 2026-12-31 at 9.51.03\u202fPM.png";
+    const pngPath = path.join(dir, fileName);
     await writeFile(pngPath, TINY_PNG);
 
     expect(resolveExistingPastedImagePaths(`'${pngPath}'`)).toEqual([pngPath]);
+    const shellPath = pngPath.split(path.sep).join("/");
+    const escapedPath = shellPath.replaceAll(" ", "\\ ");
+    expect(resolveExistingPastedImagePaths(escapedPath, { platform: "darwin" })).toEqual([
+      shellPath,
+    ]);
     expect(resolveExistingPastedImagePaths(`'${path.join(dir, "missing.png")}'`)).toBeNull();
 
     const loaded = await loadPendingImageFromFile(pngPath);
     expect(loaded.ok).toBe(true);
     if (loaded.ok) {
-      expect(loaded.attachment.fileName).toBe("My Shot.png");
+      expect(loaded.attachment.fileName).toBe(fileName);
       expect(loaded.attachment.origin).toBe("file");
       expect(loaded.attachment.width).toBe(1);
       expect(loaded.attachment.height).toBe(1);

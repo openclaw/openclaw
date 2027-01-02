@@ -5,6 +5,7 @@ import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { retryAsync } from "../../packages/retry/src/index.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import {
   CONTROL_UI_PLUGIN_MAX_ASSET_BYTES,
   CONTROL_UI_PLUGIN_MAX_ASSETS,
@@ -16,6 +17,7 @@ import { normalizeManifestControlUi } from "../plugins/manifest-control-ui.js";
 import type { PluginManifestControlUi } from "../plugins/manifest-types.js";
 import { PLUGIN_MANIFEST_FILENAME } from "../plugins/manifest.js";
 import { buildPluginLoaderAliasMap } from "../plugins/sdk-alias.js";
+import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { readPluginAuthoringJson } from "./plugins-authoring-json.js";
 import { buildPluginBundle } from "./plugins-build-bundle.js";
 import { nameControlUiChunks } from "./plugins-control-ui-chunks.js";
@@ -104,12 +106,22 @@ export async function buildPluginControlUi(params: {
     entry: `${output}/index.js`,
     ...(files.some((file) => file.name === "index.css") ? { styles: [`${output}/index.css`] } : {}),
   };
-  if (params.check) {
+  async function matchesGeneration() {
+    const entries = (await fs.lstat(outputDir)).isDirectory()
+      ? await fs.readdir(outputDir, { withFileTypes: true })
+      : [];
+    const names = new Set(entries.filter((file) => file.isFile()).map((file) => file.name));
     for (const file of files) {
-      const existing = await fs.readFile(path.join(outputDir, file.name)).catch(() => null);
-      if (!existing?.equals(Buffer.from(file.contents))) {
-        throw new Error("Control UI build is missing or stale. Run openclaw plugins build.");
+      const existing = names.has(file.name) && (await fs.readFile(path.join(outputDir, file.name)));
+      if (!existing || !existing.equals(file.contents)) {
+        return false;
       }
+    }
+    return entries.length === files.length;
+  }
+  if (params.check) {
+    if (!(await matchesGeneration().catch(ignoreMissingPath))) {
+      throwExpectedCliError("Control UI build is missing or stale. Run openclaw plugins build.");
     }
     return declaration;
   }
@@ -143,14 +155,10 @@ export async function buildPluginControlUi(params: {
       ) {
         throw error;
       }
-      for (const file of files) {
-        const existing = await fs.readFile(path.join(outputDir, file.name));
-        if (!existing.equals(Buffer.from(file.contents))) {
-          throw new Error(
-            "An immutable Control UI build was modified. Remove that build and rebuild.",
-            { cause: error },
-          );
-        }
+      if (!(await matchesGeneration().catch(ignoreMissingPath))) {
+        const text = `An immutable Control UI build was modified. Remove ${output} and rebuild.`;
+        const details = { message: text, humanOutput: text, machineOutput: text };
+        throw new ExpectedCliError({ ...details, cause: error });
       }
       await normalizeGenerationPermissions(outputDir, files);
     }

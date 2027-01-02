@@ -20,6 +20,11 @@ export const LAB_FEATURES = (
     },
     {
       ...BOOLEAN_GATE,
+      id: "skillWorkshopDecay",
+      configPath: ["agents", "defaults", "experimental", "skillWorkshopDecay"],
+    },
+    {
+      ...BOOLEAN_GATE,
       id: "composerPredictions",
       configPath: ["gateway", "controlUi", "experimental", "composerPredictions", "enabled"],
     },
