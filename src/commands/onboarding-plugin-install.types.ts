@@ -19,6 +19,7 @@ export type OnboardingPluginInstallOptions = {
   runtime: RuntimeEnv;
   workspaceDir?: string;
   promptInstall?: boolean;
+  updateChannelConfig?: boolean;
   promptLocalFallback?: boolean;
   failureOutput?: "caller";
   autoConfirmSingleSource?: boolean;

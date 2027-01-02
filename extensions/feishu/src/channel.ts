@@ -1,11 +1,11 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
-import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-resolution";
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
 import { ToolAuthorizationError } from "openclaw/plugin-sdk/channel-actions";
 import {
   adaptScopedAccountAccessor,
-  createHybridChannelConfigAdapter,
+  createScopedAccountConfigAccessors,
 } from "openclaw/plugin-sdk/channel-config-helpers";
 import type {
   ChannelMessageActionContext,
@@ -110,13 +110,17 @@ import { collectFeishuSecurityAuditFindings } from "./security-audit.js";
 import { withFeishuRequestContext, withFeishuSendContext } from "./send-context.js";
 import { resolveFeishuSessionConversation } from "./session-conversation.js";
 import { resolveFeishuOutboundSessionRoute } from "./session-route.js";
-import { feishuSetupContract } from "./setup-core.js";
+import {
+  feishuSetupContract,
+  resolveFeishuMutationTarget,
+  setFeishuAccountEnabled,
+} from "./setup-core.js";
 import { feishuSetupWizard, runFeishuLogin } from "./setup-surface.js";
 import { resolveFeishuStickerSet, searchFeishuStickerSet } from "./sticker-catalog.js";
 import { looksLikeFeishuId, normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { getFeishuThreadBindingManager } from "./thread-bindings.js";
 import { feishuThreading } from "./threading.js";
-import type { FeishuConfig, FeishuProbeResult, ResolvedFeishuAccount } from "./types.js";
+import type { FeishuProbeResult, ResolvedFeishuAccount } from "./types.js";
 
 function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): string | undefined {
   const sourceKeys = ["media", "mediaUrl", "path", "filePath", "fileUrl", "image"];
@@ -360,19 +364,6 @@ const collectFeishuOpenGroupFindings = createConditionalWarningCollector.finding
   checkId: "channels.feishu.groups.open",
   severity: "warn",
   title: "Feishu security warning",
-});
-
-const feishuConfigAdapter = createHybridChannelConfigAdapter<
-  ResolvedFeishuAccount,
-  ResolvedFeishuAccount
->({
-  sectionKey: "feishu",
-  listAccountIds: listFeishuAccountIds,
-  resolveAccount: adaptScopedAccountAccessor(resolveFeishuAccount),
-  defaultAccountId: resolveDefaultFeishuAccountId,
-  clearBaseFields: [],
-  resolveAllowFrom: (account) => account.config.allowFrom,
-  formatAllowFrom: (allowFrom) => formatAllowFromLowercase({ allowFrom }),
 });
 
 function isSupportedFeishuDirectConversationId(conversationId: string): boolean {
@@ -705,31 +696,58 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
       doctor: feishuDoctor,
       configSchema: FeishuChannelConfigSchema,
       config: {
-        ...feishuConfigAdapter,
+        listAccountIds: listFeishuAccountIds,
+        resolveAccount: adaptScopedAccountAccessor(resolveFeishuAccount),
+        defaultAccountId: resolveDefaultFeishuAccountId,
+        ...createScopedAccountConfigAccessors({
+          resolveAccount: resolveFeishuAccount,
+          resolveAllowFrom: (account) => account.config.allowFrom,
+          formatAllowFrom: (allowFrom) => formatAllowFromLowercase({ allowFrom }),
+        }),
+        setAccountEnabled: ({ cfg, accountId, enabled }) =>
+          setFeishuAccountEnabled(cfg, accountId, enabled),
         deleteAccount: ({ cfg, accountId }) => {
-          if (accountId === DEFAULT_ACCOUNT_ID) {
-            const next = { ...cfg };
-            const nextChannels = { ...cfg.channels };
-            delete nextChannels.feishu;
-            if (Object.keys(nextChannels).length > 0) {
-              next.channels = nextChannels;
-            } else {
-              delete next.channels;
-            }
-            return next;
+          const { section, normalizedId, storedKey } = resolveFeishuMutationTarget(cfg, accountId);
+          const accounts = { ...section?.accounts };
+          if (storedKey) {
+            delete accounts[storedKey];
           }
-
-          const feishuCfg = cfg.channels?.feishu as FeishuConfig | undefined;
-          const accounts = { ...feishuCfg?.accounts };
-          delete accounts[accountId];
-
-          return patchTopLevelChannelConfigSection({
+          const remaining = Object.values(accounts);
+          const clearFields =
+            section?.defaultAccount?.trim() &&
+            normalizeAccountId(section.defaultAccount) === normalizedId
+              ? ["defaultAccount"]
+              : [];
+          if (normalizedId === DEFAULT_ACCOUNT_ID) {
+            if (remaining.length === 0) {
+              const next: ClawdbotConfig = { ...cfg, channels: { ...cfg.channels } };
+              delete next.channels?.feishu;
+              if (!Object.keys(next.channels ?? {}).length) {
+                delete next.channels;
+              }
+              return next;
+            }
+            for (const field of ["appId", "appSecret"] as const) {
+              if (remaining.every((account) => account?.[field] !== undefined)) {
+                clearFields.push(field);
+              }
+            }
+          }
+          const next = patchTopLevelChannelConfigSection({
             cfg,
             channel: "feishu",
-            patch: {
-              accounts: Object.keys(accounts).length > 0 ? accounts : undefined,
-            },
+            clearFields,
+            patch: { accounts: remaining.length ? accounts : undefined },
           });
+          if (
+            normalizedId === DEFAULT_ACCOUNT_ID &&
+            listFeishuAccountIds(next).includes(normalizedId)
+          ) {
+            throw new Error(
+              "Named Feishu accounts still inherit the default app ID and secret. Configure them individually before deleting the default account.",
+            );
+          }
+          return next;
         },
         isConfigured: (account) => account.configured,
         describeAccount: (account) =>

@@ -298,6 +298,34 @@ function expectLoadOpenClawPluginFields(expected: Record<string, unknown>, callI
 }
 
 describe("ensureChannelSetupPluginInstalled", () => {
+  it("leaves paused accounts for the setup adapter when installing a missing plugin", async () => {
+    const channel = { enabled: false, accounts: { work: { enabled: true } } };
+    installPluginFromNpmSpec.mockResolvedValue({
+      ok: true,
+      pluginId: "feishu",
+      targetDir: "/tmp/feishu",
+      extensions: [],
+    });
+    const prompter = makePrompter({ confirm: vi.fn(async () => true) });
+    const result = await ensureChannelSetupPluginInstalled({
+      cfg: { channels: { feishu: channel }, plugins: { allow: ["feishu"] } },
+      entry: {
+        ...baseEntry,
+        id: "feishu",
+        pluginId: "feishu",
+        install: { npmSpec: "@openclaw/feishu@1.2.3" },
+      },
+      prompter,
+      runtime: makeRuntime(),
+      promptInstall: false,
+      updateChannelConfig: false,
+    });
+    expect(prompter.confirm).toHaveBeenCalledOnce();
+    expect(result.installed).toBe(true);
+    expect(result.cfg.plugins?.entries?.feishu?.enabled).toBe(true);
+    expect(result.cfg.channels?.feishu).toEqual(channel);
+  });
+
   it("installs from npm and enables the plugin", async () => {
     const runtime = makeRuntime();
     const prompter = makePrompter({

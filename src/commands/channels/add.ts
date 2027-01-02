@@ -185,18 +185,14 @@ export async function channelsAddCommand(
 
     if (catalogEntry) {
       const workspaceDir = resolveWorkspaceDir();
-      const { isCatalogChannelInstalled } = await import("../channel-setup/discovery.js");
+      const { resolveCatalogChannelInstall } = await import("../channel-setup/discovery.js");
       const registeredPlugin = channel ? getLoadedChannelPlugin(channel) : undefined;
       const bundledSetupPlugin = channel ? getBundledChannelSetupPlugin(channel) : undefined;
-      if (
+      const install =
         !registeredPlugin &&
         !bundledSetupPlugin &&
-        !isCatalogChannelInstalled({
-          cfg: nextConfig,
-          entry: catalogEntry,
-          workspaceDir,
-        })
-      ) {
+        resolveCatalogChannelInstall({ cfg: nextConfig, entry: catalogEntry, workspaceDir });
+      if (install) {
         const { ensureChannelSetupPluginInstalled } =
           await import("../channel-setup/plugin-install.js");
         const prompter = createClackPrompter();
@@ -205,6 +201,7 @@ export async function channelsAddCommand(
           entry: catalogEntry,
           prompter,
           workspaceDir,
+          ...install,
           promptInstall: false,
           promptLocalFallback: isTerminalInteractive(),
           failureOutput: "caller",

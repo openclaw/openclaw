@@ -45,6 +45,10 @@ Optional Feishu settings beyond the basic setup.
 
 `defaultAccount` controls which account is used when outbound APIs do not specify an `accountId`. Account entries inherit top-level settings; most top-level keys can be overridden per account.
 
+If you disabled only the default bot, run `openclaw channels add --channel feishu --account default` to turn it back on. If you paused a channel with multiple bots, adding a default or named account stops before saving changes. First check which bots should run. Set `enabled: false` on any bot that should stay off before you set `channels.feishu.enabled` to `true`.
+
+Before deleting the default account, give each remaining bot its own `appId` and `appSecret` if it still uses the default credentials. If other accounts need both top-level fields, OpenClaw stops without changing the configuration. Deleting one account keeps the other accounts and shared policies.
+
 Group tool restrictions resolve in this order:
 
 1. `tools` on the matching `accounts.<id>.groups` topic or group entry, then on that account's `"*"` entry.

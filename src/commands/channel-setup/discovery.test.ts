@@ -3,6 +3,11 @@ import type { PluginAutoEnableResult } from "../../config/plugin-auto-enable.typ
 import { makeCatalogEntry, makeMeta } from "../../flows/channel-setup.test-helpers.js";
 import { createInstalledPluginIndexFixture } from "../../plugins/gateway-startup.test-helpers.js";
 
+const scopedOwners = vi.hoisted(() => vi.fn<() => string[]>());
+vi.mock("../../plugins/channel-plugin-ids.js", () => ({
+  resolveDiscoverableScopedChannelPluginIds: scopedOwners,
+}));
+
 const listPluginContributionIds = vi.hoisted(() =>
   vi.fn((_index?: unknown, _contribution?: unknown, _options?: unknown): string[] => []),
 );
@@ -42,7 +47,7 @@ vi.mock("../../secrets/channel-env-vars.js", () => ({
   getChannelEnvVars: () => [],
 }));
 
-import { resolveChannelSetupEntries } from "./discovery.js";
+import { resolveCatalogChannelInstall, resolveChannelSetupEntries } from "./discovery.js";
 import { listManifestInstalledChannelIds } from "./trusted-catalog.js";
 
 describe("listManifestInstalledChannelIds", () => {
@@ -55,6 +60,26 @@ describe("listManifestInstalledChannelIds", () => {
       changes: [] as string[],
       autoEnabledReasons: {},
     }));
+  });
+
+  it("checks paused owners independently of runtime activation", () => {
+    const entry = makeCatalogEntry("matrix", "Matrix", { pluginId: "matrix-owner" });
+    const cfg = { channels: { matrix: { enabled: false } } };
+    scopedOwners.mockReturnValueOnce(["matrix-owner"]).mockReturnValueOnce(["other"]);
+    expect(resolveCatalogChannelInstall({ cfg, entry })).toBeUndefined();
+    expect(scopedOwners).toHaveBeenCalledWith(
+      expect.objectContaining({ config: cfg, channelIds: ["matrix"] }),
+    );
+    expect(resolveCatalogChannelInstall({ cfg, entry })).toEqual({ updateChannelConfig: false });
+    expect(listPluginContributionIds).not.toHaveBeenCalled();
+  });
+
+  it("keeps on-demand installation for missing externalized channels", () => {
+    const entry = makeCatalogEntry("whatsapp", "WhatsApp");
+    const input = { cfg: {}, entry };
+    expect(resolveCatalogChannelInstall(input)).toEqual({ updateChannelConfig: true });
+    listPluginContributionIds.mockReturnValue(["whatsapp"]);
+    expect(resolveCatalogChannelInstall(input)).toBeUndefined();
   });
 
   it.each([false, true])("uses the auto-enabled config with a provided index: %s", (provided) => {

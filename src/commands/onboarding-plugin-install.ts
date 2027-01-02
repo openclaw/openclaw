@@ -323,7 +323,7 @@ function isTimeoutError(error: unknown): boolean {
 async function finishOnboardingPluginInstall(
   params: Pick<
     OnboardingPluginInstallOptions,
-    "cfg" | "entry" | "prompter" | "runtime" | "failureOutput"
+    "cfg" | "entry" | "prompter" | "runtime" | "failureOutput" | "updateChannelConfig"
   >,
   options: {
     pluginId: string;
@@ -331,7 +331,9 @@ async function finishOnboardingPluginInstall(
     prepareConfig?: (cfg: OpenClawConfig) => OpenClawConfig | Promise<OpenClawConfig>;
   },
 ): Promise<OnboardingPluginInstallResult> {
-  const enableResult = enableExplicitlySelectedPluginInConfig(params.cfg, options.pluginId);
+  const enableResult = enableExplicitlySelectedPluginInConfig(params.cfg, options.pluginId, {
+    updateChannelConfig: params.updateChannelConfig,
+  });
   if (!enableResult.enabled) {
     const reason = enableResult.reason ?? "plugin disabled";
     const detail = `${sanitizeTerminalText(options.pluginId)} is disabled (${reason}).`;
