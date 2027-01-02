@@ -21,6 +21,11 @@ export type SplitTalkOptions = {
 
 const sentenceSegmenter = new Intl.Segmenter(undefined, { granularity: "sentence" });
 const fenceOpen = /^ {0,3}(`{3,}|~{3,})[^\n]*$/gm;
+// Barge-in: interrupt assistant playback when the user speaks. The level meter
+// publishes ~10x/second; require consecutive hits above the threshold so transient
+// noise does not interrupt, while staying within the sub-200ms interruption target.
+const BARGE_IN_LEVEL_THRESHOLD = 0.4;
+const BARGE_IN_CONSECUTIVE_HITS = 2;
 
 function* segmentReply(text: string): Generator<{ index: number; segment: string }> {
   let pos = 0;
@@ -49,6 +54,9 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
   private closed: RealtimeVoiceCloseOptions["disposition"];
   private runId: string | undefined;
   private chatAbort: AbortController | undefined;
+  private bargeCapture: ComposerDictationSession | null = null;
+  private bargeFired = false;
+  private interrupted = false;
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -73,6 +81,9 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     const capture = this.capture;
     this.capture = null;
     void capture?.cancel().catch(() => undefined);
+    const barge = this.bargeCapture;
+    this.bargeCapture = null;
+    void barge?.cancel().catch(() => undefined);
     this.options.playback.stop();
     this.chatAbort?.abort();
     if (this.runId && disposition === "abort") {
@@ -134,13 +145,21 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       if (text) {
         afterReply = await this.speakReply(text);
       }
+      if (this.closed || this.interrupted) {
+        return;
+      }
       await this.listen(afterReply);
     } catch (error) {
+      if (this.interrupted) {
+        return;
+      }
       this.fail(error);
     }
   }
 
   private async speakReply(message: string): Promise<boolean> {
+    this.interrupted = false;
+    this.bargeFired = false;
     let output!: ReadableStreamDefaultController<SpeechSegment>;
     const sentences = new ReadableStream<SpeechSegment>({
       start(controller) {
@@ -150,7 +169,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     let prefix = "";
     const queued: Array<{ text: string; withdraw: AbortController }> = [];
     const enqueue = (text: string, final: boolean) => {
-      if (this.closed) {
+      if (this.closed || this.interrupted) {
         return;
       }
       if (!text.startsWith(prefix)) {
@@ -187,21 +206,114 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         }
       }
     };
+    this.startBargeInCapture();
     const reply = this.send(message, (text) => enqueue(text, false)).then((answer) => {
       enqueue(answer, true);
       output.close();
     });
-    await Promise.all([
-      reply,
-      this.options.playback.speak(
-        this.client,
-        sentences,
-        this.options.speechMethod,
-        () => !this.closed,
-        this.options.maxTextLength,
-      ),
-    ]);
+    try {
+      await Promise.all([
+        reply.catch((error: unknown) => {
+          if (this.interrupted) {
+            return "";
+          }
+          throw error;
+        }),
+        this.options.playback.speak(
+          this.client,
+          sentences,
+          this.options.speechMethod,
+          () => !this.closed && !this.interrupted,
+          this.options.maxTextLength,
+        ),
+      ]);
+    } finally {
+      if (!this.interrupted) {
+        const capture = this.bargeCapture;
+        this.bargeCapture = null;
+        void capture?.cancel().catch(() => undefined);
+      }
+    }
     return queued.length > 0;
+  }
+
+  // Full-duplex barge-in: a parallel capture runs while the reply is spoken so the
+  // user can interrupt. Reuses the dictation session's echo cancellation, level
+  // meter, and streaming transcription; it never fails the surrounding conversation.
+  private startBargeInCapture(): ComposerDictationSession | null {
+    if (this.closed) {
+      return null;
+    }
+    let hits = 0;
+    const capture = new ComposerDictationSession(
+      this.client,
+      {
+        onReady: () => undefined,
+        onError: () => undefined,
+        onTranscriptChange: () => undefined,
+        onLevel: (level) => {
+          this.callbacks.onInputLevel?.(level);
+          if (this.bargeFired || this.closed || this.bargeCapture !== capture) {
+            return;
+          }
+          hits = level >= BARGE_IN_LEVEL_THRESHOLD ? hits + 1 : 0;
+          if (hits >= BARGE_IN_CONSECUTIVE_HITS) {
+            this.triggerBargeIn(capture);
+          }
+        },
+        onSilence: () => void this.completeBargeInUtterance(capture),
+      },
+      {
+        sessionKey: this.sessionKey,
+        inputDeviceId: this.inputDeviceId,
+        silenceTimeoutMs: this.options.silenceTimeoutMs,
+      },
+    );
+    this.bargeCapture = capture;
+    void capture.start().catch(() => undefined);
+    return capture;
+  }
+
+  private triggerBargeIn(capture: ComposerDictationSession): void {
+    if (this.closed || this.bargeFired || this.bargeCapture !== capture) {
+      return;
+    }
+    this.bargeFired = true;
+    this.interrupted = true;
+    this.callbacks.onStatus?.("listening");
+    // stop() bumps the playback generation so cancelled audio cannot repopulate.
+    this.options.playback.stop();
+    this.chatAbort?.abort();
+    const runId = this.runId;
+    if (runId) {
+      void this.abortRun(runId);
+    }
+  }
+
+  private async completeBargeInUtterance(capture: ComposerDictationSession): Promise<void> {
+    if (this.closed || this.bargeCapture !== capture || !this.interrupted) {
+      return;
+    }
+    this.bargeCapture = null;
+    try {
+      const text = await capture.finish();
+      if (this.closed) {
+        return;
+      }
+      this.callbacks.onStatus?.("thinking");
+      if (text) {
+        await this.speakReply(text);
+      }
+      if (this.closed || this.interrupted) {
+        return;
+      }
+      await this.listen(false);
+    } catch (error) {
+      if (this.interrupted) {
+        return;
+      }
+      this.fail(error);
+    }
   }
 
   private async send(message: string, onDelta: (text: string) => void): Promise<string> {

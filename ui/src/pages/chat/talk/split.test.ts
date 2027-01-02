@@ -301,7 +301,7 @@ it.each([
       { text: "The local model answered." },
     ]);
     expect(audios).toHaveLength(1);
-    expect(tracks).toHaveLength(1);
+    expect(tracks).toHaveLength(2); // full-duplex: barge-in capture is active during playback
     expectDefined(audios[0], "speech playback").dispatchEvent(new Event("ended"));
     await h.nextCapture.promise;
     expect(h.state.realtimeTalk.snapshot.realtimeTalkConversationState.entries).toEqual([]);
@@ -330,7 +330,7 @@ it.each([false, true])(
     if (stop) {
       await vi.advanceTimersByTimeAsync(0);
       expect(resumed).not.toHaveBeenCalled();
-      expect(tracks).toHaveLength(1);
+      expect(tracks).toHaveLength(2); // barge-in capture held the mic during playback
     } else {
       await vi.waitFor(() => expect(resumed).toHaveBeenCalledExactlyOnceWith(true));
       await h.state.toggleRealtimeTalk();
@@ -490,10 +490,10 @@ it("starts speaking before the final chat event and prefetches one clip", async 
     { text: "Second sentence." },
     { text: "Third sentence." },
   ]);
-  expect(tracks).toHaveLength(1);
+  expect(tracks).toHaveLength(2); // barge-in capture is active during playback
   audio.dispatchEvent(new Event("ended"));
   await vi.advanceTimersByTimeAsync(0);
-  expect(tracks).toHaveLength(1);
+  expect(tracks).toHaveLength(2); // barge-in capture is active during playback
   audio.dispatchEvent(new Event("ended"));
   await h.nextCapture.promise;
 });
@@ -518,7 +518,7 @@ it("Stop aborts the pending split Talk speech request and discards late audio", 
   release.resolve();
   await vi.advanceTimersByTimeAsync(0);
   expect(createSpeechObjectUrl).not.toHaveBeenCalled();
-  expect(tracks).toHaveLength(1);
+  expect(tracks).toHaveLength(2); // barge-in capture was started before Stop
 });
 
 it("stopping during the model response detaches the owned run and ignores late output", async () => {
@@ -639,7 +639,7 @@ it.each(["started", "text before", "empty before", "text after"])(
     if (sequence !== "text before") {
       expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("thinking");
       if (sequence === "started") {
-        expect(tracks).toHaveLength(1);
+        expect(tracks).toHaveLength(2); // barge-in capture is active during playback
         expect(h.request).toHaveBeenCalledWith("agent.wait", {
           runId: h.getRunId(),
           timeoutMs: 120_000,
@@ -785,7 +785,7 @@ it("surfaces a rejected chat admission instead of waiting forever for a model re
   );
   expect(h.called("chat.send")).toBe(true);
   expect(h.called("tts.speak")).toBe(false);
-  expect(tracks).toHaveLength(1);
+  expect(tracks).toHaveLength(2); // barge-in capture was started before admission failed
 });
 
 it("keeps split Talk listening after a successfully completed empty utterance", async () => {
