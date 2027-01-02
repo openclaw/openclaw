@@ -895,12 +895,9 @@ export async function processGatewayAllowlist(
         deniedReason = deniedReason ?? "allowlist-miss";
       }
 
-      if (!deniedReason && approvedByAsk) {
-        const bindingDenied = await resolveApprovalDrift();
-        if (bindingDenied) {
-          deniedReason = bindingDenied;
-        }
-      }
+      const approvalDrift =
+        !deniedReason && approvedByAsk ? await resolveApprovalDrift() : undefined;
+      deniedReason = approvalDrift ?? deniedReason;
 
       emitApprovalEvent({
         action: deniedReason ? "exec.approval.denied" : "exec.approval.approved",
@@ -911,6 +908,7 @@ export async function processGatewayAllowlist(
       });
       return {
         deniedReason,
+        approvalDrift,
         requestFailed: false,
         authorizationSource:
           decision === null ? ("ask-fallback" as const) : ("explicit-approval" as const),
@@ -988,9 +986,17 @@ export async function processGatewayAllowlist(
     const lifetime = resolveExecLifetime(params.timeoutSec, params.defaultTimeoutSec, false);
     const followupTarget = buildExecApprovalFollowupTarget(params, approvalId);
     const recordOutcome = await params.admitShellDispatch?.();
-    let gatewayInvocationStarted = false;
+    let dispatchPending = true;
+    const sendNotDispatched = async (diagnostic: string) => {
+      dispatchPending = false;
+      await recordOutcome?.({ kind: "not-dispatched" });
+      await sendExecApprovalFollowupResult(
+        followupTarget,
+        `Exec not dispatched (gateway id=${approvalId}, not-dispatched)\n${diagnostic}`,
+      );
+    };
     const sendDeniedFollowup = async (reason: string) => {
-      if (!gatewayInvocationStarted) {
+      if (dispatchPending) {
         await recordOutcome?.({ kind: "not-dispatched" });
       }
       return sendExecApprovalFollowupResult(
@@ -1019,6 +1025,9 @@ export async function processGatewayAllowlist(
         return;
       }
 
+      if (approvalDecision.approvalDrift) {
+        return sendNotDispatched(approvalDecision.approvalDrift);
+      }
       if (approvalDecision.deniedReason) {
         await sendDeniedFollowup(approvalDecision.deniedReason);
         return;
@@ -1059,7 +1068,7 @@ export async function processGatewayAllowlist(
           let finalBindingDenied: string | undefined;
           const finalBindingDeniedError = new Error("gateway approval changed before spawn");
           try {
-            gatewayInvocationStarted = true;
+            dispatchPending = false;
             run = await runExecProcess({
               approvalTransport: params.approvalTransport,
               spillOwner: params.spillOwner,
@@ -1134,9 +1143,7 @@ export async function processGatewayAllowlist(
         return;
       }
       if (admitted.status === "operand-drift") {
-        await recordOutcome?.({ kind: "not-dispatched" });
-        await sendExecApprovalFollowupResult(followupTarget, admitted.message);
-        return;
+        return sendNotDispatched(admitted.message);
       }
       if (admitted.status === "spawn-failed") {
         await sendDeniedFollowup("spawn-failed");
@@ -1147,12 +1154,7 @@ export async function processGatewayAllowlist(
 
       const outcome = await run.promise;
       if (shellRefused) {
-        await recordOutcome?.({ kind: "not-dispatched" });
-        await sendExecApprovalFollowupResult(
-          followupTarget,
-          `Exec not dispatched (gateway id=${approvalId}, not-dispatched)\n${GatewayShellError.unverified().message}`,
-        );
-        return;
+        return sendNotDispatched(GatewayShellError.unverified().message);
       }
       if (!outcome.timedOut && isShellCleanupCertain(run.session) && hasObservedExit(outcome)) {
         await recordOutcome?.({ kind: "exited", exitCode: outcome.exitCode });
@@ -1178,7 +1180,7 @@ export async function processGatewayAllowlist(
       await sendExecApprovalFollowupResult(followupTarget, summary);
     })()
       .catch(async (): Promise<void> => {
-        if (gatewayInvocationStarted || params.signal?.aborted) {
+        if (!dispatchPending || params.signal?.aborted) {
           return;
         }
         await sendApprovalRequestFailedFollowup();

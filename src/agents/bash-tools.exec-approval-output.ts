@@ -155,7 +155,7 @@ function buildExecApprovalContinuationGuidance(
     if (/^gateway\s/i.test(parsed.metadata)) {
       return [
         "The approved Gateway command did not start. There is no command output.",
-        "Explain the Gateway shell verification failure using the diagnostic below.",
+        "Explain why Gateway verification failed using the diagnostic below.",
         "Do not retry automatically or continue steps that depend on this command.",
       ];
     }
