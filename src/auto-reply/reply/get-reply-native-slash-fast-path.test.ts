@@ -28,11 +28,14 @@ import {
 import { buildTestCtx } from "./test-ctx.js";
 import type { TypingController } from "./typing.js";
 
-const { beforePersist, handleCommandsMock, buildStatusReplyMock } = vi.hoisted(() => ({
-  beforePersist: vi.fn(async () => {}),
-  handleCommandsMock: vi.fn(),
-  buildStatusReplyMock: vi.fn(),
-}));
+const { afterPersist, beforePersist, handleCommandsMock, buildStatusReplyMock } = vi.hoisted(
+  () => ({
+    afterPersist: vi.fn(async () => {}),
+    beforePersist: vi.fn(async () => {}),
+    handleCommandsMock: vi.fn(),
+    buildStatusReplyMock: vi.fn(),
+  }),
+);
 
 vi.mock("./session-entry-persistence.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session-entry-persistence.js")>();
@@ -42,7 +45,9 @@ vi.mock("./session-entry-persistence.js", async (importOriginal) => {
       params: Parameters<typeof actual.persistReplySessionEntry>[0],
     ) => {
       await beforePersist();
-      return actual.persistReplySessionEntry(params);
+      const result = await actual.persistReplySessionEntry(params);
+      await afterPersist();
+      return result;
     },
   };
 });
@@ -891,8 +896,10 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       beforePersist.mockImplementationOnce(() =>
         replaceSessionEntry(scope, { sessionId: "replacement", updatedAt: 1 }).then(() => {}),
       );
+      afterPersist.mockImplementationOnce(remove);
+    } else {
+      beforePersist.mockImplementationOnce(remove);
     }
-    beforePersist.mockImplementationOnce(remove);
 
     const result = await runTestNativeSlashFastReply({
       ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: scope.sessionKey }),
