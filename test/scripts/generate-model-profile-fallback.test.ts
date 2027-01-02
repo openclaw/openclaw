@@ -9,6 +9,7 @@ import {
   type ProfileSource,
 } from "../../scripts/generate-model-profile-base.mjs";
 import { intersectProfileScopes } from "../../scripts/lib/model-profile-scope.mjs";
+import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../../src/plugins/provider-manifest-defaults.generated.js";
 
 const files = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (importOriginal) => {
@@ -992,6 +993,56 @@ it.each([
     "Unsupported default thinking level for",
   );
 });
+
+it.each([
+  ["large-4", "low", ["mistral-large-4", "mistral-5", "mistral-zai-glm-5-3"], 13],
+  ["medium-3-5", "high", ["mistral-medium-3-5", "mistral-small-4"], 3],
+] as const)(
+  "updates the ordered catalog aliases when the Mistral %s recipe changes",
+  async (slug, level, profileNames, rowCount) => {
+    files.clear();
+    const updated = setBuiltinLevel("mistral", slug, level);
+    const outputs = await generateModelProfileModules();
+    const hostPath = "src/agents/model-profiles/plugin-bindings.generated.ts";
+    for (const name of profileNames) {
+      expect(outputs.get(hostPath)).toContain(
+        runtimeJson({ ...updated, metadata: { ...updated.metadata, name } }),
+      );
+    }
+
+    const profileIds = new Set<string>(profileNames.map((name) => `openclaw/${name}`));
+    const affected = new Set<string>();
+    const expectedDefaults = structuredClone(PROVIDER_MANIFEST_MODEL_DEFAULTS);
+    for (const entry of expectedDefaults) {
+      if (entry.provider !== "mistral" || !profileIds.has(entry.profileId)) {
+        continue;
+      }
+      affected.add(entry.model);
+      Object.assign(entry, { defaultThinkingLevel: level });
+    }
+    expect(affected.size).toBe(rowCount);
+
+    const tablePath = "src/plugins/provider-manifest-defaults.generated.ts";
+    const { code } = await transform(expectDefined(outputs.get(tablePath), tablePath), {
+      loader: "ts",
+      format: "esm",
+    });
+    const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+    const compiled = (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
+    expect(compiled.PROVIDER_MANIFEST_MODEL_DEFAULTS).toStrictEqual(expectedDefaults);
+
+    const manifestPath = "extensions/mistral/openclaw.plugin.json";
+    const expectedManifest = JSON.parse(readFileSync(new URL(manifestPath, root), "utf8"));
+    for (const row of expectedManifest.modelCatalog.providers.mistral.models) {
+      if (affected.has(row.id)) {
+        row.compat = { ...row.compat, defaultThinkingLevel: level };
+      }
+    }
+    expect(JSON.parse(expectDefined(outputs.get(manifestPath), manifestPath))).toStrictEqual(
+      expectedManifest,
+    );
+  },
+);
 
 it("keeps alternate supported levels and defaults normalized by the provider", async () => {
   files.clear();
