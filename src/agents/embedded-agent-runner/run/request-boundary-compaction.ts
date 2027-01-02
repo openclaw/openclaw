@@ -182,7 +182,11 @@ export function createRequestBoundaryCompaction(params: {
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
   rejectedPrompt?: RejectedPrompt;
-  beforeBoundaryCompaction?: (route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>;
+  beforeBoundaryCompaction?: (
+    route?: ServedRoute,
+    reuseChatPrompt?: boolean,
+    acceptEarlierFlush?: boolean,
+  ) => Promise<string>;
   holdCompactionReadiness?: () => (() => void) | undefined;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
@@ -509,17 +513,20 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let memoryCheckpointed = false;
-    const runBoundaryMemoryCheckpoint = async (route?: ServedRoute) => {
+    const runBoundaryMemoryCheckpoint = async (route?: ServedRoute, acceptEarlierFlush = false) => {
       readiness.hold();
       const checkpoint = params.beforeBoundaryCompaction;
       if (checkpoint && !memoryCheckpointed) {
-        memoryCheckpointed = true;
+        memoryCheckpointed = !acceptEarlierFlush;
         const fits =
           route !== undefined ||
           promptTokens + (requiredReplyTokens(window, transport) ?? 0) <=
             Math.min(contextTokens, window);
         await runCompactionMemoryCheckpoint({
-          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route, fits)),
+          checkpoint: () =>
+            runWithoutOwnedSessionTranscriptWrites(() =>
+              checkpoint(route, fits, acceptEarlierFlush),
+            ),
           assertActive,
         });
       }
@@ -706,6 +713,7 @@ export function createRequestBoundaryCompaction(params: {
           if (idle.notesDue === true || (active && idle.notesDue)) {
             await runBoundaryMemoryCheckpoint(
               params.modelSwitch?.previousAvailable ? previousRoute : undefined,
+              idle.notesDue === "restored",
             );
           }
           heldSummaryTried = true;

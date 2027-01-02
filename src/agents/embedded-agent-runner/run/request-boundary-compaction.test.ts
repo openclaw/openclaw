@@ -3243,7 +3243,7 @@ describe("warm text compaction at the request boundary", () => {
     expect(checkpoint).not.toHaveBeenCalled();
     expect(compact).not.toHaveBeenCalled();
     await expect(send(6_988)).resolves.toBeUndefined();
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, true);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, true, false);
     expect(compact).toHaveBeenCalledOnce();
     expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
       compact.mock.invocationCallOrder[0]!,
@@ -3273,7 +3273,7 @@ describe("warm text compaction at the request boundary", () => {
       { maxTokens: 512 },
       { requestIndex: 1, messageCount: messages.length, contextTokens: 9_000 },
     ).catch(() => undefined);
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false, false);
   });
 
   it.each([
@@ -3303,7 +3303,7 @@ describe("warm text compaction at the request boundary", () => {
       { maxTokens: 512 },
       { requestIndex: 1, messageCount: messages.length, contextTokens: 7_200 },
     ).catch(() => undefined);
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false, false);
   });
 
   it("warns and still compacts when the memory checkpoint fails", async () => {
@@ -4281,7 +4281,7 @@ describe("idle summary held by keep-warm", () => {
     });
     expectDefined(heldFor(f.manager), "held summary").notesDue = true;
     await expect(f.prepareRequest(7_000)).rejects.toThrow();
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(previous, true);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(previous, true, false);
     expect(compactionEntries(f.manager)).toHaveLength(1);
   });
 

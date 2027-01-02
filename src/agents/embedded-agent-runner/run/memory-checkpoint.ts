@@ -14,6 +14,7 @@ export type MemoryCheckpointContext = {
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   onlyAccount?: ServedAccount;
   reuseChatPrompt?: boolean;
+  acceptEarlierFlush?: boolean;
   servedSpeed?: ServedRoute;
   signal?: AbortSignal;
 };
@@ -43,13 +44,19 @@ export function buildAttemptMemoryCheckpoint(
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
   readSpeed?: () => ServedRoute["fastMode"],
-): ((route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>) | undefined {
+):
+  | ((
+      route?: ServedRoute,
+      reuseChatPrompt?: boolean,
+      acceptEarlierFlush?: boolean,
+    ) => Promise<string>)
+  | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async (route, reuseChatPrompt) => {
+  return async (route, reuseChatPrompt, acceptEarlierFlush) => {
     const servedSpeed =
       route ??
       (readSpeed && {
@@ -61,6 +68,7 @@ export function buildAttemptMemoryCheckpoint(
       sessionId: attempt.sessionId,
       ...(servedSpeed ? { servedSpeed } : {}),
       ...(reuseChatPrompt ? { reuseChatPrompt } : {}),
+      ...(acceptEarlierFlush ? { acceptEarlierFlush } : {}),
       ...(route
         ? {
             provider: route.provider,

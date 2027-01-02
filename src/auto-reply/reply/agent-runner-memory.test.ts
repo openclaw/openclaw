@@ -165,6 +165,7 @@ describe("runMemoryFlushIfNeeded", () => {
       recoveryContextTokenBudget,
       checkpointTurnId = "turn",
       checkpointedCycle,
+      acceptEarlierFlush,
       ...rest
     } = overrides;
     const params = {
@@ -184,7 +185,13 @@ describe("runMemoryFlushIfNeeded", () => {
     return await runMemoryFlushIfNeeded(
       recoveryContextTokenBudget === undefined
         ? params
-        : { ...params, recoveryContextTokenBudget, checkpointTurnId, checkpointedCycle },
+        : {
+            ...params,
+            recoveryContextTokenBudget,
+            checkpointTurnId,
+            checkpointedCycle,
+            acceptEarlierFlush,
+          },
     );
   }
 
@@ -405,6 +412,7 @@ describe("runMemoryFlushIfNeeded", () => {
     { label: "checkpoint", memoryFlush: confirmedFlush, cycle: 1, outcome: "completed" },
     { label: "checkpoint", memoryFlush: ambiguousFlush, cycle: 1, outcome: "skipped" },
     { label: "checkpoint", memoryFlush: ambiguousFlush, cycle: 2, outcome: "completed" },
+    { label: "restored summary", memoryFlush: confirmedFlush, cycle: 1, outcome: "skipped" },
   ] as const)(
     "$label in cycle $cycle with $memoryFlush recorded returns $outcome",
     async ({ label, memoryFlush, cycle, outcome }) => {
@@ -414,7 +422,8 @@ describe("runMemoryFlushIfNeeded", () => {
 
       const result = await runDefaultMemoryFlush(loadMainSessionEntry(storePath), {
         storePath,
-        recoveryContextTokenBudget: label === "checkpoint" ? 8_192 : undefined,
+        recoveryContextTokenBudget: label === "after-reply flush" ? undefined : 8_192,
+        acceptEarlierFlush: label === "restored summary",
       });
 
       expect(result.outcome).toBe(outcome);

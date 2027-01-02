@@ -221,6 +221,7 @@ export async function runMemoryFlushIfNeeded(
   const recorded = entry.memoryFlush;
   const checkpointAllowed =
     params.recoveryContextTokenBudget !== undefined &&
+    !params.acceptEarlierFlush &&
     params.checkpointedCycle !== compactionCount &&
     (recorded?.kind !== "succeeded" || recorded.confirmed === true);
   if (recorded?.compactionCount === compactionCount && !checkpointAllowed) {
