@@ -1,5 +1,6 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
+import { listStoredChatOutboxesResult } from "../../lib/chat/outbox-store-projection.ts";
 import {
   type StoredChatOutboxScope,
   storedChatOutboxScopeKey,
@@ -35,7 +36,7 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
   ]);
   const rows = new Set([...(parkedRows.get(key) ?? [])].filter((id) => retained.has(id)));
   // One folded bucket can contain several live destinations. Pause/resume changes only this pane's rows.
-  const changed: string[] = [];
+  const changed = new Set<string>();
   for (const item of host.chatQueue ?? []) {
     if (!retained.has(item.id) || !chatOutboxItemMatchesPane(host, scope, item)) {
       continue;
@@ -47,27 +48,29 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
     if (paused && (!item.sendAttempts || unconfirmedFollowUp) && !IN_FLIGHT.has(item.sendState)) {
       rows.add(item.id);
     }
-    changed.push(item.id);
+    changed.add(item.id);
   }
   if (rows.size) {
     parkedRows.set(key, rows);
   } else {
     parkedRows.delete(key);
   }
-  let allSaved = true;
-  for (const id of changed) {
-    const outbox = chatOutboxOwner(host).durable(host, id);
-    const stored = outbox?.queue.find((item) => item.id === id);
-    const next = rows.has(id) ? true : undefined;
-    if (outbox && stored && stored.paused !== next) {
-      const outcome = updateStoredChatComposerQueueItems(
-        host,
-        outbox.sessionKey,
-        [{ expected: stored, next: { ...stored, paused: next } }],
-        outbox.agentId,
-      );
-      allSaved &&= outcome === "committed";
-    }
+  const stored = listStoredChatOutboxesResult(host);
+  let allSaved = stored.status === "ready" || changed.size === 0;
+  for (const outbox of stored.status === "ready" ? stored.outboxes : []) {
+    const updates = outbox.queue
+      .filter((item) => changed.has(item.id) && (item.paused === true) !== rows.has(item.id))
+      .map((item) => ({
+        expected: item,
+        next: { ...item, paused: rows.has(item.id) ? (true as const) : undefined },
+      }));
+    const outcome = updateStoredChatComposerQueueItems(
+      host,
+      outbox.sessionKey,
+      updates,
+      outbox.agentId,
+    );
+    allSaved &&= outcome === "committed";
   }
   chatOutboxOwner(host).publish();
   return allSaved;
