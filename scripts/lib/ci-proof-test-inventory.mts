@@ -3304,6 +3304,8 @@ const prProtectedRuntimeTestFiles: readonly string[] = [
   "test/scripts/pr-worktree-containment.test.ts",
   "test/scripts/pr-worktree-evidence.test.ts",
   "test/scripts/pr-worktree-interruption.test.ts",
+  "test/scripts/pr-worktree-provision.hooks.test.ts",
+  "test/scripts/pr-worktree-provision.setup.test.ts",
   "test/scripts/pr-worktree-provision.test.ts",
   "test/scripts/pr-worktree-state.test.ts",
   "test/scripts/pr-wrapper-anchor.test.ts",

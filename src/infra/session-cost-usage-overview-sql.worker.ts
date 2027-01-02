@@ -86,14 +86,7 @@ import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-u
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
-export type {
-  UsageOverviewSqlCreator,
-  UsageOverviewSqlFile,
-  UsageOverviewSqlIncremental,
-  UsageOverviewSqlRefusal,
-  UsageOverviewSqlReport,
-  UsageOverviewSqlViewer,
-};
+export type { UsageOverviewSqlCreator, UsageOverviewSqlFile, UsageOverviewSqlViewer };
 
 type OverviewDatabase = UsageTablesDatabase &
   Pick<DB, "session_windows" | "session_nodes" | "session_entry_snapshots">;

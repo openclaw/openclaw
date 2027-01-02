@@ -39,8 +39,6 @@ export type StoredComposerState = {
   gatewayOwner: string;
   sessions: Record<string, StoredComposerSession>;
   recovery: Record<string, StoredComposerRecovery>;
-  legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
-  recoveryBlocked?: true;
   retiredFailureRuns?: Record<string, StoredFailureRetirement[]>;
 };
 
@@ -458,18 +456,11 @@ export function normalizeStoredSession(
   if (Array.isArray(entry.queue) && entry.queue.length > MAX_RETAINED_QUEUE_ITEMS) {
     return null;
   }
-  const normalizedQueue = Array.isArray(entry.queue)
+  const queue = Array.isArray(entry.queue)
     ? entry.queue
         .map((item) => normalizeStoredQueueItem(item, scope))
         .filter((item): item is ChatQueueItem => item !== null)
     : undefined;
-  const removedQueueItemIds = Array.isArray(entry.removedQueueItemIds)
-    ? entry.removedQueueItemIds
-        .map(normalizeOptionalString)
-        .filter((id): id is string => id !== undefined)
-    : undefined;
-  const removedIds = new Set(removedQueueItemIds ?? []);
-  const queue = normalizedQueue?.filter((item) => !removedIds.has(item.id));
   const updatedAt = asFiniteNumber(entry.updatedAt) ?? Date.now();
   const storedDraftRevision =
     typeof entry.draftRevision === "number" && Number.isSafeInteger(entry.draftRevision)

@@ -2142,6 +2142,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     addedOnly: true,
   },
   ...[
+    "test/scripts/pr-worktree-provision.hooks.test.ts",
+    "test/scripts/pr-worktree-provision.setup.test.ts",
     "test/scripts/pr-worktree-provision.test.ts",
     "test/scripts/eager-import-closure.test.ts",
     "test/scripts/pr-wrapper-source-closure.test.ts",
