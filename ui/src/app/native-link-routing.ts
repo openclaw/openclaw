@@ -25,7 +25,7 @@ type NativeLinkRoutingOptions = {
   signal?: AbortSignal;
   prepareNativeUpdateFallback?: () => { isCurrent: () => boolean; run: () => void };
   shouldOpenInControlUiBrowser?: () => boolean;
-  shouldOpenExternally?: () => boolean;
+  shouldOpenExternally?: (hostname: string) => boolean;
   canPresentBrowserPanel?: () => boolean;
 };
 
@@ -186,7 +186,8 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
     const webLink = externalHttpLinkFromEvent(event);
     if (
       webLink &&
-      (webLink.anchor.hasAttribute("data-link-reader-external") || options.shouldOpenExternally?.())
+      (webLink.anchor.hasAttribute("data-link-reader-external") ||
+        options.shouldOpenExternally?.(webLink.url.hostname))
     ) {
       if (
         postMessage &&

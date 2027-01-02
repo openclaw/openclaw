@@ -16,6 +16,7 @@ const DAY = 86_400_000;
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 export type UsageTruth = {
+  profiles?: string[];
   startDate: string;
   endDate: string;
   families: number;
@@ -34,10 +35,19 @@ export async function seedUsageTeam(
   count: number,
   endDate: string,
   project: boolean,
+  activity = false,
+  profileSessions = 0,
 ) {
   const end = Date.parse(endDate);
   assert.match(endDate, /^\d{4}-\d{2}-\d{2}$/u);
-  assert(Number.isSafeInteger(count) && count >= 4 && count < 16_000 && Number.isFinite(end));
+  assert(Number.isSafeInteger(profileSessions) && profileSessions >= 0 && profileSessions < count);
+  assert(activity || !profileSessions, "--profile-sessions requires --activity");
+  assert(
+    Number.isSafeInteger(count) &&
+      count >= 4 &&
+      count < (activity ? 80_000 : 16_000) &&
+      Number.isFinite(end),
+  );
   const start = end - 29 * DAY;
   const stateDir = path.join(root, "state");
   await mkdir(root, { mode: 0o700 });
@@ -88,10 +98,24 @@ export async function seedUsageTeam(
     key: string;
     label: string;
     day: string;
+    profile?: number;
     tokens: number;
     cents: number;
   }> = [];
   try {
+    if (activity) {
+      const { ensureProfileForEmail } = await import("../../src/state/user-profiles.js");
+      const { prepareUserProfileCatalog } = await import("../../src/state/user-profile-list.js");
+      const catalog = await prepareUserProfileCatalog();
+      try {
+        truth.profiles = Array.from(
+          { length: 28 },
+          (_, i) => ensureProfileForEmail(`tester${i}@example.test`).id,
+        );
+      } finally {
+        catalog.release();
+      }
+    }
     for (const [agentIndex, agentId] of agents.entries()) {
       const options = { agentId, env };
       for (let first = agentIndex; first < count; first += 40 * agents.length) {
@@ -99,15 +123,21 @@ export async function seedUsageTeam(
           for (let i = first; i < Math.min(count, first + 40 * agents.length); i += agents.length) {
             const sessionKey = `agent:${agentId}:dashboard:usage-proof-${i}`;
             const label = `${USAGE_AGENTS[agentId as keyof typeof USAGE_AGENTS]} ${["investigation", "implementation", "review", "planning"][Math.floor(i / 4) % 4]} #${i}`;
-            const retained = i % 7 === 0;
+            const retained = !activity && i % 7 === 0;
+            const busy = i < profileSessions;
+            const profile = truth.profiles && !busy ? i % truth.profiles.length : 0;
+            const age = Math.floor(i / agents.length) * 31 + agentIndex * 11;
+            let daysAgo = age % 180;
+            if (profileSessions) {
+              daysAgo = busy ? age % 30 : profile === 0 ? 30 + (age % 60) : age % 90;
+            }
             const archived = i % 5 === 0;
             truth.archived += Number(archived);
             for (let generation = Number(retained); generation >= 0; generation--) {
               const sessionId = `usage-proof-${i}-${generation}`;
-              const dayBack =
-                ((Math.floor(i / agents.length) * 31 + agentIndex * 11) % 180) + generation * 13;
+              const dayBack = daysAgo + generation * 13;
               const updatedAt = end - dayBack * DAY + (18 + (i % 5)) * 3_600_000;
-              const turns = i % 59 === 0 ? 48 : 2 + (i % 6);
+              const turns = busy ? 32 + (i % 145) : i % 59 === 0 ? 48 : 2 + (i % 6);
               writeSessionEntry(database, sessionKey, {
                 label,
                 sessionId,
@@ -122,7 +152,17 @@ export async function seedUsageTeam(
                       usageFamilySessionIds: ["usage-proof-" + i + "-1", sessionId],
                     }
                   : {}),
-                ...(i % 4 !== 1 ? { createdActor: { type: "agent", id: agentId } } : {}),
+                ...(truth.profiles
+                  ? {
+                      createdActor: {
+                        type: "human",
+                        source: "profile",
+                        id: truth.profiles[profile]!,
+                      },
+                    }
+                  : i % 4 !== 1
+                    ? { createdActor: { type: "agent", id: agentId } }
+                    : {}),
               });
               const events: TranscriptEvent[] = [
                 {
@@ -132,13 +172,18 @@ export async function seedUsageTeam(
                   timestamp: new Date(updatedAt - 2 * DAY).toISOString(),
                 },
               ];
+              const daily = busy ? new Map<string, (typeof bills)[number]>() : undefined;
               let parentId: string | null = null;
               for (let turn = 0; turn < turns; turn++) {
                 const timestamp =
                   updatedAt - (turns - 1 - turn) * 59_000 - (turn % 3 === 0 ? 2 * DAY : 0);
                 const input = 800 + ((i * 43 + turn * 1357) % 7_500);
                 const output = 120 + ((i * 3 + turn * 89) % 2_600);
-                const cacheRead = (i + turn) % 3 === 0 ? 1_280 : 0;
+                const cacheRead = busy
+                  ? 65_536 + ((i * 4_987 + turn * 257) % 76_288)
+                  : (i + turn) % 3 === 0
+                    ? 1_280
+                    : 0;
                 const cacheWrite = (i + turn) % 11 === 0 ? 640 : 0;
                 const tokens = input + output + cacheRead + cacheWrite;
                 const cents = 1 + ((i * 3 + turn * 7) % 27);
@@ -179,14 +224,24 @@ export async function seedUsageTeam(
                   });
                   parentId = id;
                 }
-                bills.push({
+                const day = isoDay(timestamp);
+                const previous = daily?.get(day);
+                if (previous) {
+                  previous.tokens += tokens;
+                  previous.cents += cents;
+                  continue;
+                }
+                const bill = {
                   agentId,
+                  profile: truth.profiles ? profile : undefined,
                   key: sessionKey,
                   label,
-                  day: isoDay(timestamp),
+                  day,
                   tokens,
                   cents,
-                });
+                };
+                daily?.set(day, bill);
+                bills.push(bill);
               }
               appendTranscriptEventsInTransaction(
                 database,

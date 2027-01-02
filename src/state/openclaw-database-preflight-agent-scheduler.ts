@@ -28,7 +28,6 @@ export async function preflightAgentDatabasesBounded<T>(
   startup?: {
     signal: AbortSignal;
     canDefer: (target: T) => boolean;
-    cleanClose?: (target: T) => boolean;
     track: (work: Promise<unknown>) => void;
     defer: (
       inspections: { target: T; result: Promise<OpenClawDatabaseSchemaPreflight> }[],
@@ -52,12 +51,6 @@ export async function preflightAgentDatabasesBounded<T>(
     return true;
   };
 
-  const sealed = startup?.cleanClose;
-  const inspectionOrder = targets.map((_, index) => index);
-  if (sealed) {
-    const isSealed = targets.map((target) => sealed(target));
-    inspectionOrder.sort((left, right) => Number(isSealed[right]) - Number(isSealed[left]));
-  }
   const inspections: Array<OpenClawDatabaseSchemaPreflight | undefined> = [];
   const failures = new Map<number, unknown>();
   let nextInspectionIndex = 0;
@@ -109,10 +102,10 @@ export async function preflightAgentDatabasesBounded<T>(
         return;
       }
 
-      if (nextInspectionIndex >= inspectionOrder.length) {
+      if (nextInspectionIndex >= targets.length) {
         return;
       }
-      const index = inspectionOrder[nextInspectionIndex]!;
+      const index = nextInspectionIndex;
       nextInspectionIndex += 1;
 
       const target = targets[index];

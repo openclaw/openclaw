@@ -85,10 +85,12 @@ struct ChatMediaImageBoxTests {
         let id = (isUser ? "media://inbound/" : "artifact_managed_image_") + UUID().uuidString
         let attachment = OpenClawChatMessageContent(
             type: "image", artifactId: isUser ? nil : id, url: isUser ? id : nil, width: 1600, height: 900)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: paneWidth, height: 852))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: paneWidth, height: 852)
         let row = ChatMessageBubble(
             message: .init(role: role, content: [attachment], timestamp: nil),
-            style: .standard, markdownVariant: .standard, displayOptions: [], showsAssistantAvatar: false,
+            style: .standard, markdownVariant: .standard, displayOptions: [],
             contextWindowTokens: nil, userMessageExpanded: false, onToggleUserMessageExpanded: {},
             inlineWidgetScope: .init(
                 modelID: ObjectIdentifier(window),
@@ -674,13 +676,46 @@ final class TranscriptImageShareTests: XCTestCase {
         await fulfillment(of: [handled], timeout: 2)
         let page = try XCTUnwrap(viewer.pager.viewControllers?.first)
         XCTAssertTrue(
-            page.view.subviews.compactMap { $0 as? UILabel }
-                .contains { $0.text == String(localized: "Couldn’t load image.") },
+            page.view.subviews.contains { $0.accessibilityIdentifier == "chat-image-viewer-load-failure" },
             "Undecodable original must show an error")
         XCTAssertNil(viewer.chrome.shareImage)
     }
 
+    func testFailedPreviewKeepsTheCanvasAvailableToDismissAnEmptyComment() async throws {
+        let handled = expectation(description: "Original failed")
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).image { _ in }
+        let viewer = ChatImageViewerController(
+            items: [.init(artifactId: "preview", label: "Photo", title: nil, pixelSize: nil)],
+            index: 0,
+            thumbnail: preview,
+            usesReducedThumbnails: true,
+            display: { _, _, receive in
+                await receive(.unavailable)
+                handled.fulfill()
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        viewer.chrome.commentOpen = true
+        await fulfillment(of: [handled], timeout: 2)
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+        let canvas = try XCTUnwrap(page.scrollView)
+        XCTAssertFalse(canvas.isHidden)
+        XCTAssertTrue(canvas.imageView.isHidden)
+        XCTAssertTrue(page.view.subviews.contains { $0.accessibilityIdentifier == "chat-image-viewer-load-failure" })
+        viewer.pageDidTap(page)
+        XCTAssertFalse(viewer.chrome.commentOpen)
+    }
+
     func testRemovalAfterLateThumbnailShowsMessage() async throws {
+        try await self.checkRemoval(afterFailedOriginal: false)
+    }
+
+    func testRemovalAfterFailedOriginalReplacesTheRetryView() async throws {
+        try await self.checkRemoval(afterFailedOriginal: true)
+    }
+
+    private func checkRemoval(afterFailedOriginal: Bool) async throws {
         typealias Receive = @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void
         let started = expectation(description: "Original requested")
         var original: Receive?
@@ -716,12 +751,17 @@ final class TranscriptImageShareTests: XCTestCase {
         let sendOriginal = try XCTUnwrap(original)
         let sendThumbnail = try XCTUnwrap(thumbnail)
         let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
-        await sendOriginal(.unavailable)
+        func showsRetry(_ page: ChatImageViewerPageController) -> Bool {
+            page.view.subviews.contains { $0.accessibilityIdentifier == "chat-image-viewer-load-failure" }
+        }
+        if afterFailedOriginal { await sendOriginal(.unavailable) }
         await sendThumbnail(.image(pixels))
-        XCTAssertNotNil(page.image)
+        XCTAssertEqual(showsRetry(page), afterFailedOriginal)
+        XCTAssertEqual(page.image == nil, afterFailedOriginal)
         XCTAssertNil(viewer.chrome.shareImage)
 
         func assertRemoved(_ page: ChatImageViewerPageController, line: UInt = #line) {
+            XCTAssertFalse(showsRetry(page), line: line)
             XCTAssertNil(page.image, line: line)
             XCTAssertNil(page.shareImage, line: line)
             XCTAssertNil(viewer.chrome.shareImage, line: line)

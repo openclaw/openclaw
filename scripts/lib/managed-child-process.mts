@@ -69,6 +69,7 @@ type TaskkillRunner = (
 type ManagedChildTerminationOptions = {
   deadlineAt?: number;
   onChildSignalError?: (error: unknown) => void;
+  onProcessGroupSignal?: (signal: NodeJS.Signals) => void;
   onProcessGroupSignalError?: (error: unknown) => void;
   platform?: NodeJS.Platform;
   processGroupFallback?: "always" | "never" | "nonmissing";
@@ -104,7 +105,7 @@ export type RunManagedCommandOptions = ManagedCommandOptions & {
   timeoutKillGraceMs?: number;
   signalKillGraceMs?: number;
   timeoutForceKillOnLeaderExit?: boolean;
-  requireProcessTreeExit?: boolean;
+  requireProcessTreeExit?: boolean | "terminate-descendants";
   runTaskkill?: TaskkillRunner;
   onReady?: (child: ChildProcess) => void;
   onTimeout?: (observation: ManagedCommandTimeoutObservation) => void;
@@ -225,6 +226,7 @@ export function terminateManagedChild(
   {
     deadlineAt,
     onChildSignalError,
+    onProcessGroupSignal,
     onProcessGroupSignalError,
     platform = process.platform,
     processGroupFallback = "always",
@@ -253,6 +255,7 @@ export function terminateManagedChild(
   try {
     if (platform !== "win32" && useProcessGroup) {
       process.kill(-child.pid, signal);
+      onProcessGroupSignal?.(signal);
       return { processTreeState: "signaled" };
     }
   } catch (error) {
@@ -888,6 +891,11 @@ async function runManagedCommandInner(
       }
     });
     child.once(ownsProcessTree ? "exit" : "close", (status, received) => {
+      // With explicit termination, the deadline covers the leader. Its helpers
+      // get their own settlement budget even if they inherited the output pipes.
+      if (requireProcessTreeExit === "terminate-descendants") {
+        clearTimeout(timeoutTimer);
+      }
       notifyOutcome({
         type: "completed",
         exit: received ?? status ?? 1,
@@ -937,7 +945,7 @@ async function runManagedCommandInner(
       (ownsProcessTree || cleanupHandoff?.delegated() || cleanupHandoff?.failure())
     ) {
       const exitSignal = typeof outcome.exit === "string" ? outcome.exit : undefined;
-      void finalize(exitSignal);
+      void finalize(requireProcessTreeExit === "terminate-descendants" ? "SIGTERM" : exitSignal);
     }
     const cleanup = finalization ? await finalization : undefined;
     outcome = cleanup ?? cancellation ?? outcome;
@@ -992,6 +1000,7 @@ export async function finalizeManagedChild(
     areOutputPipesClosed,
     isChildClosed = () => true,
     onTerminated = () => {},
+    onProcessGroupSignal,
     stopControl,
   }: {
     platform: NodeJS.Platform;
@@ -1003,6 +1012,7 @@ export async function finalizeManagedChild(
     areOutputPipesClosed?: () => boolean;
     isChildClosed?: () => boolean;
     onTerminated?: () => void;
+    onProcessGroupSignal?: (signal: NodeJS.Signals) => void;
     stopControl?: ManagedChildStopControl;
   },
 ) {
@@ -1025,6 +1035,7 @@ export async function finalizeManagedChild(
     platform,
     runTaskkill,
     onChildSignalError: recordSignalError,
+    onProcessGroupSignal,
     onProcessGroupSignalError: recordSignalError,
   };
   const job = windowsJobs.get(child);

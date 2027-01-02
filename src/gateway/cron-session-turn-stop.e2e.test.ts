@@ -1,7 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { appendTranscriptMessage } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
@@ -10,9 +13,10 @@ import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 type CronJob = { state: { consecutiveErrors?: number; lastError?: string } };
 type CronRun = { status?: string; error?: string; errorReason?: string };
 type History = { sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
+type Activity = { updatedAt: number; lastActivityAt?: number; unread: boolean };
 
 it(
-  "shows a cron turn in its chat as the chat's run and stops it from that chat only",
+  "keeps targeted cron turns stoppable and marks the chat unread only for a visible reply",
   { timeout: 180_000 },
   async ({ signal }) => {
     await withOpenClawTestState(kernelGatewayTestStateOptions("cron-session-stop"), async () => {
@@ -22,6 +26,8 @@ it(
       let held = createDeferredCore();
       let release = createDeferredCore();
       let finished = createDeferredCore();
+      let terminal = createDeferredCore<Record<string, unknown>>();
+      let cronPrompt = "CRON_HOLD";
       const fixture = createChatFixture("cron-session-stop", {
         configure: (config) => ({
           ...config,
@@ -37,17 +43,23 @@ it(
           }
           if (value?.sessionKey === watchedChat && typeof value.runId === "string") {
             cronRunId ??= value.runId;
+            if (event === "sessions.changed" && value.phase === "end") {
+              terminal.resolve(value);
+            }
           }
         },
         respond: async (body, _sessionId, response) => {
-          if (!body.includes("CRON_HOLD")) {
+          if (!body.includes(cronPrompt)) {
             return "ok";
           }
           held.resolve();
           const dropped = createDeferredCore();
           response.once("close", () => dropped.resolve());
           await Promise.race([release.promise, dropped.promise]);
-          return response.writableEnded || response.destroyed ? undefined : "late reply";
+          if (response.writableEnded || response.destroyed) {
+            return undefined;
+          }
+          return cronPrompt === "CRON_QUIET_CHECK" ? "NO_REPLY" : "Visible automation reply.";
         },
       });
       const createChat = async () => {
@@ -57,10 +69,12 @@ it(
         await sendChatAndWait(fixture.client, key, "hello");
         return key;
       };
-      const startHeldCronTurn = async (sessionKey: string) => {
+      const startHeldCronTurn = async (sessionKey: string, prompt = "CRON_HOLD") => {
         held = createDeferredCore();
         release = createDeferredCore();
         finished = createDeferredCore();
+        terminal = createDeferredCore();
+        cronPrompt = prompt;
         watchedChat = sessionKey;
         cronRunId = undefined;
         const job = await fixture.client.request<{ id: string }>("cron.add", {
@@ -70,7 +84,7 @@ it(
           sessionTarget: `session:${sessionKey}`,
           wakeMode: "now",
           delivery: { mode: "none" },
-          payload: { kind: "agentTurn", message: "CRON_HOLD", toolsAllow: [] },
+          payload: { kind: "agentTurn", message: prompt, toolsAllow: [] },
         });
         jobId = job.id;
         await fixture.client.request("cron.run", { id: jobId, mode: "force" });
@@ -94,6 +108,7 @@ it(
           const otherChat = await createChat();
 
           await fixture.client.request("sessions.messages.subscribe", { key: chat });
+          await fixture.client.request("sessions.subscribe", {});
 
           for (const stop of ["chat.abort", "sessions.abort", "sessions.abort runId"] as const) {
             await startHeldCronTurn(chat);
@@ -125,6 +140,66 @@ it(
             expect(job.state.consecutiveErrors ?? 0, evidence).toBe(0);
             release.resolve();
           }
+
+          const scope = {
+            agentId: "main",
+            sessionKey: chat,
+            storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+          };
+          const readStored = () => readSessionEntryReadOnlyInWorker(scope);
+          const readActivity = async () => {
+            const { sessions } = await fixture.client.request<{
+              sessions: Array<Activity & { key: string }>;
+            }>("sessions.list", { limit: 100 });
+            return sessions.find(({ key }) => key === chat);
+          };
+          const readHistory = async () =>
+            JSON.stringify(await fixture.client.request("chat.history", { sessionKey: chat }));
+          await fixture.client.request("sessions.patch", { key: chat, unread: false });
+          const read = await readStored();
+          assert(read?.lastReadAt !== undefined);
+          const previousReplyAt = read.lastReadAt + 1;
+          await appendTranscriptMessage(
+            { ...scope, sessionId: read.sessionId },
+            {
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: "Preexisting visible reply." }],
+                timestamp: previousReplyAt,
+              },
+            },
+          );
+          const beforeQuiet = await readStored();
+          assert(beforeQuiet?.lastActivityAt !== undefined);
+          expect(beforeQuiet.lastActivityAt).toBeLessThan(previousReplyAt);
+          expect(await readActivity()).toMatchObject({ unread: false });
+          expect(await readHistory()).toContain("Preexisting visible reply.");
+
+          await startHeldCronTurn(chat, "CRON_QUIET_CHECK");
+          release.resolve();
+          expect((await settled()).run?.status).toBe("ok");
+          const quietEvent = await withinTest(terminal.promise, signal);
+          const afterQuiet = await readStored();
+          const quietRow = await readActivity();
+
+          await startHeldCronTurn(chat, "CRON_VISIBLE_CHECK");
+          release.resolve();
+          expect((await settled()).run?.status).toBe("ok");
+          const afterVisible = await readStored();
+          const visibleRow = await readActivity();
+          expect(await readHistory()).toContain("Visible automation reply.");
+          expect(afterVisible?.lastActivityAt).toBeGreaterThan(previousReplyAt);
+          expect(visibleRow).toMatchObject({
+            lastActivityAt: afterVisible?.lastActivityAt,
+            unread: true,
+          });
+
+          const { updatedAt, lastActivityAt } = beforeQuiet;
+          expect({ event: quietEvent, stored: afterQuiet, row: quietRow }).toMatchObject({
+            event: { updatedAt, lastActivityAt, unread: false },
+            stored: { updatedAt, lastActivityAt },
+            row: { updatedAt, lastActivityAt, unread: false },
+          });
           expect(fixture.errors).toEqual([]);
         },
         () => {

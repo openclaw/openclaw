@@ -98,6 +98,19 @@ it("discovers credential-free text and vision metadata, with incomplete pricing 
   ]);
 });
 
+it.each([
+  { id: "gpt-oss-120b", capabilities: { tools: false }, expected: true },
+  { id: "gpt-oss-120b", capabilities: { tools: false, reasoning: false }, expected: false },
+  { id: "gpt-oss-120b", capabilities: { tools: false, reasoning: "true" }, expected: false },
+  { id: "gpt-oss-120b-preview", capabilities: { tools: false }, expected: false },
+])("resolves reasoning on $id with $capabilities", async ({ id, capabilities, expected }) => {
+  const result = await runCerebrasCatalog({ data: [{ ...NATIVE_TEXT_MODEL, id, capabilities }] });
+  assert(result && "provider" in result);
+  expect(result.provider.models).toMatchObject([
+    { id, reasoning: expected, compat: { supportsTools: false } },
+  ]);
+});
+
 it("updates the cache price of a bundled model while keeping its configured API", async () => {
   const result = await runCerebrasCatalog({
     data: [

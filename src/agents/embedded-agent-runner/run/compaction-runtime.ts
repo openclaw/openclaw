@@ -6,7 +6,10 @@ import {
 import { captureSessionEntrySourceAssertion } from "../../../config/sessions/session-entry-source-authority.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import { withSessionTranscriptHydrationCaller } from "../../../config/sessions/session-transcript-hydration-caller.js";
-import { sameSessionTranscriptStorePath } from "../../../config/sessions/transcript-store-identity.js";
+import {
+  matchesSessionTranscriptAddress,
+  sameSessionTranscriptStorePath,
+} from "../../../config/sessions/transcript-store-identity.js";
 import {
   withOwnedSessionTranscriptWrites,
   SessionTranscriptWriterClaimReboundError,
@@ -29,6 +32,7 @@ import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
 import { runBestEffortCallback } from "../../embedded-agent-subscribe.callback.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { buildEmbeddedCompactionRuntimeContext } from "../compaction-runtime-context.js";
 import {
   compactContextEngineWithSafetyTimeout,
@@ -169,6 +173,18 @@ async function executeRecoveryCompaction(
     sameSessionTranscriptStorePath(requestAdmission.storePath, activeSession.target?.storePath)
       ? requestAdmission.entryId
       : undefined;
+  const storePath = activeSession.target?.storePath;
+  const publicRequestFromEntryId =
+    storePath?.trim() &&
+    requestFromEntryId?.trim() &&
+    matchesSessionTranscriptAddress(requestAdmission, {
+      agentId: input.sessionAgentId,
+      sessionKey: input.resolvedSessionKey,
+      sessionId: activeSession.id,
+      storePath,
+    })
+      ? requestFromEntryId
+      : undefined;
   const promptCacheIdentity = {
     ...runParams,
     sessionId: activeSession.id,
@@ -213,6 +229,7 @@ async function executeRecoveryCompaction(
     ...(input.attempt.promptCache ? { promptCache: input.attempt.promptCache } : {}),
     runId: runParams.runId,
     trigger: recovery.trigger ?? "overflow",
+    ...(publicRequestFromEntryId ? { requestFromEntryId: publicRequestFromEntryId } : {}),
     ...(recovery.currentTokenCount !== undefined
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
@@ -248,6 +265,12 @@ async function executeRecoveryCompaction(
     runtimeContext,
     runtimeSettings,
   };
+  // An engine can retain its context past compact(). Revoke the prompt even
+  // for copied recorders on failure, timeout or handoff to maintenance.
+  let readOverflowPrompt =
+    recovery.trigger === "budget" || recovery.minimumTail
+      ? undefined
+      : input.state.readOverflowSystemPrompt;
   let result: CompactionResult & Pick<EmbeddedAgentCompactResult, "failure">;
   try {
     result = await compactContextEngineWithSafetyTimeout(
@@ -258,7 +281,12 @@ async function executeRecoveryCompaction(
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
                 operatorAuthority: readRunOperatorAuthority(runParams),
+                primaryFailure: input.attempt.boundarySummaryFailure,
+                hostOwnsCompactionLifecycle: input.contextEngine.info.ownsCompaction === true,
                 requestBudget: input.state.compactionRequestBudget,
+                readOverflowSystemPrompt: readOverflowPrompt
+                  ? (model, profileId) => readOverflowPrompt?.(model, profileId)
+                  : undefined,
                 requestFromEntryId,
                 pendingRequestState: "unresolved",
                 ...(recovery.minimumTail ? { minimumTail: true } : {}),
@@ -296,6 +324,8 @@ async function executeRecoveryCompaction(
       `contextEngine.compact() threw during ${reason} for ${input.modelSelection.provider}/${input.modelSelection.model}: ${String(error)}`,
     );
     result = { ok: false, compacted: false, reason: String(error) };
+  } finally {
+    readOverflowPrompt = undefined;
   }
   if (observedCompactions > 0 && !result.compacted) {
     result = { ok: result.ok, compacted: true, reason: result.reason };
@@ -629,7 +659,7 @@ export function createEmbeddedRunCompactionRuntime(input: {
     const hook = compactResult ? "after_compaction" : "before_compaction";
     if (
       contextEngine.info.ownsCompaction !== true ||
-      (compactResult && !compactResult.ok) ||
+      (compactResult && !compactResult.ok && !compactResult.compacted) ||
       !hookRunner?.hasHooks(hook)
     ) {
       return;
@@ -668,10 +698,30 @@ export function createEmbeddedRunCompactionRuntime(input: {
     adoptCompactionTranscript,
     onCompactionHookMessages,
     runOwnsCompactionBeforeHook: (reason: string) => runOwnsCompactionHook(reason),
-    runOwnsCompactionAfterHook: (
+    runOwnsCompactionAfterHook: async (
       reason: string,
       compactResult: CompactionResult,
       previousSessionId?: string,
-    ) => runOwnsCompactionHook(reason, compactResult, previousSessionId),
+    ) => {
+      await runOwnsCompactionHook(reason, compactResult, previousSessionId);
+      if (
+        !compactResult.compacted ||
+        contextEngine.info.ownsCompaction !== true ||
+        detached ||
+        memoryManager
+      ) {
+        return;
+      }
+      await runPostCompactionSideEffects({
+        config: params.config,
+        sessionKey: params.sessionKey,
+        sessionId: sessionPromptState.sessionId,
+        agentId: hookContext.agentId,
+        memoryAudience: hookContext.memoryAudience,
+        sandboxed: hookContext.sandboxed,
+        sessionFile: sessionPromptState.sessionFile,
+        assertActive: assertRecoveryActive,
+      });
+    },
   };
 }

@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { ok, err, type Result } from "@openclaw/normalization-core/result";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   assertConfigWriteAllowedInCurrentMode,
@@ -69,7 +71,12 @@ import {
   planPluginUninstall,
 } from "./uninstall.js";
 
-type UninstallRequest = { pluginId: string; env?: NodeJS.ProcessEnv; keepFiles?: boolean };
+type UninstallRequest = {
+  pluginId: string;
+  exactOnly?: boolean;
+  env?: NodeJS.ProcessEnv;
+  keepFiles?: boolean;
+};
 type UninstallPolicy = UninstallRequest & { caller: "cli" | "management" };
 export type PreparedPluginUninstall = {
   snapshot: ConfigSnapshotForInstallPersist;
@@ -171,6 +178,15 @@ export async function preparePluginUninstall(
     requestedPluginId,
   );
   if (!ownership.ok) {
+    if (cli && plugin?.origin === "bundled" && !Object.hasOwn(installRecords, requestedPluginId)) {
+      const disable = formatRecoveryCommand(
+        `openclaw plugins disable ${quoteCliArg(requestedPluginId)}`,
+        env,
+      );
+      return err(
+        `Plugin "${requestedPluginId}" ships with OpenClaw, so it can't be uninstalled. To turn it off, run ${disable}`,
+      );
+    }
     return ownership;
   }
   const { installOwner: pluginId, pluginIds } = ownership.value;
@@ -297,6 +313,16 @@ export async function uninstallPluginWithPolicy(
         return preparation;
       }
       const prepared = preparation.value;
+      if (
+        params.exactOnly &&
+        (prepared.requestedPluginId !== params.pluginId ||
+          prepared.pluginId !== params.pluginId ||
+          prepared.plan.runtimePluginIds.some((id) => id !== params.pluginId))
+      ) {
+        throw new ManagedPluginLifecycleError(
+          `Uninstall would remove plugins outside the approved target. Review the package with openclaw plugins uninstall ${prepared.pluginId} --dry-run.`,
+        );
+      }
       await params.onPreview?.(prepared);
       const uninstall = async (): Promise<Result<PluginUninstallOutcome, string>> => {
         const {
@@ -536,15 +562,14 @@ export async function uninstallPluginWithPolicy(
   );
 }
 
-export async function uninstallManagedPlugin(params: {
-  pluginId: string;
-  env?: NodeJS.ProcessEnv;
-  keepFiles?: boolean;
-  signal?: AbortSignal;
-  beforePersistentApply?: () => void;
-  beforePersistentEffect?: () => void | Promise<void>;
-  applyRuntime?: PluginLifecycleRuntimeApply;
-}): Promise<{
+export async function uninstallManagedPlugin(
+  params: UninstallRequest & {
+    signal?: AbortSignal;
+    beforePersistentApply?: () => void;
+    beforePersistentEffect?: () => void | Promise<void>;
+    applyRuntime?: PluginLifecycleRuntimeApply;
+  },
+): Promise<{
   pluginId: string;
   removed: string[];
   warnings?: string[];

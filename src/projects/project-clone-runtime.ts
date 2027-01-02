@@ -594,15 +594,18 @@ export async function ensureProjectCheckoutCommit(
     throw new ProjectCloneError("clone_failed", "The repository commit is invalid.");
   }
   const command = (args: string[]) => runProjectCheckoutGit(input, options, args);
-  const present = await command([
-    "-c",
-    "core.commitGraph=false",
-    "rev-list",
-    "--missing=allow-any",
-    "--no-walk",
-    `${input.commit}^{commit}`,
-  ]);
-  if (present.code === 0 && present.termination === "exit" && present.stdout.trim()) {
+  const hasCommit = async () => {
+    const present = await command([
+      "-c",
+      "core.commitGraph=false",
+      "rev-list",
+      "--missing=allow-any",
+      "--no-walk",
+      `${input.commit}^{commit}`,
+    ]);
+    return present.code === 0 && present.termination === "exit" && Boolean(present.stdout.trim());
+  };
+  if (await hasCommit()) {
     return;
   }
   const filter = await readProjectCheckoutFilter(input, options);
@@ -617,9 +620,15 @@ export async function ensureProjectCheckoutCommit(
       input.url,
       input.commit,
     ]);
+  const result = await fetch();
+  // Older Git can report a successful fetch using only a commit-graph entry.
+  const fetchedCommitPresent =
+    result.termination === "exit" && result.code === 0 && (await hasCommit());
+  const missingTip = fetchedCommitPresent ? undefined : input.commit;
   const fetched = await withGitRepositoryRepair({
     cwd: input.target,
-    result: await fetch(),
+    result,
+    missingTip,
     remote: input.url,
     signal: options.signal,
     assertCurrent: options.assertCurrent,
@@ -628,6 +637,12 @@ export async function ensureProjectCheckoutCommit(
   });
   if (fetched.code !== 0 || fetched.termination !== "exit") {
     throw classifyProjectGitFailure(fetched, "fetch", Boolean(options.token), fetched.timeoutMs);
+  }
+  if (!fetchedCommitPresent && !(await hasCommit())) {
+    throw new ProjectCloneError(
+      "clone_failed",
+      "Git fetch did not provide the requested repository commit. Retry, or ask the Gateway operator to check projects/clone logs.",
+    );
   }
 }
 

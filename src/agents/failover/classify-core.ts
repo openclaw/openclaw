@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
 import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
+import type { ProviderFailoverErrorContext } from "../../plugins/provider-transport.types.js";
 import {
   extractLeadingHttpStatus,
   isGenericProviderInternalError,
@@ -37,6 +38,7 @@ import {
 } from "./classification-rules.js";
 import {
   isContextOverflowErrorFromTables,
+  isRequestBodyTooLarge,
   looksLikeProviderContextOverflowCandidate,
 } from "./context-overflow-tables.js";
 import {
@@ -54,7 +56,6 @@ import {
   matchesFormatErrorPattern,
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
-import type { classifyProviderPluginError } from "./provider-patterns.js";
 import type {
   FailoverClassification,
   FailoverReason,
@@ -62,7 +63,7 @@ import type {
   ProviderFailoverReason,
 } from "./signal.js";
 type ProviderErrorClassifier = (
-  context: Omit<Parameters<typeof classifyProviderPluginError>[0], "providerPlugin">,
+  context: ProviderFailoverErrorContext,
 ) => ProviderFailoverReason | null;
 
 const HTML_BODY_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
@@ -130,9 +131,13 @@ function classifyFailoverClassificationFromMessage(
   provider?: string,
   errorType?: string,
   status?: number,
+  requestBodyTooLarge = false,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
+  }
+  if (requestBodyTooLarge && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
+    return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
     matches(raw, provider),
@@ -167,6 +172,7 @@ function classifyFailoverClassificationFromMessage(
   }
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
+    requestBodyTooLarge,
   );
   if (apiErrorReason) {
     return toReasonClassification(apiErrorReason);
@@ -183,13 +189,21 @@ function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
   status: number | undefined,
+  requestBodyTooLarge: boolean,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
+    if (
+      requestBodyTooLarge &&
+      classifyFailoverReasonFromCode(parseApiErrorInfo(detail)?.code ?? detail) === "format"
+    ) {
+      return toReasonClassification("format");
+    }
     const classification = classifyFailoverClassificationFromMessage(
       detail,
       provider,
       undefined,
       status,
+      requestBodyTooLarge,
     );
     if (classification) {
       return classification;
@@ -255,24 +269,33 @@ export function classifyFailoverSignalCore(
   }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
-  const messageClassification = signal.message
-    ? classifyFailoverClassificationFromMessage(
-        signal.message,
-        signal.provider,
-        signal.errorType,
-        inferredStatus,
-      )
-    : null;
+  const requestBodyTooLarge =
+    signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);
+  const messageClassification = signal.messageVerdict
+    ? signal.messageVerdict.classification
+    : signal.message
+      ? classifyFailoverClassificationFromMessage(
+          signal.message,
+          signal.provider,
+          signal.errorType,
+          inferredStatus,
+          requestBodyTooLarge,
+        )
+      : null;
   const detailClassification = classifyFailoverDetailCandidates(
     signal.details,
     signal.provider,
     inferredStatus,
+    requestBodyTooLarge,
   );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
     detailClassification,
   );
-  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(signal.errorType);
+  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
+    signal.errorType,
+    requestBodyTooLarge,
+  );
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
   const responseErrorCode =
     signal.provider &&
@@ -434,7 +457,7 @@ function isStructuredServerErrorMessage(raw: string): boolean {
 }
 
 function isCliSessionExpiredErrorMessage(raw: string): boolean {
-  return /\b(?:session (?:not found|does not exist|expired|invalid)|conversation (?:not found|does not exist|expired|invalid)|no conversation found|no such session|invalid session|(?:session|conversation) id not found)\b/.test(
+  return /\b(?:session (?:not found|does not exist|expired|invalid)|conversation (?:not found|does not exist|expired|invalid)|no conversation found|no previous sessions found for this project|no such session|invalid session|(?:session|conversation) id not found)\b/.test(
     normalizeLowercaseStringOrEmpty(raw),
   );
 }

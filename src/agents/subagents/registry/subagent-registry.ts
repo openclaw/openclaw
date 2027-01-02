@@ -11,8 +11,10 @@ import {
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
+import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
+import { deliverLateExecCompletion } from "./subagent-late-exec-completion.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
 import { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { emitSubagentProgressEndedHook } from "./subagent-registry-completion.js";
@@ -37,7 +39,11 @@ import {
 } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { createSubagentRegistryPublicApi } from "./subagent-registry-public-api.js";
-import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import {
+  subscribeSubagentRegistryReadbackNeeded,
+  subscribeSubagentRegistryReadbackPreparation,
+  subscribeSubagentRunChanges,
+} from "./subagent-registry-publication.js";
 import {
   countPendingDescendantRuns,
   getLatestLiveSubagentRunByChildSessionKey,
@@ -214,12 +220,26 @@ export function resumeSubagentRun(runId: string) {
   resumeFinalizedSubagentRun(runId, entry);
 }
 
-function retireKilledSubagentObligations(entry: SubagentRunRecord): Promise<void> {
-  return subagentLifecycleController.retireSubagentObligations(entry, () => {
+async function retireKilledSubagentObligations(entry: SubagentRunRecord): Promise<void> {
+  await subagentLifecycleController.retireSubagentObligations(entry, () => {
     if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {
       throw new Error("Killed subagent row changed before obligation retirement.");
     }
   });
+}
+
+async function detachAnsweredMessageWaitRequester(entry: SubagentRunRecord): Promise<void> {
+  await subagentLifecycleController.retireSubagentObligations(
+    entry,
+    () => {
+      if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {
+        throw new Error(
+          "Answered subagent message wait lost its registry owner before requester detach.",
+        );
+      }
+    },
+    { detachRequester: true },
+  );
 }
 
 const settlingKillOwners = new Map<string, { owners: number; deferred: boolean }>();
@@ -409,6 +429,9 @@ function retireSupersededSubagentRun(
 }
 
 const subagentSweeper = createSubagentRegistrySweeper({
+  isTerminalTailActive: subagentLifecycleController.isTerminalTailActive,
+  captureChildCleanupSource: subagentLifecycleController.captureChildCleanupSource,
+  countPendingDescendantRuns,
   cleanupCollectorLaunchResources: contextCleanup.cleanupCollectorLaunchResources,
   runContextEngineSubagentEnded: contextCleanup.runContextEngineSubagentEnded,
   notifyContextEngineSubagentEnded: contextCleanup.notifyContextEngineSubagentEnded,
@@ -422,6 +445,11 @@ const subagentSweeper = createSubagentRegistrySweeper({
   callGateway: callSubagentRegistryGateway,
   retireSupersededRun: retireSupersededSubagentRun,
   retireObligations: retireKilledSubagentObligations,
+  detachRequester: detachAnsweredMessageWaitRequester,
+  deliverLateExecCompletion: (entry) =>
+    activeGatewayContextResolver
+      ? deliverLateExecCompletion(entry, activeGatewayContextResolver)
+      : Promise.resolve(),
   getRunsForChildSession: getSubagentRunsForChildSession,
   getRunsForCollectorGroup: getSubagentRunsForCollectorGroup,
   warn,
@@ -437,6 +465,7 @@ const subagentListener = createSubagentRegistryListener({
       childAgentId: entry.childAgentId,
     }),
   completeSubagentRunWithRecovery: completionRuntime.completeSubagentRunWithRecovery,
+  detachRequester: detachAnsweredMessageWaitRequester,
 });
 
 const subagentRunManager = createSubagentRunManager({
@@ -591,17 +620,24 @@ export function findRestartRetainedSubagentRun(childSessionKey: string) {
 export async function adoptRestartRetainedSubagentRun(params: {
   childSessionKey: string;
   runId: string;
+  interruptedRunId?: string;
   sessionEntry?: SubagentRunRecord["childSessionIdentity"];
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent?: () => void;
 }): Promise<boolean> {
   const retained = findRestartRetainedSubagentRun(params.childSessionKey);
-  if (!retained) {
+  if (
+    !retained ||
+    (params.interruptedRunId !== undefined &&
+      !isSameSubagentRunOwner(subagentRuns.get(params.interruptedRunId), retained)) ||
+    (params.sessionEntry && !matchesSubagentChildSessionIdentity(retained, params.sessionEntry))
+  ) {
     return false;
   }
   return subagentRunManager.replaceSubagentRunAfterSteer({
     previousRunId: retained.runId,
     nextRunId: params.runId,
+    toolsAllow: retained.toolsAllow,
     expected: retained,
     allowEndedSource: isYieldedSubagentRun(retained),
     refreshCompletionAuthority: true,
@@ -622,6 +658,7 @@ export async function settleRestartRetainedSubagentRun(childSessionKey: string):
       runId: entry.runId,
       entry,
       complete: completeSubagentRunWithRecovery,
+      detachRequester: detachAnsweredMessageWaitRequester,
       processStartedAt: Number.POSITIVE_INFINITY,
     });
     return;
@@ -640,6 +677,11 @@ export async function activateSubagentRegistry(
   activeGatewayContextResolver = resolveGatewayContext()?.resolveGatewayContext;
   bindGatewayContextResolver(subagentRuns, activeGatewayContextResolver);
   await subagentRestorer.activate();
+  for (const entry of subagentRuns.values()) {
+    if (entry.requesterSettleWake) {
+      subagentLifecycleController.markRequesterSettleWakeRestored(entry);
+    }
+  }
   if (subagentRuns.size > 0) {
     subagentSweeper.start();
     scheduleSubagentRegistrySweep({ delayMs: 0 });
@@ -666,3 +708,10 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 import "./subagent-registry-maintenance.js";
 
 subscribeSubagentRunChanges("persistence", stopEndedSubagentProcesses);
+subscribeSubagentRegistryReadbackNeeded(() => scheduleSubagentRegistrySweep({ delayMs: 0 }));
+subscribeSubagentRegistryReadbackPreparation((runIds) =>
+  runIds.flatMap((runId) => {
+    const entry = subagentRuns.get(runId);
+    return entry ? [subagentLifecycleController.captureActiveCleanupForReadback(entry)] : [];
+  }),
+);

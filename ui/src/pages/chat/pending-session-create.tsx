@@ -22,6 +22,8 @@ import { ChatPaneHeader } from "./components/chat-pane-header.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
 import { ChatPaneMobileHeader } from "./components/chat-pane-mobile-header.tsx";
 import { ChatWorkingIndicator } from "./components/chat-working-indicator.tsx";
+import { SideChatSwitcher } from "./components/side-chat-switcher-lazy.tsx";
+import { sideChatItems, switchableSideChats } from "./side-chats.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 registerNewSessionSetupEnglish();
@@ -61,14 +63,29 @@ function PendingSessionCreateContent(
     setImageRevision((value) => value + 1);
   };
   const closeImage = () => openImage(null);
+  const focusDraft = () =>
+    context.chatSubmissions.readCreateComposer(props.sessionKey)?.focusInput?.();
   onSettled(() => {
     const stopGateway = context.gateway.subscribe(closeImage);
     const stopCreate = context.chatSubmissions.subscribeCreate(closeImage);
+    const draft = context.chatSubmissions.readCreateFor(props.sessionKey)?.draft;
+    if (draft) {
+      draft.focus.current = focusDraft;
+      requestAnimationFrame(() => {
+        if (draft.focus.mount()) {
+          focusDraft();
+        }
+      });
+    }
     return () => {
       stopGateway();
       stopCreate();
       image?.release?.();
       resetChatComposerState(composerId);
+      if (draft) {
+        draft.focus.current = undefined;
+        queueMicrotask(draft.unmounted);
+      }
     };
   });
   const composerOwner = createMemo(() => {
@@ -87,9 +104,10 @@ function PendingSessionCreateContent(
     const startup = readDeletedSessionStartup(context, props.sessionKey);
     const pendingCreate = submissions.readCreateFor(props.sessionKey);
     const failure = pendingCreate?.failure;
+    const draft = pendingCreate?.draft;
     const failed = startup?.phase === "failed" || failure !== undefined;
     const cancelled = startup?.phase === "cancelled";
-    const submitting = !failed && !cancelled;
+    const submitting = !draft && !failed && !cancelled;
     const turn = startup?.initialTurn;
     const errorAction = failure
       ? { label: t("newSession.tryAgain"), onClick: failure.retry }
@@ -122,6 +140,11 @@ function PendingSessionCreateContent(
     const row = context.sessions.state.result?.sessions.find(
       (candidate) => candidate.key === props.sessionKey,
     );
+    const sideChats = switchableSideChats(
+      snapshot.client,
+      context.sessions.state.result?.sessions,
+      draft?.sideChat?.parentSessionKey,
+    ).filter((candidate) => !context.sessions.archiveVisibility(candidate.key));
     const agentId = parseAgentSessionKey(props.sessionKey)?.agentId ?? "";
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     const creatingAgent =
@@ -143,7 +166,7 @@ function PendingSessionCreateContent(
         mergedChrome: props.mergedChrome,
         gatewayStatus: props.gatewayStatus,
         title:
-          displayName ??
+          (sideChats.length ? t("chat.sessionHeader.newSideChat") : displayName) ??
           (row ? resolveSessionDisplayName(props.sessionKey, row) : t("newSession.title")),
         titlePending:
           submitting &&
@@ -158,6 +181,14 @@ function PendingSessionCreateContent(
         workspaceLabel: null,
         workspaceIcon: null,
         parentSession: null,
+        ...(draft?.sideChat && sideChats.length
+          ? {
+              sideChats: {
+                items: sideChatItems(sideChats, t("chat.sessionHeader.sideChat")),
+                onSelect: draft.sideChat.select,
+              },
+            }
+          : {}),
         branch: null,
         branches: [],
         branchSwitchDisabledReason: null,
@@ -169,6 +200,7 @@ function PendingSessionCreateContent(
         onCommitRename: noAction,
         onCancelRename: noAction,
         onMenuOpenChange: noAction,
+        ...(draft ? { onClosePane: draft.close } : {}),
         onMenuAction: noAction,
         onOpenParentSession: noAction,
         onBranchSelect: noAction,
@@ -195,18 +227,21 @@ function PendingSessionCreateContent(
                 label: t("chat.queue.notSent"),
               }
             : undefined,
-        renderDraft: () => (
-          <div class="new-session-page__starting chat-thread-inner">
-            <div class="chat-group assistant chat-group--working">
-              <div class="chat-group-messages">
-                <ChatWorkingIndicator
-                  part={{ kind: "reading-indicator", key: composerId, startedAt }}
-                  options={{ startupLabel: statusLabel }}
-                />
+        renderDraft: () =>
+          draft ? (
+            <div class="new-session-page__starting chat-thread-inner" />
+          ) : (
+            <div class="new-session-page__starting chat-thread-inner">
+              <div class="chat-group assistant chat-group--working">
+                <div class="chat-group-messages">
+                  <ChatWorkingIndicator
+                    part={{ kind: "reading-indicator", key: composerId, startedAt }}
+                    options={{ startupLabel: statusLabel }}
+                  />
+                </div>
               </div>
             </div>
-          </div>
-        ),
+          ),
         onOpenImage: openImage,
       },
       creationComposer: creationComposer?.canDisplay() ? creationComposer : undefined,
@@ -248,6 +283,7 @@ function PendingSessionCreateContent(
               titlePending={view().header.titlePending}
               incognito={view().header.incognito}
               navDrawerOpen={props.navDrawerOpen}
+              draftControls={<SideChatSwitcher model={view().header.sideChats} mobile />}
               notice={
                 props.gatewayStatus?.kind && props.gatewayStatus.kind !== "connected"
                   ? {
@@ -258,14 +294,30 @@ function PendingSessionCreateContent(
                   : undefined
               }
               actions={
-                <button
-                  type="button"
-                  class="mobile-header__control"
-                  disabled
-                  aria-label={t("chat.sidebar.sessionMenu", { session: view().header.title })}
+                <Show
+                  when={view().header.onClosePane}
+                  fallback={
+                    <button
+                      type="button"
+                      class="mobile-header__control"
+                      disabled
+                      aria-label={t("chat.sidebar.sessionMenu", { session: view().header.title })}
+                    >
+                      <Icon name="moreHorizontal" />
+                    </button>
+                  }
                 >
-                  <Icon name="moreHorizontal" />
-                </button>
+                  {(close) => (
+                    <button
+                      type="button"
+                      class="mobile-header__control"
+                      aria-label={t("chat.splitView.closePane")}
+                      onClick={() => close()()}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  )}
+                </Show>
               }
             />
           </Show>

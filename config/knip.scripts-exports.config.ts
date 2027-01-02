@@ -38,6 +38,7 @@ const repositoryToolEntries = [
   "apps/android/scripts/build-release-artifacts.ts!",
   "security/opengrep/check-rule-metadata.mjs!",
   "security/opengrep/compile-rules.mjs!",
+  "skills/create-template/scripts/inventory.mjs!",
   "skills/meme-maker/scripts/meme.mjs!",
   "scripts/check-openclaw-package-tarball.mts!",
 ] as const;
@@ -128,6 +129,7 @@ const config = {
         ".agents/skills/**/scripts/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "scripts/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
         "test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
+        "test/scripts/fixtures/ios-access-restart.mjs!",
         // The manual-only release approval suite keeps its .checks.ts name out of CI discovery.
         "test/manual-release-approval.checks.ts!",
         "test/manual-fast-track-button.checks.ts!",

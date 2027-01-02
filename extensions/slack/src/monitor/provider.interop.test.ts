@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 import {
   createSlackBoltApp,
   gracefulStopSlackApp,
@@ -72,7 +72,7 @@ async function stopSocketServer({
   const disconnected = new Promise<void>((resolve) => {
     receiver.client.once("disconnected", resolve);
   });
-  await Promise.all([gracefulStopSlackApp(app, receiver.client), disconnected]);
+  await Promise.all([gracefulStopSlackApp(app), disconnected]);
   for (const socket of socketServer.clients) {
     socket.terminate();
   }
@@ -223,14 +223,8 @@ describe("createSlackBoltApp", () => {
     try {
       const { app, receiver } = await createSocketApp();
       const client = receiver.client;
-      const stop = app.stop.bind(app);
-      vi.spyOn(app, "stop").mockImplementation(async () => {
-        expect(Reflect.get(client, "shuttingDown")).toBe(true);
-        await stop();
-      });
-      const start = vi.fn(async () => {
-        Reflect.set(client, "shuttingDown", false);
-      });
+      const stop = vi.spyOn(app, "stop");
+      const start = vi.fn(async () => {});
       Reflect.set(client, "start", start);
       const delayReconnectAttempt = Reflect.get(client, "delayReconnectAttempt");
       const lifecycle = new AbortController();
@@ -239,13 +233,15 @@ describe("createSlackBoltApp", () => {
       }
 
       const reconnect = delayReconnectAttempt.call(client, () => client.start(), lifecycle.signal);
-      await gracefulStopSlackApp(app, client);
+      await gracefulStopSlackApp(app);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(Reflect.get(client, "shuttingDown")).toBe(true);
       await expect(reconnect).resolves.toBeUndefined();
       await app.start();
       await vi.advanceTimersByTimeAsync(15_000);
 
       expect(start).toHaveBeenCalledTimes(1);
-      await gracefulStopSlackApp(app, client);
+      await gracefulStopSlackApp(app);
     } finally {
       vi.useRealTimers();
     }
@@ -275,14 +271,14 @@ describe("createSlackBoltApp", () => {
           );
         }
         controller.abort();
-        await gracefulStopSlackApp(app, receiver.client);
+        await gracefulStopSlackApp(app);
         response.resolve(Response.json({ ok: false, error: "internal_error" }));
         await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
         await vi.advanceTimersByTimeAsync(15_000);
         expect(fetch).toHaveBeenCalledOnce();
       } finally {
         response.resolve(Response.json({ ok: false, error: "internal_error" }));
-        await gracefulStopSlackApp(app, receiver.client);
+        await gracefulStopSlackApp(app);
         vi.useRealTimers();
       }
     },
@@ -322,6 +318,65 @@ describe("createSlackBoltApp", () => {
     } finally {
       abortController.abort();
       await lifecycleOutcome;
+      await stopSocketServer(fixture);
+    }
+  });
+
+  it("acknowledges overlapping socket events on their receiver and retires only that socket", async () => {
+    const fixture = await createSocketServer();
+    const { app, receiver, socketServer } = fixture;
+    const connections: WebSocket[] = [];
+    const acknowledgements = new Map<string, number>();
+    socketServer.on("connection", (socket) => {
+      const connection = connections.push(socket);
+      socket.on("message", (data) => {
+        acknowledgements.set(JSON.parse(rawDataToString(data)).envelope_id, connection);
+      });
+    });
+    const processEvent = vi.spyOn(app, "processEvent").mockImplementation(async (event) => {
+      await event.ack();
+    });
+    try {
+      await app.start();
+      const original = connections[0]!;
+      const replacement = new Promise<void>((resolve) => {
+        receiver.client.once("connected", () => resolve());
+      });
+      original.send(JSON.stringify({ type: "disconnect", reason: "warning" }));
+      await replacement;
+      expect(connections).toHaveLength(2);
+
+      for (const [envelope_id, payload] of [
+        ["message", { type: "event_callback", event: { type: "message", text: "overlap" } }],
+        ["control", { type: "app_rate_limited" }],
+      ]) {
+        original.send(JSON.stringify({ type: "events_api", envelope_id, payload }));
+      }
+      await vi.waitFor(() => expect(acknowledgements.size).toBe(2));
+      expect(acknowledgements.get("message")).toBe(1);
+      expect(acknowledgements.get("control")).toBe(1);
+      expect(processEvent).toHaveBeenCalledTimes(1);
+
+      const reconnecting = vi.fn();
+      receiver.client.on("reconnecting", reconnecting);
+      const retired = new Promise<void>((resolve) => {
+        original.once("close", () => resolve());
+      });
+      original.send(JSON.stringify({ type: "disconnect", reason: "refresh_requested" }));
+      await retired;
+      expect(reconnecting).not.toHaveBeenCalled();
+      expect(connections).toHaveLength(2);
+      expect(socketServer.clients.size).toBe(1);
+      connections[1]!.send(
+        JSON.stringify({
+          type: "events_api",
+          envelope_id: "after-refresh",
+          payload: { type: "event_callback", event: { type: "message", text: "still connected" } },
+        }),
+      );
+      await vi.waitFor(() => expect(acknowledgements.get("after-refresh")).toBe(2));
+      expect(processEvent).toHaveBeenCalledTimes(2);
+    } finally {
       await stopSocketServer(fixture);
     }
   });

@@ -11,6 +11,7 @@ import type {
   RealtimeVoiceProviderConfiguredContext,
 } from "./provider-contexts.js";
 import type {
+  RealtimeVoiceBridge,
   RealtimeVoiceBrowserSession,
   RealtimeVoiceProviderCapabilities,
   RealtimeVoiceProviderConfig,
@@ -24,8 +25,15 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   voicesByModel?: Record<string, readonly string[]>;
   modelFamilySettings?: TalkCatalogResult["realtime"]["providers"][number]["modelFamilySettings"];
   supportsAgentConsult?: false;
+  supportsPromptedSpeech?: false;
+  /** Operator guidance when the model cannot guarantee a configured call opening. */
+  initialGreetingUnavailableReason?: string;
   handlesAgentConsult?: boolean;
   supportsGatewayControl?: boolean;
+  /** A native WebRTC sender, distinct from the snapshot capability exposed in talk.catalog. */
+  supportsWebRTCVideo?: boolean;
+  /** A non-default browser signaling protocol must be advertised by the connecting client. */
+  browserSessionProtocol?: string;
 };
 
 export function resolveRealtimeVoiceProviderBrain(
@@ -54,7 +62,7 @@ export type InternalRealtimeVoiceBrowserSessionCreateRequest =
   };
 
 export type InternalRealtimeVoiceProviderApi = {
-  /** @deprecated Use isBrowserSessionConfiguredAsync. Compatibility ends 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use isBrowserSessionConfiguredAsync. Removal is pending until published plugins have migrated. */
   isBrowserSessionConfigured: (ctx: RealtimeVoiceProviderConfiguredContext) => boolean;
   isBrowserSessionConfiguredAsync?: (
     ctx: RealtimeVoiceProviderConfiguredContext,
@@ -62,7 +70,7 @@ export type InternalRealtimeVoiceProviderApi = {
   resolveBrowserSessionAuthRoute?: (
     ctx: RealtimeVoiceProviderConfiguredContext,
   ) => Promise<"api-key" | "chatgpt-sign-in" | undefined>;
-  /** @deprecated Use resolveBrowserSessionCapabilitiesAsync. Compatibility ends 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use resolveBrowserSessionCapabilitiesAsync. Removal is pending until published plugins have migrated. */
   resolveBrowserSessionCapabilities?: (
     ctx: RealtimeVoiceProviderConfiguredContext & {
       model?: string;
@@ -75,11 +83,12 @@ export type InternalRealtimeVoiceProviderApi = {
       clientControl?: RealtimeVoiceBrowserSessionCreateRequest["clientControl"];
     },
   ) => Promise<InternalRealtimeVoiceProviderCapabilities>;
-  /** @deprecated Use isGatewayRelayConfiguredAsync. Compatibility ends 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use isGatewayRelayConfiguredAsync. Removal is pending until published plugins have migrated. */
   isGatewayRelayConfigured?: (ctx: RealtimeVoiceProviderConfiguredContext) => boolean | undefined;
   isGatewayRelayConfiguredAsync?: (
     ctx: RealtimeVoiceProviderConfiguredContext,
   ) => Promise<boolean | undefined>;
+  isBridgeExpired?: (bridge: RealtimeVoiceBridge) => boolean;
   resolveGatewayRelayCapabilities?: (ctx: {
     cfg?: OpenClawConfig;
     providerConfig: RealtimeVoiceProviderConfig;

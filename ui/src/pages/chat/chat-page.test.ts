@@ -133,15 +133,16 @@ function dispatchSessionDrag(
   return event;
 }
 
+function pageElement(page: ParentNode, selector: string) {
+  return expectDefined(page.querySelector<HTMLElement>(selector), selector);
+}
+
 function stubDropBounds(page: HTMLElementTagNameMap["openclaw-chat-page"]) {
   const pane = expectDefined(
     panesIn(page).find((candidate) => candidate.paneId === "p1"),
     "drop pane",
   );
-  const container = expectDefined(
-    page.querySelector<HTMLElement>(".chat-split-view__drop-container"),
-    ".chat-split-view__drop-container",
-  );
+  const container = pageElement(page, ".chat-split-view__drop-container");
   mockBounds(pane, 100, 50, 200, 100);
   mockBounds(container, 100, 50, 400, 100);
   return pane;
@@ -366,23 +367,30 @@ describe("chat page split layout host", () => {
     expect(loadSettings().chatSplitLayout).toBeUndefined();
   });
 
-  it("replaces a cold literal main route after canonical defaults resolve", async () => {
-    const { navigation, canonicalLocation } = await coldPage("ship");
-    await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledOnce());
-    navigation.replace.mockClear();
+  it.each(["original", "consumed"] as const)(
+    "replaces a cold route from its %s source",
+    async (sourceKind) => {
+      const { navigation, canonicalLocation } = await coldPage("ship");
+      await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledOnce());
+      navigation.replace.mockClear();
+      if (sourceKind === "consumed") {
+        window.history.replaceState({}, "", "/chat/research/workspace");
+      }
 
-    canonicalLocation.resolve({
-      pathname: "/chat/research",
-      search: "?draft=ship&panel=details",
-      hash: "",
-    });
-    await vi.waitFor(() =>
-      expect(navigation.replace).toHaveBeenCalledWith(
-        "chat",
-        location("/chat/research", "?panel=details"),
-      ),
-    );
-  });
+      canonicalLocation.resolve({
+        pathname: "/chat/research",
+        search: "?draft=ship&panel=details",
+        hash: "",
+      });
+      await vi.waitFor(() =>
+        expect(navigation.replace).toHaveBeenCalledWith(
+          "chat",
+          location("/chat/research", "?panel=details"),
+          location("/chat/research/workspace", sourceKind === "original" ? "?draft=ship" : ""),
+        ),
+      );
+    },
+  );
 
   it.each(["route", "draft"] as const)(
     "does not let a cold chat canonicalization replace a newer %s",
@@ -417,6 +425,7 @@ describe("chat page split layout host", () => {
     expect(navigation.replace).toHaveBeenCalledWith(
       "dashboard",
       location("/dashboard/main/deploy-monitor-12345678"),
+      location("/chat"),
     );
   });
 
@@ -638,18 +647,9 @@ describe("chat page split layout host", () => {
   it("does not reuse a sibling's drop indicator over an unbound target", async () => {
     const layout = setPaneSession(createSplitLayout("main"), "p1", "global");
     const { page } = await mountPage(undefined, layout);
-    const bound = expectDefined(
-      page.querySelector<RenderedPane>("openclaw-chat-pane.chat-pane-cache__pane--visible"),
-      "openclaw-chat-pane.chat-pane-cache__pane--visible",
-    );
-    const unbound = expectDefined(
-      page.querySelector<HTMLElement>("[data-unbound-pane-id]"),
-      "[data-unbound-pane-id]",
-    );
-    const container = expectDefined(
-      page.querySelector<HTMLElement>(".chat-split-view__drop-container"),
-      ".chat-split-view__drop-container",
-    );
+    const bound = pageElement(page, "openclaw-chat-pane.chat-pane-cache__pane--visible");
+    const unbound = pageElement(page, "[data-unbound-pane-id]");
+    const container = pageElement(page, ".chat-split-view__drop-container");
     mockBounds(bound, 200, 0, 200, 200);
     mockBounds(unbound, 0, 0, 200, 200);
     mockBounds(container, 0, 0, 400, 200);
@@ -711,10 +711,7 @@ describe("chat page split layout host", () => {
       frame?.(0);
       await settleChatPage(page);
       const indicator = await vi.waitFor(() =>
-        expectDefined(
-          page.querySelector<HTMLElement>(".chat-split-view__drop-indicator--center"),
-          ".chat-split-view__drop-indicator--center",
-        ),
+        pageElement(page, ".chat-split-view__drop-indicator--center"),
       );
       expect(indicator.style.transform).toBe("translate(0px, 0px)");
 

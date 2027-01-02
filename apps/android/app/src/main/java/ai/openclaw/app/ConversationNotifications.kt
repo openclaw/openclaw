@@ -1,7 +1,10 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.isHomeSession
+import ai.openclaw.app.ui.sessionPresentationTitle
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -12,6 +15,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -356,6 +360,7 @@ internal class ConversationReplyNotifier(
     owner: ChatComposerOwner,
     runId: String,
     assistantText: String,
+    session: ChatSessionEntry? = null,
   ): Boolean =
     synchronized(publicationLock) {
       val target = ConversationNotificationTarget.from(owner, runId) ?: return@synchronized false
@@ -371,9 +376,10 @@ internal class ConversationReplyNotifier(
             .setConversationTitle(nativeString("OpenClaw"))
             .setGroupConversation(false)
             .addMessage(text, System.currentTimeMillis(), assistant)
+        runCatching { ensureConversationShortcut(target, session) }
         post(
           target,
-          baseBuilder(target, contentIntent, generation)
+          baseBuilder(target, contentIntent, generation, publicText = nativeString("New message"))
             .setStyle(style)
             .setContentText(text)
             .addPerson(assistant)
@@ -405,7 +411,7 @@ internal class ConversationReplyNotifier(
       val text =
         when (outcome) {
           ConversationNotificationReplyOutcome.Admitted -> nativeString("Reply queued")
-          ConversationNotificationReplyOutcome.NotAdmitted -> nativeString("Chat failed")
+          ConversationNotificationReplyOutcome.NotAdmitted -> nativeString("Could not queue message for later delivery.")
           ConversationNotificationReplyOutcome.Unknown -> nativeString("Reply status is unknown. Open the conversation before sending again.")
         }
       val action =
@@ -417,7 +423,7 @@ internal class ConversationReplyNotifier(
       // Reply outcomes update the notice; Android may retain and re-enqueue a canceled direct reply.
       post(
         target,
-        baseBuilder(target, contentIntent, generation)
+        baseBuilder(target, contentIntent, generation, publicText = nativeString("Chat"))
           .setSilent(outcome == ConversationNotificationReplyOutcome.Admitted)
           .setContentText(text)
           .setStyle(NotificationCompat.BigTextStyle().bigText("$text\n\n${reply.take(maxReplyLength)}"))
@@ -432,7 +438,6 @@ internal class ConversationReplyNotifier(
     notification: Notification,
   ) {
     ensureChannel()
-    ensureConversationShortcut(target)
     notificationManager().notify(target.notificationTag, conversationNotificationId, notification)
   }
 
@@ -455,16 +460,17 @@ internal class ConversationReplyNotifier(
     target: ConversationNotificationTarget,
     contentIntent: PendingIntent,
     generation: PendingIntent,
+    publicText: String,
   ): NotificationCompat.Builder =
     NotificationCompat
       .Builder(context, conversationChannelId)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_notification)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setContentTitle(nativeString("OpenClaw"))
       .setContentIntent(contentIntent)
-      .setPublicVersion(publicVersion(contentIntent))
+      .setPublicVersion(publicVersion(contentIntent, publicText))
       .addExtras(Bundle().apply { putParcelable(extraPublicationGeneration, generation) })
       .setAutoCancel(true)
       .setOnlyAlertOnce(false)
@@ -473,12 +479,15 @@ internal class ConversationReplyNotifier(
       .setLocusId(LocusIdCompat(target.shortcutId))
       .setAllowSystemGeneratedContextualActions(false)
 
-  private fun publicVersion(contentIntent: PendingIntent): Notification =
+  private fun publicVersion(
+    contentIntent: PendingIntent,
+    publicText: String,
+  ): Notification =
     NotificationCompat
       .Builder(context, conversationChannelId)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(nativeString("OpenClaw"))
-      .setContentText(nativeString("Chat"))
+      .setContentText(publicText)
       .setContentIntent(contentIntent)
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .build()
@@ -520,18 +529,31 @@ internal class ConversationReplyNotifier(
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-  private fun ensureConversationShortcut(target: ConversationNotificationTarget) {
+  private fun ensureConversationShortcut(
+    target: ConversationNotificationTarget,
+    session: ChatSessionEntry?,
+  ) {
+    val id = target.shortcutId
+    val home = isHomeSession(target.sessionKey, session)
+    val shortLabel =
+      session?.let { sessionPresentationTitle(it) { if (home) nativeString("Main thread") else nativeString("New chat") } }
+        ?: context
+          .getSystemService(ShortcutManager::class.java)
+          .dynamicShortcuts
+          .firstOrNull { it.id == id }
+          ?.shortLabel
+        ?: if (home) nativeString("Main thread") else nativeString("OpenClaw")
     val shortcut =
       ShortcutInfoCompat
-        .Builder(context, target.shortcutId)
-        .setShortLabel(nativeString("OpenClaw"))
+        .Builder(context, id)
+        .setShortLabel(shortLabel)
         .setLongLived(true)
         .setPerson(assistantPerson())
-        .setLocusId(LocusIdCompat(target.shortcutId))
+        .setLocusId(LocusIdCompat(id))
         .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
         .setIntent(conversationNotificationLaunchIntent(context, target))
         .build()
-    runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }
+    ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
   }
 
   private fun assistantPerson(): Person =

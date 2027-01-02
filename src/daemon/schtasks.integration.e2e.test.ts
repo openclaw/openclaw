@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { findVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import { nativeSchtasksIntegrationEnabled } from "../../scripts/lib/vitest-worker-declarations.mts";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
+import { installDoctorGatewayService } from "../commands/doctor-gateway-installation.js";
 import { resolveDoctorUpdateAdmission } from "../commands/doctor-maintenance-admission.js";
 import { readGatewayOwnerLease } from "../infra/gateway-owner-lease.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -24,11 +26,13 @@ import {
 } from "./schtasks-layout.js";
 import { readWindowsProcessSnapshot } from "./schtasks-process-snapshot.js";
 import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
+import { writeTaskXmlTempFile } from "./schtasks-xml.js";
 import {
   assertUnattendedLeastPrivilegeTask,
   canBindLoopbackPort,
   DIAGNOSTIC_TEXT_LIMIT,
   readFailureDiagnosticSnapshot,
+  readProcessPriorities,
   readRelatedProcessDiagnostics,
   readTaskDefinitionSnapshot,
   readTaskPrincipal,
@@ -60,6 +64,7 @@ import {
   waitForProcessExit,
   writeGatewayTaskSupervisorProbe,
 } from "./schtasks.task-supervisor.native-test-support.js";
+import { auditGatewayServiceConfig } from "./service-audit.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 import { resolveGatewayService } from "./service.js";
 
@@ -477,6 +482,7 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         }
         expect(taskXml).toContain("<UserId>");
         expect(taskXml).toContain("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>");
+        expect(taskXml).toContain("<Priority>4</Priority>");
         assertUnattendedLeastPrivilegeTask({
           taskXml,
           principal: installedPrincipal,
@@ -759,6 +765,84 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
           events: restartEvents,
         };
 
+        const releasedXmlPath = await writeTaskXmlTempFile(
+          taskXml.replace("<Priority>4</Priority>", "<Priority>7</Priority>"),
+        );
+        try {
+          const released = await execSchtasks([
+            "/Create",
+            "/F",
+            "/TN",
+            taskName,
+            "/XML",
+            releasedXmlPath,
+          ]);
+          expect(released.code, released.stderr || released.stdout).toBe(0);
+        } finally {
+          await fs.rm(path.dirname(releasedXmlPath), { recursive: true, force: true });
+        }
+        const releasedXml = await readTaskXml(taskName);
+        expect(releasedXml).not.toContain("<Priority>4</Priority>");
+        const releasedCommand = await service.readCommand(env);
+        if (!releasedCommand) {
+          throw new Error(`Could not read the released Scheduled Task ${taskName}`);
+        }
+        const releasedAudit = await auditGatewayServiceConfig({
+          env,
+          command: releasedCommand,
+          platform: "win32",
+        });
+        expect(releasedAudit.definitionDrift).toContainEqual(
+          expect.objectContaining({ kind: "outdated", key: "Settings.Priority", expected: "4" }),
+        );
+        await installDoctorGatewayService({
+          service,
+          command: releasedCommand,
+          runtime: defaultRuntime,
+          repair: { kind: "config" },
+          args: {
+            env,
+            stdout,
+            ...installedCommand,
+            description: `OpenClaw CI Scheduled Task integration ${id}`,
+          },
+        });
+        const repairedXml = (await readTaskXml(taskName)) ?? "";
+        expect(repairedXml).toContain("<Priority>4</Priority>");
+        for (const block of [
+          /<Triggers>[\s\S]*<\/Triggers>/u,
+          /<Principals>[\s\S]*<\/Principals>/u,
+          /<Actions[\s\S]*<\/Actions>/u,
+        ]) {
+          expect(repairedXml.match(block)?.[0]).toBe(taskXml.match(block)?.[0]);
+        }
+        expect(await service.readCommand(env)).toEqual(command);
+        const repairedRun = await proof.waitForExactProbeRun(eventsPath, 6);
+        const repairedProcesses = await waitForGatewayTaskSupervisorProcesses({ probe });
+        lifecyclePids.push(repairedRun.pid);
+        expectRunningProbe(repairedRun, repairedProcesses);
+        expect(readTaskPrincipal(taskName)).toMatchObject({
+          logonType: installedPrincipal?.logonType,
+          runLevel: installedPrincipal?.runLevel,
+          taskState: TASK_STATE_RUNNING,
+        });
+        const priorityPids = [
+          repairedProcesses.supervisorPid,
+          repairedRun.pid,
+          repairedProcesses.childPid,
+        ];
+        const priorities = readProcessPriorities(priorityPids);
+        console.log(`Scheduled Task priority proof: ${JSON.stringify(priorities)}`);
+        expect(priorities).toEqual(
+          priorityPids.map((pid) => ({ pid, cpu: "Normal", io: 2, memory: 5 })),
+        );
+        const repairedEnd = await execSchtasks(["/End", "/TN", taskName]);
+        expect(repairedEnd.code, repairedEnd.stderr || repairedEnd.stdout).toBe(0);
+        await Promise.all(priorityPids.map((pid) => waitForProcessExit(pid)));
+        await clearActivePid(activePidPath, repairedRun.pid);
+        await waitForLoopbackPortRelease(gatewayPort);
+        await waitForRuntimeStatus(readRuntime, "stopped");
+
         await service.uninstall({ env, stdout });
         expect((await execSchtasks(["/Query", "/TN", taskName])).code).not.toBe(0);
         await expect(fs.access(scriptPath)).rejects.toThrow();
@@ -772,7 +856,7 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
           command: installedCommand,
           env,
           eventsPath,
-          expectedRunCount: 6,
+          expectedRunCount: 7,
           gatewayPort,
           probe,
           waitForExactProbeRun: proof.waitForExactProbeRun,
@@ -807,6 +891,7 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
                   "restart",
                   "hosted-restart",
                   "hosted-stop",
+                  "doctor-priority-repair",
                   "uninstall",
                   "startup-fallback-control",
                 ],

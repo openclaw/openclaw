@@ -15,7 +15,7 @@ scenario:
     - The runtime injects the visible-answer continuation instruction after the reasoning-only turn.
     - The final visible reply contains the exact recovery marker.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts
@@ -66,10 +66,6 @@ flow:
                 params: [candidate]
                 expr: "candidate.conversation.id === 'qa-operator' && candidate.text.includes(config.expectedReply)"
             - expr: liveTurnTimeoutMs(env, 30000)
-        - assert:
-            expr: "outbound.text.includes(config.expectedReply)"
-            message:
-              expr: "`missing recovery marker: ${outbound.text}`"
         - if:
             expr: "Boolean(env.mock)"
             then:

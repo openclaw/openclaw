@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import * as ts from "typescript/ast";
@@ -108,8 +109,6 @@ const migratedBundledPluginSessionAccessorFiles = new Set([
   "extensions/discord/src/monitor/native-command-model-picker-ui.ts",
   "extensions/discord/src/monitor/thread-session-close.ts",
   "extensions/feishu/src/reasoning-preview.ts",
-  "extensions/memory-core/src/dreaming-phases.ts",
-  "extensions/memory-core/src/dreaming-narrative.ts",
   "extensions/mattermost/src/mattermost/model-picker.ts",
   "extensions/matrix/src/matrix/monitor/handler.ts",
   "extensions/matrix/src/session-route.ts",
@@ -211,7 +210,6 @@ const migratedMemoryHostSessionCorpusFiles = new Set([
 const memoryHostSessionCorpusFunctionNames = new Set([
   "listSessionTranscriptCorpusEntriesForAgentSync",
   "listSessionTranscriptCorpusEntriesForAgent",
-  "loadDreamingNarrativeTranscriptPathSetForAgent",
   "loadSessionTranscriptClassificationForAgent",
   "listSessionFilesForAgent",
 ]);
@@ -220,6 +218,20 @@ const legacyMemoryHostSessionCorpusNames = new Set([
   "loadSessionTranscriptClassificationForSessionsDir",
   "readSessionTranscriptClassificationStore",
 ]);
+
+const sessionAccessorSyntaxTrigger = new RegExp(
+  [
+    ...legacyReaderNames,
+    ...legacyWriterNames,
+    ...legacyTranscriptWriterNames,
+    ...legacyLifecycleCleanupNames,
+    ...sessionStoreRuntimeFileBackedCompatNames,
+    ...embeddedAgentSessionFileRuntimeNames,
+    ...materializingSessionEntryAccessorNames,
+    ...legacyMemoryHostSessionCorpusNames,
+    "runEmbeddedAgent",
+  ].join("|"),
+);
 
 type BoundaryViolation = { line: number; reason: string };
 const sessionAccessorDebtCountsSchema = z.record(z.string(), z.record(z.string(), z.number()));
@@ -745,6 +757,11 @@ export async function collectSessionAccessorFindings(repoRoot: string) {
   await collectFileViolations({
     repoRoot,
     sourceRoots: resolveSourceRoots(repoRoot, sourceRoots),
+    skipFile: (fileName) => {
+      const content = readFileSync(fileName, "utf8");
+      // Escaped identifiers and string keys need the decoded syntax walk.
+      return !content.includes("\\") && !sessionAccessorSyntaxTrigger.test(content);
+    },
     findViolations: (content, fileName, sourceFile) => {
       const filePath = path.relative(repoRoot, fileName);
       const relativePath = normalizeRelativePath(filePath);

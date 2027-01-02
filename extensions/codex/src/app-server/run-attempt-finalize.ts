@@ -1,4 +1,8 @@
 import {
+  checkPluginRuntimeRefreshPending,
+  reportAgentHarnessUnconsumedUserInput,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
   buildEmbeddedForegroundPromptContext,
   embeddedAgentLog,
   formatErrorMessage,
@@ -135,7 +139,9 @@ export async function finalizeCodexAttempt(
     const result = activeProjector.buildResult(toolBridge.telemetry, {
       yieldDetected: toolState.yieldDetected,
       readRetainedNativeCommands,
-      steeringMessages: params.pluginRuntimeRefreshPending?.() ? steeringMessages : undefined,
+      steeringMessages: checkPluginRuntimeRefreshPending(params.pluginRuntimeRefreshPending, false)
+        ? steeringMessages
+        : undefined,
     });
     result.cyberAccessProgram = requestRuntime.cyberAccessProgram;
     result.cyberAccessProgramFallback = requestRuntime.cyberAccessProgramFallback;
@@ -331,14 +337,26 @@ export async function finalizeCodexAttempt(
         completedTurnStatus,
       };
     };
-    projectTerminalOutcome();
+    const beforeMirror = projectTerminalOutcome();
+    if (beforeMirror.turnSucceeded) {
+      state.pluginRefreshAtCompletion = checkPluginRuntimeRefreshPending(
+        params.pluginRuntimeRefreshPending,
+        false,
+      );
+    }
+    const deferAnswer = state.pluginRefreshAtCompletion || state.unconsumedUserInput.size > 0;
+    const provisionalAnswer =
+      deferAnswer &&
+      terminalAssistantSource &&
+      beforeMirror.completedTurnStatus === "completed" &&
+      !state.localCompletionRequested;
     type MirrorOutcome = Awaited<ReturnType<typeof codexTranscriptMirrorRuntime.mirrorBestEffort>>;
     const unavailableMirror: MirrorOutcome = {
       assistantTranscriptOwned: false,
       mirroredMessages: [],
     };
     let mirrorOutcome = unavailableMirror;
-    const mirrorFinal = () => {
+    const mirrorFinal = (part?: "work" | "terminal") => {
       const warning = state.settlementWarning;
       const mirrorTerminal = projectTerminalOutcome();
       state.pendingSettlementStage = "transcript/mirror";
@@ -349,6 +367,10 @@ export async function finalizeCodexAttempt(
           }
           const current = projectTerminalOutcome();
           if (
+            (part === "terminal" &&
+              (!current.turnSucceeded ||
+                runAbortController.signal.aborted ||
+                resourceState.nativeSettlementExpired)) ||
             current.finalAborted !== mirrorTerminal.finalAborted ||
             current.effectiveTimedOut !== mirrorTerminal.effectiveTimedOut ||
             current.finalPromptError !== mirrorTerminal.finalPromptError
@@ -357,28 +379,31 @@ export async function finalizeCodexAttempt(
           }
         }).assertLegacyCurrent,
         params,
+        contextHandoff: prompt.contextHandoff,
         settlementWarning: warning,
         agentId: sessionAgentId,
         notifyUserMessagePersisted,
+        part,
         result,
         sessionKey: contextSessionKey,
         cwd: effectiveCwd,
         threadId: resourceState.thread.threadId,
         turnId: activeTurnId,
+        omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
       });
     };
+    const graceCutoff = drainGraceElapsed.promise.then(() => unavailableMirror);
+    const mirrorWithinGrace = (part?: "work" | "terminal") =>
+      Promise.race([mirrorFinal(part), graceCutoff]);
     if (projectionDrained && isSettlementActive() && !state.settlementWarning) {
       mirrorOutcome = await Promise.race([
-        mirrorFinal(),
-        drainGraceElapsed.promise.then(() => unavailableMirror),
+        mirrorFinal(deferAnswer ? "work" : undefined),
+        graceCutoff,
         degradedSettlement.then(() => unavailableMirror),
       ]);
     }
     if (state.settlementWarning && !runAbortController.signal.aborted) {
-      mirrorOutcome = await Promise.race([
-        mirrorFinal(),
-        drainGraceElapsed.promise.then(() => unavailableMirror),
-      ]);
+      mirrorOutcome = await mirrorWithinGrace(deferAnswer ? "work" : undefined);
       if (mirrorOutcome === unavailableMirror) {
         trajectoryRecorder?.recordEvent("turn.settlement_persistence_unavailable", {
           pendingStage: "transcript/mirror",
@@ -409,6 +434,38 @@ export async function finalizeCodexAttempt(
       ]);
     }
     await settleReplyMedia(activeTurn, result, turnRuntime, runAbortController.signal);
+    if (provisionalAnswer) {
+      const succeeded =
+        !runAbortController.signal.aborted && projectTerminalOutcome().turnSucceeded;
+      state.pluginRefreshAtCompletion =
+        succeeded && checkPluginRuntimeRefreshPending(params.pluginRuntimeRefreshPending, false);
+      const canSettleAnswer = () =>
+        isSettlementActive() &&
+        !runAbortController.signal.aborted &&
+        projectTerminalOutcome().turnSucceeded;
+      if (
+        !state.pluginRefreshAtCompletion &&
+        state.unconsumedUserInput.size === 0 &&
+        (projectionDrained || state.settlementWarning) &&
+        canSettleAnswer()
+      ) {
+        const initialWarning = state.settlementWarning;
+        let terminal = await mirrorWithinGrace("terminal");
+        if (
+          !initialWarning &&
+          state.settlementWarning &&
+          !terminal.assistantTranscriptOwned &&
+          canSettleAnswer()
+        ) {
+          terminal = await mirrorWithinGrace("terminal");
+        }
+        mirrorOutcome = {
+          ...terminal,
+          mirroredMessages: [...mirrorOutcome.mirroredMessages, ...terminal.mirroredMessages],
+        };
+      }
+    }
+
     closeSettlement();
     const {
       effectiveTimedOut,
@@ -460,6 +517,7 @@ export async function finalizeCodexAttempt(
     const { assistantTranscriptOwned, assistantTranscriptIdempotencyKey, terminalAnchor } =
       mirrorOutcome;
     const settledTurnFinalizationEligible =
+      state.unconsumedUserInput.size === 0 &&
       result.assistantTexts.every((text) => !text.trim()) &&
       result.messagesSnapshot.some((message) => message.role === "toolResult") &&
       (!finalPromptError || activeProjector.settledTurnFailureFinalizationAllowed);
@@ -477,7 +535,13 @@ export async function finalizeCodexAttempt(
       (diagnostic) => diagnostic.type === "provider_refusal",
     );
     await runCodexAgentEndHook(params, {
-      completedTurnSource: providerRefusal ? undefined : terminalAnchor,
+      completedTurnSource:
+        providerRefusal ||
+        state.pluginRefreshAtCompletion ||
+        state.unconsumedUserInput.size > 0 ||
+        (provisionalAnswer && !assistantTranscriptOwned)
+          ? undefined
+          : terminalAnchor,
       event: {
         messages: buildCodexAgentEndMessages(params, result.messagesSnapshot, activeTurnId),
         success: !finalAborted && !finalPromptError,
@@ -587,6 +651,12 @@ export async function finalizeCodexAttempt(
     const terminalAssistantText = collectTerminalAssistantText(result);
     const terminalAssistantItemId = assistantTranscriptIdempotencyKey ?? terminalSourceKey;
     if (
+      !state.pluginRefreshAtCompletion &&
+      state.unconsumedUserInput.size === 0 &&
+      (!provisionalAnswer ||
+        (turnSucceeded &&
+          !resourceState.nativeSettlementExpired &&
+          (params.sessionTarget ? assistantTranscriptOwned : !state.settlementWarning))) &&
       terminalAssistantText &&
       (assistantTranscriptIdempotencyKey ||
         ((!streamState.eventEmitted || streamState.needsTerminalSnapshot) &&
@@ -609,7 +679,7 @@ export async function finalizeCodexAttempt(
     }
     const finalizedResult: EmbeddedRunAttemptResult = Object.assign(result, {
       ...(runtimeModelSelection ? { runtimeModelSelection } : {}),
-      ...(turnSucceeded && params.pluginRuntimeRefreshPending?.()
+      ...(turnSucceeded && state.pluginRefreshAtCompletion
         ? {
             pluginRuntimeRefreshMessages:
               params.suppressNextUserMessagePersistence && !params.pluginRuntimeRefreshMessages
@@ -639,6 +709,9 @@ export async function finalizeCodexAttempt(
         : {}),
       systemPromptReport,
     });
+    if (turnSucceeded && state.unconsumedUserInput.size > 0) {
+      reportAgentHarnessUnconsumedUserInput([...state.unconsumedUserInput.values()]);
+    }
     if (settledTurnFinalizationEligible) {
       await params.onSettledTurn?.(finalizedResult, async () => {
         const continuedPrompt = params.suppressNextUserMessagePersistence

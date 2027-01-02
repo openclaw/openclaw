@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
@@ -25,7 +26,6 @@ type ChatSendReplyContextParams = {
   sessionKey: string;
   sessionEntry?: SessionTranscriptReadScope["sessionEntry"];
   storePath: string | undefined;
-  userSenderLabel?: string;
   warn?: (message: string) => void;
 };
 
@@ -115,10 +115,18 @@ export async function resolveChatSendReplyContext(
       return fields;
     }
     fields.ReplyToBody = truncateUtf16Safe(body, REPLY_CONTEXT_BODY_MAX_CHARS);
-    fields.ReplyToSender =
-      displayMessage.role === "assistant"
-        ? (await resolveAssistantIdentityName({ cfg: params.cfg, agentId: params.agentId })).name
-        : params.userSenderLabel?.trim() || "User";
+    if (displayMessage.role === "assistant") {
+      fields.ReplyToSender = (
+        await resolveAssistantIdentityName({ cfg: params.cfg, agentId: params.agentId })
+      ).name;
+    } else {
+      const metadata = asOptionalRecord(displayMessage["__openclaw"]);
+      fields.ReplyToSender =
+        normalizeOptionalString(metadata?.senderName) ??
+        normalizeOptionalString(metadata?.senderUsername) ??
+        normalizeOptionalString(displayMessage.senderLabel) ??
+        "User";
+    }
     return fields;
   } catch (err) {
     params.warn?.(`chat.send reply context hydration failed for ${replyToId}: ${String(err)}`);

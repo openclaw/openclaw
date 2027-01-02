@@ -1,7 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { captureGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
@@ -75,7 +75,7 @@ it.each(["allowed", "senderless", "read-only", "disable", "remove"] as const)(
       withAuthorityTools(
         params,
         async (constructed) => {
-          const tools = applyEmbeddedAttemptToolsAllow(constructed, params.toolsAllow, {
+          const tools = applyEmbeddedToolGrant(constructed, params.toolsAllow, {
             toolMeta: getPluginToolMeta,
           });
           offeredTools = tools.map((tool) => tool.name);

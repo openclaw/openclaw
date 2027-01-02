@@ -1,5 +1,8 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { CurrentInboundPromptContext } from "../agents/internal-runtime-context.js";
+import type {
+  CurrentInboundPromptContext,
+  SteeringInboundContext,
+} from "../agents/internal-runtime-context.js";
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
@@ -22,6 +25,7 @@ import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { InputProvenance } from "./input-provenance.js";
 import type { ReplyBackendTurnStatus } from "./session-controller.turn-status.types.js";
 import type {
@@ -39,6 +43,7 @@ export type {
 export type ReplyBackendQueueMessageOptions = {
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
+  steeringTiming?: "after-tool" | "after-step";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
   allowPendingUserInputAnswer?: false;
@@ -53,27 +58,39 @@ export type ReplyBackendQueueMessageOptions = {
   waitForTranscriptCommit?: boolean;
   queueIdentity?: string;
   abortSignal?: AbortSignal;
+  /** Withdraws the input until the run reads it, even after acceptance. */
+  withdrawalSignal?: AbortSignal;
+  /** The runtime queued the input in order but has not read it yet. */
+  onInputSubmitted?: () => void;
   onQueueAccepted?: (accepted: boolean) => void;
-  onQueueSettled?: () => void;
+  onQueueSettled?: (error?: unknown, closeReason?: unknown) => void;
   onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 };
 
-export type ReplyMessageInjectionOptions = ReplyBackendQueueMessageOptions & {
+type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
+  currentInboundContext?: SteeringInboundContext;
+};
+
+export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
+  waitForAutomation?: boolean;
   canAdmit?: () => boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {
     prepareMessage?: () => Promise<string>;
     authorityKind?: "run" | "source-bound";
   };
   inboundAudio?: boolean;
+  fromChatWindow?: true;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
   personalToolParticipant?: ReplyTurnParticipantInput;
   inputRequesterDeviceId?: string;
   assertCurrent?: () => void;
+  /** A supervised child's report to its completion owner joins the owner's turn even when narrowed. */
+  childReport?: true;
 };
 
 export type ReplyToolAuthorityRoute = Readonly<{
@@ -95,11 +112,13 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   conversationId?: string;
   messageThreadId?: string | number;
   groupId?: string;
+  groupParentId?: string;
   groupChannel?: string;
   groupSpace?: string;
   memberRoleIds?: string[];
   spawnedBy?: string;
   senderId?: string;
+  senderAliases?: readonly string[];
   senderName?: string;
   senderUsername?: string;
   senderE164?: string;
@@ -109,7 +128,7 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools: boolean;
   traceAuthorized: boolean;
   approvalReviewerDeviceId?: string;
@@ -134,9 +153,9 @@ export type ReplyToolAuthoritySnapshot = Readonly<{
   close?(): void;
   personalToolOwner?: ReplyTurnParticipantInput;
   requestedRoute?: ReplyToolAuthorityRoute;
-  /** @deprecated Use fingerprintAsync for worker-backed preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use fingerprintAsync for worker-backed preparation. Removal is pending until published plugins have migrated. */
   fingerprint(route?: ReplyToolAuthorityRoute): string;
-  /** @deprecated Use projectAsync for worker-backed preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use projectAsync for worker-backed preparation. Removal is pending until published plugins have migrated. */
   project: (overlay: ReplyToolAuthorityOverlay, route: ReplyToolAuthorityRoute) => string;
   fingerprintAsync?(route?: ReplyToolAuthorityRoute): Promise<string>;
   projectAsync?(
@@ -173,6 +192,7 @@ export type ReplyTurnParticipants = {
 export type ReplyBackendQueueMessageResult = {
   transcriptCommit: "unconfirmed";
   errorMessage: string;
+  cause?: unknown;
 };
 
 export type ReplyBackendMessageInjection = {
@@ -191,38 +211,39 @@ export type ReplyToolAuthorityPreparation = {
 
 export type ReplyBackendMessageInjectionV2 = {
   readonly version: 2;
+  readonly supportsDeferredContext?: true;
   isAvailable(): boolean;
   steerNow?: {
     read(queueIdentity: string, queuedFollowup?: boolean): ReplySteerNowState | undefined;
     send(queueIdentity: string): ReplySteerNowResult;
   };
-  /** @deprecated Use queueMessageAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use queueMessageAsync with fresh policy preparation. Removal is pending until published plugins have migrated. */
   queueMessage(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     assertCurrent: () => void,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;
   queueMessageAsync?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;
-  /** @deprecated Use claimPendingUserInputAnswerAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use claimPendingUserInputAnswerAsync with fresh policy preparation. Removal is pending until published plugins have migrated. */
   claimPendingUserInputAnswer?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     assertCurrent: () => void,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;
   claimPendingUserInputAnswerAsync?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;
-  /** @deprecated Use cancelPendingUserInputAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use cancelPendingUserInputAsync with fresh policy preparation. Removal is pending until published plugins have migrated. */
   cancelPendingUserInput?(
     resolvedBy: string,
     assertCurrent: () => void,
@@ -254,6 +275,7 @@ export type ReplyBackendHandle = {
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   readonly supportsQueueMessageImages?: boolean;
+  readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
   claimPendingUserInputAnswer?: (

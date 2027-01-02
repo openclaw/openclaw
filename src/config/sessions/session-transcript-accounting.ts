@@ -5,13 +5,17 @@ import {
   selectActiveTranscriptEventRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
-import { readVisibleTranscriptStats } from "./session-accessor.sqlite-reset-window.js";
+import {
+  readLatestActiveBoundaryMetadata,
+  readVisibleTranscriptStats,
+} from "./session-accessor.sqlite-reset-window.js";
 import {
   readSessionTranscriptAccountingTail,
   selectSessionTranscriptAccountingTail,
 } from "./session-transcript-accounting-policy.js";
 import {
   SQLITE_USAGE_TAIL_MAX_EVENTS,
+  type SessionTranscriptAccountingSeed,
   type SessionTranscriptAccountingOptions,
   type SessionTranscriptAccountingSnapshot,
 } from "./session-transcript-accounting.types.js";
@@ -115,13 +119,21 @@ function readAccountingTail(
 export function readSessionTranscriptAccountingFromProjection(
   projection: CurrentTranscriptProjection,
   params: SessionTranscriptAccountingOptions,
+  onStats?: (seed: SessionTranscriptAccountingSeed) => void,
 ): SessionTranscriptAccountingSnapshot {
   const snapshot: SessionTranscriptAccountingSnapshot = {};
+  if (params.includeContextBoundary) {
+    const boundary = readLatestActiveBoundaryMetadata(projection, "context");
+    snapshot.contextBoundary = boundary && (boundary.event_id ?? String(boundary.seq));
+  }
   try {
     if (params.includeByteSize) {
       const stats = readVisibleTranscriptStats(projection);
       snapshot.byteSize = stats.sizeBytes;
       snapshot.eventCount = stats.eventCount;
+      if (!projection.contextStats && !projection.readColdPayload) {
+        onStats?.({ sessionId: projection.resolved.sessionId, version: projection.version, stats });
+      }
     }
     if (params.includeUsage || params.includeTurnTaint) {
       Object.assign(snapshot, readAccountingTail(projection, params));

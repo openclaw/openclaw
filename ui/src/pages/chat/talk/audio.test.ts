@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { RealtimeTalkMediaStreamMeter, RealtimeTalkPcmOutputQueue } from "./audio.ts";
 import {
   createPcmAudioContext,
@@ -56,11 +57,7 @@ function silentPcmBase64(sampleCount: number): string {
 }
 
 describe("RealtimeTalkMediaStreamMeter", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ realTimers: true, unstubGlobals: true });
 
   it("samples a WebRTC input stream and resets its level when stopped", () => {
     vi.useFakeTimers();
@@ -189,6 +186,37 @@ describe("RealtimeTalkPcmOutputQueue", () => {
 
     expect(context.sources.map((source) => source.start.mock.calls[0]?.[0])).toEqual([1, 2]);
     expect(queue).toMatchObject({ playbackDelayMs: 1000, isPlaying: true });
+  });
+
+  it("compacts excess silence at the actual playhead without cutting quiet words or moving earlier marks", () => {
+    queue = openQueue(1000);
+    const voiced = new Int16Array(200).fill(1);
+    const mixed = new Int16Array(2400);
+    mixed.set(voiced);
+    mixed.set(voiced, 2200);
+    expect(queue.play(bytesToBase64(new Uint8Array(mixed.buffer)), 250)).toBe("queued");
+    const mark = queue.playbackBoundary;
+    expect(mark).toBeCloseTo(0.45);
+    const buffer = context.sources[0]?.buffer as AudioBuffer;
+    const played = buffer.getChannelData(0);
+    expect(played.filter((value) => value !== 0)).toEqual(new Float32Array(400).fill(1 / 32768));
+    expect(queue.play(silentPcmBase64(2400), 250)).toBe("ignored");
+    expect(queue.playbackBoundary).toBe(mark);
+    context.currentTime = 0.35;
+    expect(queue.play(silentPcmBase64(2400), 250)).toBe("queued");
+    expect(queue.playbackDelayMs).toBeLessThanOrEqual(251);
+    expect(queue.remainingDelayMs(mark)).toBeLessThanOrEqual(101);
+  });
+
+  it("retains a contiguous voiced lead and catches up during subsequent silence", () => {
+    queue = openQueue(1000);
+    const voiced = new Int16Array(2400).fill(100);
+    expect(queue.play(bytesToBase64(new Uint8Array(voiced.buffer)), 250)).toBe("queued");
+    expect(queue.playbackBoundary).toBeCloseTo(2.4);
+    expect(queue.play(silentPcmBase64(2400), 250)).toBe("ignored");
+    context.currentTime = 2.3;
+    expect(queue.play(silentPcmBase64(2400), 250)).toBe("queued");
+    expect(queue.playbackDelayMs).toBeLessThanOrEqual(251);
   });
 
   it("queues a thirty-second generated reply without cancelling its tail", () => {

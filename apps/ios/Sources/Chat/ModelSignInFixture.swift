@@ -280,6 +280,7 @@ final class ModelSignInFixture {
                         "type": "oauth",
                         "status": "ok",
                         "displayName": "Work account",
+                        "logoutSupported": true,
                     ])
                 }
             }

@@ -1,7 +1,9 @@
 import net from "node:net";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describePendingFakeTimers } from "../../../test/helpers/fake-timer-diagnostics.js";
+import type { ModelProviderConfig } from "../../config/types.models.js";
 import * as ssrf from "../../infra/net/ssrf.js";
+import { restoreTimersAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
   preflightCronModelProvider,
   resetCronModelProviderPreflightCacheForTest,
@@ -24,7 +26,11 @@ vi.mock("../../plugins/provider-hook-runtime.js", async (importOriginal) => ({
   resolveProviderRuntimePlugin: providerLookupMock.resolveProviderRuntimePlugin,
 }));
 
-function makeLocalPreflightParams(provider: "ollama" | "vllm", baseUrl?: string) {
+function makeLocalPreflightParams(
+  provider: "ollama" | "vllm",
+  baseUrl?: string,
+  request?: ModelProviderConfig["request"],
+) {
   return {
     cfg: {
       models: {
@@ -34,6 +40,7 @@ function makeLocalPreflightParams(provider: "ollama" | "vllm", baseUrl?: string)
             baseUrl:
               baseUrl ??
               (provider === "ollama" ? "http://localhost:11434" : "http://127.0.0.1:8000/v1"),
+            request,
             models: [],
           },
         },
@@ -65,13 +72,11 @@ describe("preflightCronModelProvider", () => {
     providerLookupMock.resolveProviderRuntimePlugin.mockReturnValue(undefined);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.stubEnv("OPENCLAW_PROXY_ACTIVE", undefined);
+    vi.stubEnv("no_proxy", "*");
     resetCronModelProviderPreflightCacheForTest();
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   afterAll(() => connectMock.mockRestore());
 
@@ -186,7 +191,8 @@ describe("preflightCronModelProvider", () => {
       model: "qwen3:32b",
       baseUrl: "http://localhost:11434",
       retryAfterMs: 300000,
-      reason: expect.stringContaining("Last error: ECONNREFUSED"),
+      reason:
+        "This automation uses ollama/qwen3:32b but the local provider preflight failed at http://localhost:11434. Start the local provider or correct its configured endpoint. Last error: ECONNREFUSED",
     });
     expect(second).toMatchObject({ status: "unavailable", model: "second" });
     expect(connectMock).toHaveBeenCalledOnce();
@@ -331,21 +337,28 @@ describe("preflightCronModelProvider", () => {
     expect(/[\uD800-\uDBFF]$/u.test(diagnostic ?? "")).toBe(false);
   });
 
-  it.each([false, true])(
-    "defers managed proxy routing unless NO_PROXY bypasses it (%s)",
-    async (bypass) => {
-      vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "1");
+  it.each([
+    ["environment", undefined, "", "available"],
+    ["native Ollama", undefined, "", "unavailable"],
+    ["blank TLS", { tls: { serverName: "" } }, "", "available"],
+    ["NO_PROXY", undefined, "192.168.77.10", "unavailable"],
+    ["direct TLS", { tls: { serverName: "model.local" } }, "", "unavailable"],
+    ["managed TLS", { tls: { serverName: "model.local" } }, "", "available"],
+    ["provider", { proxy: { mode: "explicit-proxy", url: "http://proxy.test" } }, "*", "available"],
+    ["excluded env-proxy", { proxy: { mode: "env-proxy" } }, "*", "unavailable"],
+  ] as const)(
+    "checks a down server only on a direct route (%s)",
+    async (route, request, bypass, status) => {
+      vi.stubEnv("OPENCLAW_PROXY_ACTIVE", route === "managed TLS" ? "1" : undefined);
       vi.stubEnv("HTTP_PROXY", "http://proxy.example.test:8080");
       vi.stubEnv("http_proxy", undefined);
-      vi.stubEnv("NO_PROXY", bypass ? "127.0.0.1" : "");
-      vi.stubEnv("no_proxy", undefined);
-      if (bypass) {
-        mockReachableEndpoint();
-      }
-      expect(await preflightCronModelProvider(makeLocalPreflightParams("vllm"))).toEqual({
-        status: "available",
-      });
-      expect(connectMock).toHaveBeenCalledTimes(bypass ? 1 : 0);
+      vi.stubEnv("https_proxy", "");
+      vi.stubEnv("no_proxy", bypass);
+      mockUnavailableEndpoint(new Error("ECONNREFUSED"));
+      const provider = route === "native Ollama" ? "ollama" : "vllm";
+      const params = makeLocalPreflightParams(provider, "https://192.168.77.10/v1", request);
+      expect(await preflightCronModelProvider(params)).toMatchObject({ status });
+      expect(connectMock).toHaveBeenCalledTimes(status === "available" ? 0 : 1);
     },
   );
 });

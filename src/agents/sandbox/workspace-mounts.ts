@@ -4,7 +4,10 @@ import { isNotFoundPathError } from "@openclaw/fs-safe/path";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { findExistingAncestor, root as createWorkspaceRoot } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbox-workspace-paths.js";
+import {
+  MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
+  resolveAgentWorkdirSandboxSkillsRoot,
+} from "../../shared/sandbox-workspace-paths.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "./constants.js";
 import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
@@ -147,6 +150,14 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
   return created;
 }
 
+export function resolveWorkspaceSkillMountTargets(
+  params: WorkspaceSkillMountParams,
+): ReadOnlyWorkspaceSkillMount[] {
+  return resolveReadOnlyWorkspaceSkillMountCandidates(params).map(
+    ({ hostPath, containerPath }) => ({ hostPath, containerPath }),
+  );
+}
+
 export function resolveReadOnlyWorkspaceSkillMounts(
   params: WorkspaceSkillMountParams,
 ): ReadOnlyWorkspaceSkillMount[] {
@@ -184,6 +195,17 @@ export function resolveWorkspaceMounts(params: {
       containerPath: SANDBOX_AGENT_WORKSPACE_MOUNT,
       readOnly: workspaceAccess === "ro",
       source: "agent",
+    });
+  }
+
+  const agentWorkdirSkillsRoot = resolveAgentWorkdirSandboxSkillsRoot(params);
+  const preparedSkills = { rootDir: workspaceDir, hostPath: path.join(workspaceDir, "skills") };
+  if (agentWorkdirSkillsRoot && isExistingWorkspaceSkillMountSource(preparedSkills)) {
+    mounts.push({
+      hostPath: preparedSkills.hostPath,
+      containerPath: containerJoin(agentWorkdirSkillsRoot, "skills"),
+      readOnly: true,
+      source: "protectedSkill",
     });
   }
 
@@ -236,9 +258,11 @@ export function resolveSandboxMountSelection(
   const managed = resolveWorkspaceMounts({ ...params, readOnlyWorkspaceSkillMounts });
   const resources = params.readOnlyResourceMounts ?? [];
   const protectedTargets = new Set(
-    [...readOnlyWorkspaceSkillMounts, ...resources].map((mount) =>
-      normalizeMountContainerPath(mount.containerPath),
-    ),
+    [
+      ...managed.filter((mount) => mount.source === "protectedSkill"),
+      ...readOnlyWorkspaceSkillMounts,
+      ...resources,
+    ].map((mount) => normalizeMountContainerPath(mount.containerPath)),
   );
   const allowed = (params.binds ?? []).filter((bind) => {
     const spec = splitSandboxBindSpec(bind);

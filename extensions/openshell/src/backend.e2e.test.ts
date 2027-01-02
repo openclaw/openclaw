@@ -381,6 +381,7 @@ it
       for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"]) {
         vi.stubEnv(key, env[key]);
       }
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(rootDir, "openclaw.json"));
       vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", path.join(rootDir, "mirror-tmp"));
       hostPolicyServer = await startHostPolicyServer(gatewayName);
       for (const directory of [
@@ -595,6 +596,31 @@ it
       ).resolves.toBe("remote-file");
 
       const mirrorBridge = createBridge(mirrorBackend, mirrorWorkspaceDir);
+      for (const protectedDirectory of [".git", "hooks", "git-hooks"]) {
+        const protectedFile = `${protectedDirectory}/host-only.txt`;
+        await expect(mirrorBridge.readFile({ filePath: protectedFile })).rejects.toThrow(
+          /host-only/u,
+        );
+        await expect(mirrorBridge.stat({ filePath: protectedFile })).rejects.toThrow(/host-only/u);
+        await expect(
+          mirrorBridge.writeFile({
+            filePath: `${protectedDirectory}/new-file.txt`,
+            data: "blocked\n",
+            mkdir: true,
+          }),
+        ).rejects.toThrow(/host-only/u);
+      }
+      await expect(
+        mirrorBridge.readFile({ filePath: "nested-repo/.git/host-only.txt" }),
+      ).rejects.toThrow(/host-only/u);
+      if (!mirrorBridge.readDirectory) {
+        throw new Error("OpenShell mirror fixture readDirectory is unavailable");
+      }
+      const listed = (await mirrorBridge.readDirectory({ filePath: "." })).map(
+        (entry) => entry.name,
+      );
+      expect(listed).not.toContain("hooks");
+      expect(listed).not.toContain(".git");
       await mirrorBridge.writeFile({
         filePath: "nested/mirror-note.txt",
         data: "mirror-write\n",

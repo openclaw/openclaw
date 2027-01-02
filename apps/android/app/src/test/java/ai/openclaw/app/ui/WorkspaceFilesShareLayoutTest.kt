@@ -12,11 +12,13 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.Settings
 import android.util.Base64
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
@@ -26,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasClickAction
@@ -63,7 +66,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
-import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -74,7 +76,7 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val FILE_NAME = "notes.txt"
 private const val FIRST_BODY = "First workspace export.\n"
 private const val SECOND_BODY = "Second workspace export.\n"
-private const val SHARE_FAILURE = "Could not share file"
+private const val SHARE_FAILURE = "Couldn’t share file"
 private const val READY_TIMEOUT_MS = 10_000L
 
 @RunWith(RobolectricTestRunner::class)
@@ -100,6 +102,7 @@ class WorkspaceFilesShareLayoutTest {
   private lateinit var blockedCache: File
   private lateinit var exportRoot: File
   private val models = ViewModelStore()
+  private val shareAction = hasClickAction() and (hasContentDescription("Share file") or hasText("Share file") or hasText("Share original"))
   private var previousRuntime: NodeRuntime? = null
   private var originalExportChildren = emptySet<File>()
   private var exportRootExisted = false
@@ -111,6 +114,7 @@ class WorkspaceFilesShareLayoutTest {
   @Before
   fun setUp() {
     app = RuntimeEnvironment.getApplication() as NodeApp
+    Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
     previousRuntime = app.peekRuntime()
     blockedCache = File.createTempFile("workspace-share-obstruction-", ".tmp", app.cacheDir)
     exportRoot = File(app.cacheDir, "workspace-files")
@@ -120,7 +124,6 @@ class WorkspaceFilesShareLayoutTest {
     exportSnapshotReady = true
     // Load the manifest provider, not a registered byte-stream substitute.
     assertTrue(ShadowContentResolver.getProvider(Uri.parse("content://${app.packageName}.fileprovider")) is FileProvider)
-    ShadowToast.reset()
     gateway = WorkspaceFilesGateway()
     val prefs = SecurePrefs(app, app.getSharedPreferences("workspace-share-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     prefs.setManualTls(false)
@@ -147,7 +150,7 @@ class WorkspaceFilesShareLayoutTest {
       CompositionLocalProvider(LocalContext provides context) {
         ClawDesignTheme {
           Box(Modifier.size(360.dp, 800.dp).clipToBounds()) {
-            WorkspaceFilesScreen(viewModel = model, onBack = {})
+            WorkspaceFilesScreen(viewModel = model, onBack = {}, onConnectionSettings = {})
           }
         }
       }
@@ -161,15 +164,17 @@ class WorkspaceFilesShareLayoutTest {
   fun unloadedPreviewRecoversWhenTheSameGatewayReconnects() {
     val sessionKey = model.mainSessionKey.value
     val defaultAgentId = model.gatewayDefaultAgentId.value
-    composeRule.onNodeWithContentDescription("Back").performClick()
+    leavePreview()
     awaitFileRow()
-    setGatewayConnected(false)
-    composeRule.waitUntil(READY_TIMEOUT_MS) { !model.isConnected.value }
+    gateway.rejectFileGets.set(true)
     composeRule.onNode(hasText(FILE_NAME) and hasClickAction()).performClick()
     composeRule.waitUntil(READY_TIMEOUT_MS) {
-      composeRule.onAllNodesWithText("No preview").fetchSemanticsNodes().isNotEmpty()
+      composeRule.onAllNodesWithText("Can’t preview this file").fetchSemanticsNodes().isNotEmpty()
     }
-    composeRule.onNodeWithContentDescription("Share file").assertDoesNotExist()
+    setGatewayConnected(false)
+    composeRule.waitUntil(READY_TIMEOUT_MS) { !model.isConnected.value }
+    composeRule.onNodeWithText("Reconnect").assertIsDisplayed()
+    composeRule.onNode(shareAction).assertDoesNotExist()
     val requestsBeforeReconnect = gateway.fileRequests.get()
 
     setGatewayConnected(true)
@@ -181,8 +186,8 @@ class WorkspaceFilesShareLayoutTest {
       composeRule.onAllNodesWithText(FIRST_BODY.trimEnd()).fetchSemanticsNodes().isNotEmpty()
     }
     composeRule.onNodeWithText(FIRST_BODY.trimEnd()).assertIsDisplayed()
-    composeRule.onNodeWithText("No preview").assertDoesNotExist()
-    composeRule.onNodeWithContentDescription("Share file").assertIsEnabled()
+    composeRule.onNodeWithText("Reconnect").assertDoesNotExist()
+    composeRule.onNode(shareAction).assertIsEnabled()
     assertEquals(requestsBeforeReconnect + 1, gateway.fileRequests.get())
   }
 
@@ -192,7 +197,7 @@ class WorkspaceFilesShareLayoutTest {
     setGatewayConnected(false)
     composeRule.waitUntil(READY_TIMEOUT_MS) { !model.isConnected.value }
     composeRule.onNodeWithText(FIRST_BODY.trimEnd()).assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Share file").assertIsEnabled()
+    composeRule.onNode(shareAction).assertIsEnabled()
     // A reconnect is a retry for missing content, not an unsolicited replacement of a read file.
     gateway.body = SECOND_BODY
 
@@ -202,8 +207,11 @@ class WorkspaceFilesShareLayoutTest {
 
     composeRule.onNodeWithText(FIRST_BODY.trimEnd()).assertIsDisplayed()
     composeRule.onNodeWithText(SECOND_BODY.trimEnd()).assertDoesNotExist()
-    composeRule.onNodeWithContentDescription("Share file").assertIsEnabled()
+    composeRule.onNode(shareAction).assertIsEnabled()
     assertEquals(requestsBeforeDisconnect, gateway.fileRequests.get())
+    composeRule.onNodeWithContentDescription("Copy code").performClick()
+    val copied = app.getSystemService(ClipboardManager::class.java).primaryClip
+    assertEquals(FIRST_BODY, copied?.getItemAt(0)?.text)
   }
 
   private fun setGatewayConnected(connected: Boolean) {
@@ -215,10 +223,10 @@ class WorkspaceFilesShareLayoutTest {
   }
 
   @Test
-  fun cacheFailureReportsOutcomeWithoutLaunchingChooserOrLosingPreview() {
+  fun failedShareKeepsTheFileOpenAndRetriesWithoutDownloadingAgain() {
     assertTrue(blockedCache.isFile)
+    val requests = gateway.fileRequests.get()
     blockCache = true
-    ShadowToast.reset()
 
     share()
 
@@ -226,8 +234,14 @@ class WorkspaceFilesShareLayoutTest {
     assertTrue(blockedCache.isFile)
     assertNull(shadowOf(activity).nextStartedActivity)
     composeRule.onNodeWithText(FIRST_BODY.trimEnd()).assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Share file").assertIsEnabled()
-    composeRule.onNodeWithContentDescription("Back").performClick()
+
+    blockCache = false
+    gateway.body = SECOND_BODY
+    val retried = shareUri(action = hasText("Try again"))
+    assertArrayEquals(FIRST_BODY.toByteArray(), readExport(retried))
+    assertEquals(requests, gateway.fileRequests.get())
+    composeRule.onNodeWithText(SHARE_FAILURE).assertDoesNotExist()
+    leavePreview()
     awaitFileRow()
   }
 
@@ -236,7 +250,7 @@ class WorkspaceFilesShareLayoutTest {
     val first = shareUri()
     assertArrayEquals(FIRST_BODY.toByteArray(), readExport(first))
 
-    composeRule.onNodeWithContentDescription("Back").performClick()
+    leavePreview()
     gateway.body = SECOND_BODY
     openPreview(SECOND_BODY)
     val second = shareUri()
@@ -273,15 +287,17 @@ class WorkspaceFilesShareLayoutTest {
     gateway.mimeType = "image/png"
     gateway.encoding = "base64"
     gateway.body = Base64.encodeToString(bytes, Base64.NO_WRAP)
-    composeRule.onNodeWithContentDescription("Back").performClick()
+    leavePreview()
+    composeRule.onNodeWithContentDescription("Refresh folder").performClick()
     openPreview()
     val first = shareUri("image/png")
     assertArrayEquals(bytes, readExport(first))
     val published = exportRoot.listFiles().orEmpty().toSet()
 
-    composeRule.onNodeWithContentDescription("Back").performClick()
+    leavePreview()
     gateway.body = "A"
     openPreview()
+    composeRule.waitUntil(READY_TIMEOUT_MS) { composeRule.onAllNodesWithText("Can’t display this image").fetchSemanticsNodes().isNotEmpty() }
     share()
 
     awaitShareFailure()
@@ -290,14 +306,21 @@ class WorkspaceFilesShareLayoutTest {
     assertArrayEquals(bytes, readExport(first))
   }
 
+  // Text opens in a sheet over the folder, images on a page of their own.
+  private fun leavePreview() {
+    val sheet = composeRule.onAllNodes(hasContentDescription("Close")).fetchSemanticsNodes().isNotEmpty()
+    composeRule.onNodeWithContentDescription(if (sheet) "Close" else "Back").performClick()
+    composeRule.waitForIdle()
+  }
+
   private fun openPreview(body: String? = null) {
     awaitFileRow()
     composeRule.onNode(hasText(gateway.name) and hasClickAction()).performClick()
     composeRule.waitUntil(READY_TIMEOUT_MS) {
-      composeRule.onAllNodes(hasContentDescription("Share file")).fetchSemanticsNodes().isNotEmpty()
+      composeRule.onAllNodes(shareAction).fetchSemanticsNodes().isNotEmpty()
     }
     if (body != null) composeRule.onNodeWithText(body.trimEnd()).assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Share file").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNode(shareAction).assertIsDisplayed().assertIsEnabled()
   }
 
   private fun awaitFileRow() {
@@ -306,27 +329,24 @@ class WorkspaceFilesShareLayoutTest {
     }
   }
 
-  private fun share() {
+  private fun share(action: SemanticsMatcher = shareAction) {
     composeRule
-      .onNodeWithContentDescription("Share file")
+      .onNode(action)
       .assertIsDisplayed()
       .assertIsEnabled()
       .performClick()
   }
 
   private fun awaitShareFailure() {
-    // The outcome may be a shown Toast or visible screen text; the test does not require a layout.
-    composeRule.waitUntil(READY_TIMEOUT_MS) {
-      ShadowToast.getTextOfLatestToast() == SHARE_FAILURE ||
-        composeRule.onAllNodesWithText(SHARE_FAILURE).fetchSemanticsNodes().isNotEmpty()
-    }
-    if (ShadowToast.getTextOfLatestToast() != SHARE_FAILURE) {
-      composeRule.onNodeWithText(SHARE_FAILURE).assertIsDisplayed()
-    }
+    composeRule.waitUntil(READY_TIMEOUT_MS) { composeRule.onAllNodesWithText(SHARE_FAILURE).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithText(SHARE_FAILURE).assertIsDisplayed()
   }
 
-  private fun shareUri(mimeType: String = "text/plain"): Uri {
-    share()
+  private fun shareUri(
+    mimeType: String = "text/plain",
+    action: SemanticsMatcher = shareAction,
+  ): Uri {
+    share(action)
     var chooser: Intent? = null
     composeRule.waitUntil(READY_TIMEOUT_MS) {
       chooser = shadowOf(activity).nextStartedActivity

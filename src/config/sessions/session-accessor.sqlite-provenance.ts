@@ -1,13 +1,15 @@
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasStoredTranscriptEvents } from "./session-accessor.sqlite-transcript-presence.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
+import { isDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import {
   sessionEntryWindowColumns,
   type SessionEntryWindowFacts,
   type SessionEntryWindowRow,
 } from "./session-entry-window.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 type SessionEntryWindowFactSelection = {
@@ -20,7 +22,7 @@ const sessionEntryWindowFactSelections = sessionEntryWindowColumns.map(
 );
 
 export function selectSessionEntryWindowFacts(database: Pick<OpenClawAgentDatabase, "db">) {
-  return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+  return getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_windows")
     .select(sessionEntryWindowFactSelections)
     .as("entry_window");
@@ -85,7 +87,7 @@ export function prepareSessionEntryWindowRow<
   postimage: SessionEntryWindowRow;
   changed: boolean;
 } {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(params.database.db);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(params.database.db);
   const actor = readSessionActorTransactionState(params.database, {
     sessionId: params.entry.sessionId,
   });
@@ -101,6 +103,11 @@ export function prepareSessionEntryWindowRow<
             .select(sessionEntryWindowColumns)
             .where("session_id", "=", params.entry.sessionId),
         );
+  if (existingRoot && isDeletedSessionStateKey(existingRoot.session_key, params.entry.sessionId)) {
+    throw new Error(
+      `Session ${params.entry.sessionId} was deleted and its history is still being removed. Try again in a few minutes.`,
+    );
+  }
   const transcriptUpdatedAt =
     existingRoot && !actor && params.stagedTranscriptUpdatedAt !== undefined
       ? Math.max(existingRoot.transcript_updated_at ?? 0, params.stagedTranscriptUpdatedAt)

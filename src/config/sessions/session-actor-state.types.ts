@@ -21,7 +21,11 @@ export type SessionActorTarget = Readonly<{
   sessionKey: string;
 }>;
 
-export type SessionActorVersion = Readonly<{ epoch: string; sequence: number }>;
+export type SessionActorVersion = Readonly<{
+  epoch: string;
+  sequence: number;
+  postgresWriter?: number;
+}>;
 
 export type SessionActorLifetime = {
   assertAdmission?(): void;
@@ -51,7 +55,10 @@ export type SessionActorHotState = {
   hasBoard: boolean;
   participants: SessionParticipantRecord[];
   members: SessionMember[];
-  pendingInputs: SessionPendingInputCustodyRow[];
+  /** In-memory sessions only; stored sessions report `hasUnconsumedInputs`. */
+  pendingInputs?: SessionPendingInputCustodyRow[];
+  /** Any input row without a consumed event, including cancelled and interrupted rows. */
+  hasUnconsumedInputs?: boolean;
   completionKeys: string[];
   transcript: {
     projection?: SessionTranscriptProjectionFacts;

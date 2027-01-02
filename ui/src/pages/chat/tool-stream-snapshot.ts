@@ -52,8 +52,13 @@ export function reconcileWaitingApprovalsFromSnapshot(
   );
   const queuedIds = new Set(matchingApprovals.map((approval) => approval.id));
   let changed = false;
-  for (const approvalId of waiting.keys()) {
-    if (!queuedIds.has(approvalId)) {
+  for (const [approvalId, status] of waiting) {
+    if (queuedIds.has(approvalId)) {
+      if (!status.observedInSnapshot) {
+        waiting.set(approvalId, { ...status, observedInSnapshot: true });
+        changed = true;
+      }
+    } else if (status.observedInSnapshot) {
       waiting.delete(approvalId);
       changed = true;
     }
@@ -68,6 +73,7 @@ export function reconcileWaitingApprovalsFromSnapshot(
     }
     waiting.set(approval.id, {
       runId,
+      observedInSnapshot: true,
     });
     changed = true;
   }

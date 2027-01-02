@@ -442,7 +442,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   PACKAGE_ARTIFACT_NAME: package-under-test-${{ github.run_id }}-${{ github.run_attempt }}
   TELEGRAM_PLUGIN_REGISTRY_ARTIFACT_NAME: package-acceptance-telegram-plugin-registry-${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -1243,7 +1243,7 @@ jobs:
       - name: Setup Node 24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Download package-under-test artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1406,10 +1406,12 @@ jobs:
           retention-days: 7
 
       - name: Check packaged 1Password SecretRef resolver in managed layout
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         shell: bash
         run: node scripts/check-managed-onepassword-resolver.mjs "$RUNNER_TEMP/openclaw-npm12-prefix"
 
       - name: Check Bonjour native entry in installed package
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1436,6 +1438,7 @@ jobs:
           NODE
 
       - name: Check headless cron script background child
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         run: |
           env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" bash scripts/e2e/cron-script-child-outlives-job.sh \
             "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"

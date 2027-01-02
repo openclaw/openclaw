@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -11,6 +12,9 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
+import ai.openclaw.app.chat.parseChatNodePermission
+import ai.openclaw.app.providerDisplayName
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -34,10 +38,28 @@ class ChatTimelineTest {
         .items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
         .single()
-    assertTrue(group.tools.all { it.activityPrepared })
-    assertEquals(listOf("raw result", "raw result"), group.tools.map { it.result })
-    assertEquals("Outcome unknown", completedToolGroupSummary(group.tools))
-    assertEquals(null, group.tools.first().activity)
+    assertTrue(group.tools.all { it.activity.activityPrepared })
+    assertEquals(listOf("raw result", "raw result"), group.tools.map { it.activity.result })
+    assertEquals(
+      null,
+      group.tools
+        .last()
+        .activity.activity
+        ?.status,
+    )
+    assertEquals(
+      "Outcome unknown",
+      group.tools
+        .last()
+        .activity.activity
+        ?.title,
+    )
+    assertEquals(
+      null,
+      group.tools
+        .first()
+        .activity.activity,
+    )
     val legacyResult = messages.map { if (it.id == "quiet") it.copy(activity = null) else it }
     val legacyGroup =
       prepareChatHistory(legacyResult, "agent:main:main", mainSessionKey = "agent:main:main")
@@ -48,6 +70,7 @@ class ChatTimelineTest {
     assertEquals(
       "Process",
       legacyGroup.tools
+        .map { it.activity }
         .first()
         .activity
         ?.title,
@@ -73,7 +96,37 @@ class ChatTimelineTest {
       timeline.items.map(::chatTimelineItemKey),
     )
     val group = timeline.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-    assertEquals(listOf(ChatToolActivity("call-1", "read", "path: README.md", "contents", false)), group.tools)
+    assertEquals(listOf(ChatToolActivity("call-1", "read", "path: README.md", "contents", false)), group.tools.map { it.activity })
+  }
+
+  @Test
+  fun resultOnlyUserRowsStayWithTheirCallsUntilTheUserWritesAgain() {
+    fun tool(
+      row: String,
+      role: String,
+      type: String,
+      call: String,
+      at: Long,
+    ) = ChatMessage(row, role, listOf(ChatMessageContent(type = type, toolActivity = ChatToolActivity(call, "exec", null, call.takeIf { type == "toolResult" }, false))), at)
+    val messages =
+      listOf(
+        tool("call-a", "assistant", "toolCall", "a", 1),
+        tool("call-b", "assistant", "toolCall", "b", 2),
+        tool("result-b", "user", "toolResult", "b", 3),
+        tool("result-a", "user", "toolResult", "a", 4),
+        tool("call-c", "assistant", "toolCall", "c", 5),
+        textMessage(id = "typed", role = "user", text = "next"),
+        tool("late-c", "user", "toolResult", "c", 7),
+      )
+
+    val groups =
+      prepareChatHistory(messages, "agent:main:main", mainSessionKey = "agent:main:main")
+        .buildTimeline(0, emptyList(), null)
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .map { group -> group.tools.map { it.activity.toolCallId to it.activity.result } }
+
+    assertEquals(listOf(listOf("c" to "c"), listOf("a" to "a", "b" to "b", "c" to null)), groups)
   }
 
   @Test
@@ -211,10 +264,10 @@ class ChatTimelineTest {
       )
 
     assertEquals(
-      listOf("stream", "tools:user-1", "thinking", "message:user-1", "message:assistant-1"),
+      listOf("stream", "tools:user-1", "message:user-1", "message:assistant-1"),
       timeline.items.map(::chatTimelineItemKey),
     )
-    assertEquals(3, timeline.readAnchorIndex)
+    assertEquals(2, timeline.readAnchorIndex)
     assertEquals(0, timeline.latestContentIndex)
     assertEquals("user-1", timeline.latestUserMessageId)
   }
@@ -277,8 +330,8 @@ class ChatTimelineTest {
         "message:assistant-1",
         "system-notice:13:4",
         "system-notice:12:3",
-        "system-notice:11:2",
-        "system-notice:10:1",
+        "divider:gateway-restart:11:2",
+        "resumed:10:1",
         "message:user-1",
       ),
       timeline.items.map(::chatTimelineItemKey),
@@ -286,15 +339,83 @@ class ChatTimelineTest {
     val notices = timeline.items.filterIsInstance<ChatTimelineItem.SystemNotice>().asReversed()
     assertEquals(
       listOf(
-        "System · restart recovery" to
-          "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
-        "System · gateway restarted" to "Gateway restarted during update.",
         "System" to "Keep the raw fallback copy.",
         "System" to "Exact matching matters.",
       ),
       notices.map { it.label to it.body },
     )
+    val restart = timeline.items.filterIsInstance<ChatTimelineItem.SystemDivider>().first()
+    assertEquals("Gateway restarted" to "Gateway restarted during update.", restart.label to restart.secondary)
     assertEquals("user-1", timeline.latestUserMessageId)
+  }
+
+  @Test
+  fun claudeHarnessContextIsHiddenButOtherInternalSystemNoticesRemain() {
+    val messages =
+      listOf(
+        textMessage(id = "user-1", role = "user", text = "before"),
+        textMessage(
+          id = "harness",
+          role = "user",
+          text = "[System] This session is being continued from a previous conversation that ran out of context.",
+        ).copy(
+          timestampMs = 10L,
+          provenance = ChatMessageProvenance("internal_system", "cli_harness_context"),
+        ),
+        textMessage(id = "restart", role = "user", text = "[System] Gateway restarted.")
+          .copy(
+            timestampMs = 11L,
+            provenance = ChatMessageProvenance("internal_system", "restart-sentinel"),
+          ),
+        textMessage(id = "assistant-1", role = "assistant", text = "after"),
+      )
+
+    val timeline =
+      prepareChatHistory(messages, "agent:main:main", mainSessionKey = "agent:main:main").buildTimeline(
+        pendingRunCount = 0,
+        pendingToolCalls = emptyList(),
+        streamingAssistantText = null,
+      )
+
+    assertEquals(
+      listOf(
+        "message:assistant-1",
+        "divider:gateway-restart:11:2",
+        "message:user-1",
+      ),
+      timeline.items.map(::chatTimelineItemKey),
+    )
+    val restart = timeline.items.filterIsInstance<ChatTimelineItem.SystemDivider>().single()
+    assertEquals("Gateway restarted" to null, restart.label to restart.secondary)
+  }
+
+  @Test
+  fun hiddenHarnessContextKeepsCompletedWorkBoundaryBetweenTextReplies() {
+    val messages =
+      listOf(
+        textMessage(id = "q-1", role = "user", text = "summarize the release"),
+        textMessage(id = "reply-1", role = "assistant", text = "First imported reply."),
+        textMessage(
+          id = "harness",
+          role = "user",
+          text = "[System] This session is being continued from a previous conversation that ran out of context.",
+        ).copy(
+          timestampMs = 10L,
+          provenance = ChatMessageProvenance("internal_system", "cli_harness_context"),
+        ),
+        textMessage(id = "reply-2", role = "assistant", text = "Second imported reply."),
+      )
+
+    val items =
+      prepareChatHistory(messages, "agent:main:main", mainSessionKey = "agent:main:main")
+        .buildTimeline(0, emptyList(), null)
+        .items
+
+    assertTrue(items.none { it is ChatTimelineItem.WorkedSummary })
+    assertEquals(
+      listOf("message:reply-2", "message:reply-1", "message:q-1"),
+      items.map(::chatTimelineItemKey),
+    )
   }
 
   @Test
@@ -379,6 +500,32 @@ class ChatTimelineTest {
   }
 
   @Test
+  fun modelChangesAppearOnceAsDividersInsteadOfReplies() {
+    fun change(
+      id: String,
+      from: String?,
+      to: String?,
+      phase: String? = null,
+    ) = textMessage(id = id, role = "assistant", text = "Model notice $id").copy(entryId = id, deliveryMirror = ChatDeliveryMirror("model-fallback", phase, from, to))
+    val items =
+      prepareChatHistory(
+        listOf(
+          change("model", "openai/gpt-4.1", "anthropic/claude-sonnet-4.5"),
+          change("route", "openai/gpt-4.1", "openrouter/gpt-4.1"),
+          change("back", "anthropic/claude-sonnet-4.5", "openai/gpt-4.1", "restored"),
+          change("speed", null, null, "speed"),
+        ),
+        "agent:main:main",
+        mainSessionKey = "agent:main:main",
+      ).buildTimeline(0, emptyList(), null).items.reversed()
+    assertEquals(
+      listOf("Switched to claude-sonnet-4.5", "Switched to ${providerDisplayName("openrouter")}", "Back to gpt-4.1"),
+      items.filterIsInstance<ChatTimelineItem.SystemDivider>().map { it.label },
+    )
+    assertEquals(listOf("Model notice speed"), items.filterIsInstance<ChatTimelineItem.SystemNotice>().map { it.body })
+  }
+
+  @Test
   fun compactionMetricsRequireFiniteDecreasingTokenCounts() {
     val markers =
       listOf(
@@ -410,25 +557,24 @@ class ChatTimelineTest {
   }
 
   @Test
-  fun finishedTurnRecapUsesNewestSlotWithoutChangingReaderAnchorRow() {
-    val user = textMessage(id = "user-1", role = "user", text = "hello")
-    val assistant = textMessage(id = "assistant-1", role = "assistant", text = "done")
-    val timeline =
-      prepareChatHistory(listOf(user, assistant), "agent:main:main", mainSessionKey = "agent:main:main").buildTimeline(
-        pendingRunCount = 0,
-        pendingToolCalls = emptyList(),
-        streamingAssistantText = null,
-      )
+  fun workInProgressUsesOneLineUntilTheReplyArrives() {
+    val user = textMessage(id = "user-1", role = "user", text = "next")
+    val history = prepareChatHistory(listOf(user), "agent:main:main", mainSessionKey = "agent:main:main")
+    val tool = ChatPendingToolCall(toolCallId = "tool-1", name = "read", startedAtMs = 1000L)
 
-    val withRecap = timeline.withTurnRecap(TurnRecap(runtimeMs = 2_000L, outputTokens = 10L))
+    fun rows(
+      stream: String? = null,
+      complete: Boolean,
+    ) = history.buildTimeline(1, listOf(tool.copy(isComplete = complete)), stream).items
 
-    assertEquals(
-      listOf("turn-recap", "message:assistant-1", "message:user-1"),
-      withRecap.items.map(::chatTimelineItemKey),
-    )
-    assertEquals(0, withRecap.latestContentIndex)
-    assertEquals(2, withRecap.readAnchorIndex)
-    assertEquals("user-1", withRecap.latestUserMessageId)
+    listOf(false, true).forEach { complete ->
+      val working = rows(complete = complete)
+      assertEquals(listOf("tools:user-1", "message:user-1"), working.map(::chatTimelineItemKey))
+      assertTrue((working.first() as ChatTimelineItem.ToolActivity).live)
+    }
+    val replying = rows(stream = "The first line", complete = true)
+    assertEquals(listOf("stream", "tools:user-1", "message:user-1"), replying.map(::chatTimelineItemKey))
+    assertEquals(false, (replying[1] as ChatTimelineItem.ToolActivity).live)
   }
 
   @Test
@@ -652,4 +798,27 @@ class ChatTimelineTest {
       content = listOf(ChatMessageContent(type = "text", text = text)),
       timestampMs = null,
     )
+
+  @Test
+  fun nodePermissionStaysInItsTurnUntilThePersonAnswers() {
+    val details = Json.parseToJsonElement("""{"permissionMissing":{"nodeId":"mac","nodeName":"Workshop","command":"screen.snapshot","capabilities":["screenRecording"],"state":"denied"}}""")
+    val permission = checkNotNull(parseChatNodePermission(details))
+    val refused =
+      listOf(
+        ChatMessage(id = "ask", role = "user", content = listOf(ChatMessageContent(text = "Take a screenshot")), timestampMs = 1),
+        ChatMessage(
+          id = "refused",
+          role = "toolResult",
+          content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("call", "computer", null, "blocked", true, nodePermission = permission))),
+          timestampMs = 2,
+        ),
+      )
+
+    fun shown(messages: List<ChatMessage>): List<String?> {
+      val items = prepareChatHistory(messages, "main", "main").buildTimeline(0, emptyList(), null).items
+      return items.filterIsInstance<ChatTimelineItem.NodePermission>().map { it.permission.nodeName }
+    }
+    assertEquals(listOf("Workshop"), shown(refused))
+    assertEquals(emptyList<String>(), shown(refused + ChatMessage(id = "again", role = "user", content = listOf(ChatMessageContent(text = "I allowed it")), timestampMs = 3)))
+  }
 }

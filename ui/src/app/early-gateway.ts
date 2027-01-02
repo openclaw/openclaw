@@ -31,22 +31,7 @@ export function startEarlyApplicationGateway(
   }
   if (isNewSession) {
     const transport = GatewayBrowserClient.preconnect(settings.gatewayUrl);
-    if (!transport) {
-      return undefined;
-    }
-    const href = window.location.href;
-    return {
-      transport: {
-        client: transport.client,
-        adopt(options) {
-          if (window.location.href !== href) {
-            transport.client.stop();
-            return null;
-          }
-          return transport.adopt(options);
-        },
-      },
-    };
+    return transport && { transport };
   }
   const route = sessionRefFromPath(applicationLocation.pathname, basePath);
   if (route?.kind !== "literal") {
@@ -85,6 +70,7 @@ export function startEarlyApplicationGateway(
   const transport = new EarlyGateway(
     {
       ...connection,
+      chatTimeouts: initial.chatTimeoutsFor(connection.url),
       clientName: "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,

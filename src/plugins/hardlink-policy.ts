@@ -10,16 +10,17 @@ function isNixStorePluginRoot(rootDir: string): boolean {
   return rootRealPath === NIX_STORE_ROOT || rootRealPath.startsWith(`${NIX_STORE_ROOT}/`);
 }
 
+export function isTrustedNixStorePluginRoot(params: {
+  rootDir: string;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  return resolveIsNixMode(params.env) && isNixStorePluginRoot(params.rootDir);
+}
+
 export function shouldRejectHardlinkedPluginFiles(params: {
   origin: PluginOrigin;
   rootDir: string;
   env?: NodeJS.ProcessEnv;
 }): boolean {
-  if (params.origin === "bundled") {
-    return false;
-  }
-  if (resolveIsNixMode(params.env) && isNixStorePluginRoot(params.rootDir)) {
-    return false;
-  }
-  return true;
+  return params.origin !== "bundled" && !isTrustedNixStorePluginRoot(params);
 }

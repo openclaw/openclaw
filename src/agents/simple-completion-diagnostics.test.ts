@@ -16,6 +16,7 @@ import {
   startDiagnosticStabilityRecorder,
   stopDiagnosticStabilityRecorder,
 } from "../logging/diagnostic-stability.js";
+import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { createUsageFixture } from "./test-helpers/usage-fixtures.js";
@@ -83,7 +84,7 @@ it("does not serialize prompts for the default activity and stability listeners"
   expect(stringify.mock.calls.filter(([value]) => value === messages)).toHaveLength(0);
 });
 
-it.each(["success", "returned-error", "throw"] as const)(
+it.each(["success", "reasoning-only", "returned-error", "throw"] as const)(
   "records one %s request lifecycle without duplicate usage",
   async (outcome) => {
     const events: DiagnosticEventPayload[] = [];
@@ -91,6 +92,11 @@ it.each(["success", "returned-error", "throw"] as const)(
     const error = new Error("provider unavailable");
     if (outcome === "throw") {
       completeSimple.mockRejectedValue(error);
+    } else if (outcome === "reasoning-only") {
+      completeSimple.mockResolvedValue({
+        ...assistant,
+        content: [{ type: "thinking", thinking: "analysis" }],
+      });
     } else {
       completeSimple.mockResolvedValue(
         outcome === "success"
@@ -98,11 +104,29 @@ it.each(["success", "returned-error", "throw"] as const)(
           : { ...assistant, stopReason: "error", errorMessage: error.message },
       );
     }
-    const pending = complete();
+    const pending = runWithAiTransportHost(createAiTransportHost(), () =>
+      runHostPreparedIsolatedCompletion({
+        agentId: "main",
+        agentDir: ".",
+        workspaceDir: ".",
+        config: {},
+        provider: model.provider,
+        modelId: model.id,
+        authorization: {
+          owner: "host",
+          model,
+          auth: { apiKey: "synthetic", source: "test", mode: "api-key" },
+        },
+        purpose: "session-activity-summary",
+        systemPrompt: "Summarize",
+        prompt: "Synthetic conversation",
+        timeoutMs: 20_000,
+      }),
+    );
     if (outcome === "throw") {
       await expect(pending).rejects.toBe(error);
     } else {
-      await expect(pending).resolves.toMatchObject({ role: "assistant" });
+      await expect(pending).resolves.toMatchObject({ assistant: { role: "assistant" } });
     }
     await waitForDiagnosticEventsDrained();
     const calls = events.filter(
@@ -111,13 +135,24 @@ it.each(["success", "returned-error", "throw"] as const)(
         event.type === "model.call.completed" ||
         event.type === "model.call.error",
     );
+    if (outcome === "success" || outcome === "reasoning-only") {
+      expect(calls[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
+      expect(calls[1]).not.toHaveProperty("generationDurationMs");
+      expect(calls[1]).not.toHaveProperty("timeToFirstTokenMs");
+    }
     expect(calls.map((event) => event.type)).toEqual([
       "model.call.started",
-      outcome === "success" ? "model.call.completed" : "model.call.error",
+      outcome === "success" || outcome === "reasoning-only"
+        ? "model.call.completed"
+        : "model.call.error",
     ]);
     expect(calls).toMatchObject([
       { provider: "test", model: "test-model", observationUnit: "request" },
-      { callId: calls[0]?.callId, durationMs: expect.any(Number) },
+      {
+        callId: calls[0]?.callId,
+        durationMs: expect.any(Number),
+        purpose: "session-activity-summary",
+      },
     ]);
     expect(events.filter((event) => event.type === "model.usage")).toEqual([]);
     expect(activityByRunId.size).toBe(0);

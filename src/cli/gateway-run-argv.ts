@@ -8,6 +8,7 @@ import {
   WINDOWS_TASK_SUPERVISOR_FLAG,
 } from "../daemon/windows-task-supervisor-contract.js";
 import {
+  FLAG_TERMINATOR,
   consumeKnownOptionToken,
   consumeRootCommandOptionToken,
   getCommandArgsWithRootOptions,
@@ -22,7 +23,7 @@ export function shouldPreserveGatewayProcessArgv(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   return (
-    platform === "linux" &&
+    (platform === "linux" || platform === "darwin") &&
     isForegroundGatewayRunArgv(argv) &&
     !argv.slice(2).some((arg) => /^--(?:token|password)(?:=|$)/u.test(arg))
   );
@@ -30,6 +31,33 @@ export function shouldPreserveGatewayProcessArgv(
 
 export function consumeGatewayRunOptionToken(args: ReadonlyArray<string>, index: number): number {
   return consumeKnownOptionToken(args, index, GATEWAY_RUN_BOOLEAN_FLAGS, GATEWAY_RUN_VALUE_FLAGS);
+}
+
+export function withoutGatewayRunReset(args: ReadonlyArray<string>): string[] {
+  const kept: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === FLAG_TERMINATOR) {
+      kept.push(...args.slice(index));
+      break;
+    }
+    if (arg === "--reset") {
+      continue;
+    }
+    const consumed =
+      consumeRootCommandOptionToken(args, index) ||
+      consumeKnownOptionToken(
+        args,
+        index,
+        GATEWAY_RUN_BOOLEAN_FLAGS,
+        GATEWAY_RUN_VALUE_FLAGS,
+        "command-path",
+      ) ||
+      1;
+    kept.push(...args.slice(index, index + consumed));
+    index += consumed - 1;
+  }
+  return kept;
 }
 
 export function consumeGatewayFastPathRootOptionToken(

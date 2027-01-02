@@ -346,11 +346,36 @@ try {
   const sourceGit = stat(env.GIT_DIR);
   // The payload consumes Git identity as well as bytes. Lifecycle hooks may refresh
   // index caches or hooksPath, but cannot change source membership or comparison refs.
-  function verifySource(entries = files) {
+  function verifySource(entries = files, { refreshIndex = false } = {}) {
     const currentGit = stat(env.GIT_DIR);
     if (!currentGit?.isDirectory() || currentGit.dev !== sourceGit.dev || currentGit.ino !== sourceGit.ino ||
         !stat(env.GIT_INDEX_FILE)?.isFile() || stat(path.join(env.GIT_DIR, "commondir")))
       fail("source Git owner mismatch");
+    if (refreshIndex) {
+      // Warm read-tree's stat cache without filter callbacks or attribute-file
+      // writes. Command-only overrides leave template and installer metadata intact.
+      const refreshEnv = { ...env, OPENCLAW_SOURCE_FILTER_COMMAND: "", OPENCLAW_SOURCE_FILTER_REQUIRED: "false" };
+      // The config subcommand alone treats GIT_CONFIG as a file selector.
+      delete refreshEnv.GIT_CONFIG;
+      const configured = spawnSync("git", ["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"],
+        { cwd, env: { ...refreshEnv, LC_ALL: "C" }, maxBuffer: 64 * 1024 * 1024 });
+      if (configured.error || configured.signal || (configured.status !== 0 && configured.status !== 1))
+        fail("source Git operation failed: " + JSON.stringify(gitFailure("filter-config", configured)));
+      if (!isUtf8(configured.stdout)) fail("unsupported non-UTF-8 Git filter metadata");
+      const drivers = [...new Set(configured.stdout.toString("utf8").split("\0").filter(Boolean)
+        .map(key => key.slice(0, key.lastIndexOf("."))))];
+      // --config-env preserves equals signs inside valid driver names.
+      const overrides = drivers.flatMap(driver => [
+        "--config-env=" + driver + ".clean=OPENCLAW_SOURCE_FILTER_COMMAND",
+        "--config-env=" + driver + ".process=OPENCLAW_SOURCE_FILTER_COMMAND",
+        "--config-env=" + driver + ".required=OPENCLAW_SOURCE_FILTER_REQUIRED",
+      ]);
+      const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...overrides, "update-index", "--refresh"],
+        { cwd, env: refreshEnv, maxBuffer: 64 * 1024 * 1024 });
+      // Raw CRLF source may need an update after Git's normalization (exit 1).
+      if (result.error || result.signal || (result.status !== 0 && result.status !== 1))
+        fail("source Git operation failed: " + JSON.stringify(gitFailure("index-refresh", result)));
+    }
     for (const entry of entries) verify(entry);
     for (const file of deleted) {
       if (reachable(file) && stat(file)) fail("source deletion mismatch: " + file);
@@ -367,7 +392,8 @@ try {
       .split("\0").filter(file => file && !file.startsWith(path.basename(temporary) + "/"));
     if (extras.length) fail("unexpected source entry: " + extras[0]);
   }
-  verifySource(changed);
+  // Without an installer, finish fallible preparation before replacing native Git.
+  verifySource(changed, { refreshIndex: !selected.has("pnpm-lock.yaml") });
   // Publish Git identity only after verification; rejected source must retain
   // the prepared checkout revision for recovery. Renaming preserves its owner.
   // Boat reuses this transport checkout. Keep its exact Git owner, including
@@ -398,7 +424,7 @@ try {
       ? await runChild("bash", [installer], installEnv, ["inherit", 2, 2])
       : spawnSync("bash", [installer], { cwd, env: installEnv, stdio: ["inherit", 2, 2] });
     if (install.status !== 0) fail("selected-source frozen install failed; payload was not run");
-    verifySource();
+    verifySource(files, { refreshIndex: true });
   }
   process.stderr.write("[crabbox] verified source=" + expected.sourceSha + " tree=" + expected.tree + " carrier=" + expected.carrier + "\n");
   if (preserveGit) {

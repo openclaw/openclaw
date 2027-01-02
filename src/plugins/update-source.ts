@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { isDefaultClawHubBaseUrl } from "../infra/clawhub-client.js";
 import type { ClawHubTrustErrorCode } from "../infra/clawhub-install-trust.js";
 import {
   fetchClawHubPackageDetail,
@@ -10,6 +11,7 @@ import { unscopedPackageName } from "../infra/install-safe-path.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import {
   compareOpenClawReleaseVersions,
+  compareSemverStrings,
   isExactSemverVersion,
   isPrereleaseSemverVersion,
   isPrereleaseResolutionAllowed,
@@ -355,7 +357,9 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
     !parsed.version ||
     !exactVersion ||
     !probeClawHubVersion ||
-    probeClawHubVersion !== exactVersion
+    probeClawHubVersion !== exactVersion ||
+    !isDefaultClawHubBaseUrl(params.baseUrl) ||
+    !isDefaultClawHubBaseUrl()
   ) {
     return undefined;
   }
@@ -382,19 +386,6 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
   }
   const registryLine = selected === latest ? "latest" : "beta";
   return { packageName: parsed.name, registryLine, version };
-}
-
-export function formatChannelFallbackOutcomeSuffix(params: {
-  fallbackLabel: string | undefined;
-  fallbackSpec: string | undefined;
-  verb: "used" | "would use";
-  channel: "stable" | "beta";
-}): string {
-  if (!params.fallbackSpec) {
-    return "";
-  }
-  const target = params.fallbackLabel ?? `${params.channel} target`;
-  return ` (warning: ${params.channel} channel fallback ${params.verb} ${params.fallbackSpec} because ${target} could not be used).`;
 }
 
 export function resolveNpmSpecPackageName(spec: string | undefined): string | undefined {
@@ -456,6 +447,21 @@ function resolveUnpinnedOfficialReleaseSpec(params: {
   return order !== null && order <= 0 ? official.raw : undefined;
 }
 
+function resolveReplacedOfficialSpec(
+  recordSpec: string | undefined,
+  official?: { npmSpec: string; replacedNpmVersions?: string[] },
+): string | undefined {
+  const recorded = resolveExactNpmSpecVersion(recordSpec);
+  const target = resolveExactNpmSpecVersion(official?.npmSpec);
+  return recorded &&
+    target &&
+    official?.replacedNpmVersions?.includes(recorded) &&
+    resolveNpmSpecPackageName(recordSpec) === resolveNpmSpecPackageName(official.npmSpec) &&
+    compareSemverStrings(recorded, target) === -1
+    ? official.npmSpec
+    : undefined;
+}
+
 export function resolveNpmUpdateTarget(params: {
   record: PluginInstallRecord;
   trustedOfficialInstall?: ReturnType<
@@ -481,6 +487,7 @@ export function resolveNpmUpdateTarget(params: {
     params.specOverride ??
     stableSpec ??
     (official?.replacementPluginId || official?.replaceNpmPackage ? official.npmSpec : undefined) ??
+    resolveReplacedOfficialSpec(params.record.spec, official) ??
     resolveUnpinnedOfficialReleaseSpec({
       spec: params.record.spec,
       officialSpec: official?.npmSpec,
@@ -524,7 +531,7 @@ export async function resolveClawHubUpdateSpecs(params: {
   installSpec?: string;
   recordSpec?: string;
   fallbackSpec?: string;
-  fallbackLabel?: string;
+  channelSelectedTag?: "beta";
   minimumStableVersion?: string;
 }> {
   const clawhubPackage =

@@ -81,9 +81,15 @@ it.each([
   ],
   ["unterminated final line deletion", "first\nlast", "@@\n first\n-last", "first\n"],
   ["context insertion", "a\nanchor  \nz\n", "@@ anchor\n+inserted", "a\nanchor  \ninserted\nz\n"],
+  ["implicit blank context", "a\n\nz\n", " \n+inserted", "a\n\ninserted\nz\n"],
+  ["implicit whitespace context", "a\n  \nz\n", "   \n+inserted", "a\n  \ninserted\nz\n"],
+  ["separator before explicit hunk", "a\nz\n", " \n@@\n a\n+inserted", "a\ninserted\nz\n"],
+  ["bare tab resets leading blank context", "a\n\nz\n", " \n\t\n+x", "a\n\nz\nx\n"],
+  ["implicit blank context after bare tab", "a\n\nz\n", "\t\n \n+inserted", "a\n\ninserted\nz\n"],
   ["source-coordinate insertions", "a\nb\nc\n", "@@ a\n+x\n@@ b\n+y", "a\nx\nb\ny\nc\n"],
   ["EOF insertion", "line1\n", "@@\n+line2\n*** End of File", "line1\nline2\n"],
   ["unterminated EOF insertion", "line1", "@@\n+line2\n*** End of File", "line1\nline2"],
+  ["trailing blank fallback", "a\n", "@@\n-a\n+b\n \n*** End of File", "b\n"],
   [
     "literal replacement in tab block",
     "def f():\n\tif x:\n\t\ta()\n\t\told\n\t\tb()\n\tend\n",
@@ -98,6 +104,18 @@ it.each([
   ],
 ])("preserves update bytes: %s", async (_case, initial, changes, expected) => {
   expect(await runUpdate(initial, changes)).toBe(expected);
+});
+
+it("rejects an implicit insertion when its blank context is missing", async () => {
+  await expect(runUpdate("a\nz\n", " \n+inserted")).rejects.toThrow(
+    /Failed to find expected lines/,
+  );
+});
+
+it("reports an unexpected line directly when an invalid line follows leading spaces", async () => {
+  await expect(runUpdate("a\n\nz\n", " \nfoo\n+x")).rejects.toThrow(
+    /Unexpected line found in update hunk: 'foo'/,
+  );
 });
 
 it("changes only the requested typography in a hunk with mixed context spellings", async () => {
@@ -155,6 +173,26 @@ it.each([
   }
 });
 
+it.each([
+  ["replacement", "@@\n-\n+total,12"],
+  ["context insertion", "@@\n \n+total,12"],
+  ["deletion", "@@\n-"],
+  ["anchored replacement", "@@ anchor\n-\n+total,12"],
+])("rejects a missing sole blank line for %s", async (_case, hunk) => {
+  for (const initial of ["anchor\nbooks,12\n", "anchor\nbooks,12"]) {
+    for (const eof of ["", "\n*** End of File"]) {
+      const memory = createMemoryPatchSandbox({ "source.txt": initial });
+      const patch = `*** Begin Patch\n*** Update File: source.txt\n${hunk}${eof}\n*** End Patch`;
+
+      await expect(applyPatch(patch, memory.options)).rejects.toThrow(
+        /Failed to find expected lines/,
+      );
+      expect(memory.writeFile).not.toHaveBeenCalled();
+      expect(memory.files.get("/sandbox/source.txt")).toBe(initial);
+    }
+  }
+});
+
 it("applies a real deletion of the sole blank line", async () => {
   const memory = createMemoryPatchSandbox({ "source.txt": "\n" });
   const patch = "*** Begin Patch\n*** Update File: source.txt\n@@\n-\n*** End Patch";
@@ -164,6 +202,36 @@ it("applies a real deletion of the sole blank line", async () => {
   expect(result.details.summary.modified).toEqual(["source.txt"]);
   expect(memory.files.get("/sandbox/source.txt")).toBe("");
   expect(memory.writeFile).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [
+    "mid-file deleted blank line",
+    "const a = 1;\nconst b = 2;\n",
+    "@@\n const a = 1;\n-\n+const x = 99;",
+  ],
+  [
+    "mid-file trailing blank context line",
+    "const a = 1;\nconst b = 2;\n",
+    "@@\n-const a = 1;\n+const a = 2;\n ",
+  ],
+  [
+    "EOF deleted blank line",
+    "const a = 1;\n",
+    "@@\n const a = 1;\n-\n+const x = 99;\n*** End of File",
+  ],
+  [
+    "EOF blank context line without trailing newline",
+    "const a = 1;",
+    "@@\n-const a = 1;\n+const a = 2;\n \n*** End of File",
+  ],
+])("rejects missing trailing blank line for %s", async (_case, initial, hunk) => {
+  const memory = createMemoryPatchSandbox({ "source.txt": initial });
+  const patch = `*** Begin Patch\n*** Update File: source.txt\n${hunk}\n*** End Patch`;
+
+  await expect(applyPatch(patch, memory.options)).rejects.toThrow(/Failed to find expected lines/);
+  expect(memory.writeFile).not.toHaveBeenCalled();
+  expect(memory.files.get("/sandbox/source.txt")).toBe(initial);
 });
 
 it("applies a hunk larger than the engine's call argument limit", async () => {

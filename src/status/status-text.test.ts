@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createOAuthRefreshCredential } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import {
   beginPromptCacheObservation,
   completePromptCacheObservation,
@@ -10,10 +11,12 @@ import {
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
 } from "../agents/model-profile-thinking.test-support.js";
+import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
 import * as builtInProfiles from "../agents/model-profiles/built-in.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import * as modelsConfig from "../agents/models-config-state.js";
 import * as preparedCatalog from "../agents/prepared-model-catalog.js";
+import { bindPreparedModelRuntimeAuth } from "../agents/prepared-model-runtime-auth.js";
 import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
@@ -26,12 +29,15 @@ import {
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
+  appendTranscriptEvent,
   appendTranscriptMessageSync,
   loadSessionEntryReadOnly,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "../config/sessions/session-entry-projection.js";
+import { projectSessionUsageSnapshot } from "../config/sessions/session-entry-usage.js";
 import {
   SessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,
@@ -53,6 +59,7 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import * as pluginRuntime from "../plugins/runtime.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
@@ -62,19 +69,6 @@ import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.
 import { buildStatusText, buildStatusReplyParts } from "./status-text.js";
 
 const mocks = vi.hoisted(() => ({ cost: vi.fn(), usage: vi.fn() }));
-vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
 vi.mock(import("../infra/session-cost-usage.js"), async (original) => ({
   ...(await original()),
   loadSessionCostSummariesFromCache: mocks.cost,
@@ -184,14 +178,270 @@ describe("prepared status", () => {
     await state.cleanup();
   });
 
+  it("shows queue details for a zero debounce override", async () => {
+    await expectText(
+      prepared({ sessionEntry: entry({ queueMode: "collect", queueDebounceMs: 0, queueCap: 5 }) }),
+      ["debounce 0ms", "cap 5"],
+    );
+  });
+
+  it.each([{}, { queueDebounceMs: null, queueCap: null, queueDrop: null }])(
+    "shows a plain collect queue line without option overrides: %j",
+    async (fields) => {
+      const sessionEntry = entry({ queueMode: "collect" });
+      Object.assign(sessionEntry, fields);
+      const { text } = await prepared({ sessionEntry });
+      expect(text.split("\n")).toContain("🪢 Queue: collect");
+    },
+  );
+
+  it("renders session status without a configured model", async () => {
+    const cfg = {};
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [], routeVariants: [] },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+
+    await expectText(
+      render({
+        cfg,
+        provider: "",
+        model: "",
+        modelAuthOverride: undefined,
+        activeModelAuthOverride: undefined,
+      }),
+      ["Session: agent:main:main"],
+      ["🔑 Auth:"],
+    );
+  });
+
+  it.each([undefined, "auto"])(
+    "honors named profile config and per-agent auto in status (%s)",
+    async (agentProfile) => {
+      const config = {
+        agents: {
+          defaults: { modelProfile: "unknown/missing" },
+          entries: { main: { modelProfile: agentProfile } },
+        },
+      };
+      const input = {
+        cfg: config,
+        provider: "fixture",
+        model: "model",
+        thinkingCatalog: [{ provider: "fixture", id: "model", reasoning: true }],
+        resolvedThinkLevel: "low" as const,
+        thinkingExplicit: true,
+      };
+      // An explicit level cannot hide a profile that execution would reject.
+      const execute = () =>
+        profileSelection.prepareCandidateModelProfile({
+          config,
+          agentId: "main",
+          provider: "fixture",
+          modelId: "model",
+          wireModelId: "model",
+          runtime: "openclaw",
+        });
+      if (agentProfile === undefined) {
+        expect(execute).toThrow("Unknown profile: unknown/missing");
+        await expect(prepared(input)).rejects.toThrow("Unknown profile: unknown/missing");
+      } else {
+        expect(execute().modelProfile.resolved.profileId).toBe("openclaw/base");
+        await expect(prepared(input)).resolves.toHaveProperty(
+          "text",
+          expect.stringContaining("think low"),
+        );
+      }
+    },
+  );
+
+  it.each([undefined, "low"] as const)(
+    "preserves a counted model's named profile default and explicit thinking (%s)",
+    async (resolvedThinkLevel) => {
+      await expectText(
+        render({
+          cfg: { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } },
+          provider: "zai",
+          model: "glm-5.2",
+          thinkingCatalog: [
+            { provider: "zai", id: "glm-5.2", reasoning: true, parameterCount: 25_000_000_000 },
+          ],
+          resolvedThinkLevel,
+          thinkingExplicit: resolvedThinkLevel !== undefined,
+        }),
+        [`think ${resolvedThinkLevel ?? "max"}`],
+        ["think off"],
+      );
+    },
+  );
+
   it.each([
-    { marked: true, expected: "medium (requested high; clamped)" },
+    { name: "pending Anthropic transport", provider: "anthropic", model: "claude-sonnet-4-6" },
+    { name: "pending OpenAI transport", provider: "openai", model: "gpt-4o" },
+    { name: "another runtime row", provider: "openai", model: "gpt-4o", rowRuntime: "claude-cli" },
+    { name: "concrete native model", provider: "openai", model: "gpt-5.4", rowRuntime: "codex" },
+    {
+      name: "incompatible concrete native model",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      rowRuntime: "codex",
+      error: "Explicit profile does not apply",
+    },
+    {
+      name: "unknown profile on concrete native model",
+      provider: "openai",
+      model: "gpt-5.4",
+      rowRuntime: "codex",
+      profile: "unknown/missing",
+      error: "Unknown profile: unknown/missing",
+    },
+    {
+      name: "unknown profile before native identity",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      profile: "unknown/missing",
+    },
+    {
+      name: "unknown profile before OpenAI native identity",
+      provider: "openai",
+      model: "gpt-5.4",
+      profile: "unknown/missing",
+    },
+    {
+      name: "incompatible embedded model without a catalog row",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      runtime: "openclaw",
+      error: "Explicit profile does not apply",
+    },
+  ])(
+    "validates named status profiles only against concrete native identity: $name",
+    async (fixture) => {
+      const result = prepared({
+        cfg: { agents: { defaults: { modelProfile: fixture.profile ?? "openclaw/openai-gpt-5" } } },
+        provider: fixture.provider,
+        model: fixture.model,
+        resolvedHarness: fixture.runtime ?? "codex",
+        resolvedThinkLevel: "low",
+        thinkingExplicit: true,
+        thinkingCatalog: fixture.rowRuntime
+          ? [{ provider: fixture.provider, id: fixture.model, nativeRuntime: fixture.rowRuntime }]
+          : [],
+      });
+      if (fixture.error) {
+        await expect(result).rejects.toThrow(fixture.error);
+      } else {
+        await expect(result).resolves.toHaveProperty("text", expect.stringContaining("think low"));
+      }
+    },
+  );
+
+  it.each([
+    ["google", "gemini-3.5-flash", "openclaw", "medium", 1],
+    ["google", "gemini-3.5-flash", "google-gemini-cli", "low", 0],
+    ["meta", "muse-spark-1.3", "muse", "high", 1],
+    ["meta", "muse-spark-1.2", "openclaw", "high", 1],
+    ["meta", "muse-spark-1.2-preview", "openclaw", "low", 1],
+  ] as const)(
+    "prepares automatic reasoning only for applicable %s/%s profiles on %s",
+    async (provider, model, runtime, expected, preparations) => {
+      mocks.usage.mockResolvedValue(usageSummary(false));
+      const prepare = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+      const policy: PreparedThinkingPolicy = {
+        resolve: ({ modelProfileDefaultThinkingLevel }) => ({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: "low",
+          requestedDefaultLevel: modelProfileDefaultThinkingLevel,
+        }),
+      };
+      const row = {
+        provider,
+        id: model,
+        nativeRuntime: runtime === "openclaw" ? undefined : runtime,
+        reasoning: true,
+        [PREPARED_THINKING_POLICY]: policy,
+      };
+      const result = await prepared({
+        provider,
+        model,
+        resolvedHarness: runtime,
+        thinkingCatalog: [row],
+        thinkingExplicit: false,
+        resolvedThinkLevel: "low",
+      });
+      expect(result.text).toContain(`think ${expected}`);
+      expect(prepare).toHaveBeenCalledTimes(preparations);
+    },
+  );
+
+  it("still validates an agent's embedded profile on a native row", async () => {
+    mocks.usage.mockResolvedValue(usageSummary(false));
+    const provider = "google";
+    const model = "gemini-3.5-flash";
+    const nativeRuntime = "google-gemini-cli";
+    await expect(
+      prepared({
+        cfg: {
+          agents: { entries: { main: { modelProfile: "openclaw/google-gemini-3-5-flash" } } },
+        },
+        provider,
+        model,
+        resolvedHarness: nativeRuntime,
+        thinkingCatalog: [{ provider, id: model, nativeRuntime, reasoning: true }],
+      }),
+    ).rejects.toThrow("Explicit profile does not apply");
+  });
+
+  it("keeps native verbosity before and after provider registration", async () => {
+    const provider = "openai";
+    const model = "gpt-5.4-mini";
+    const hasDefault = builtInProfiles.hasBuiltInReasoningDefault;
+    vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockImplementation((id, runtime) =>
+      hasDefault(id === provider ? "google" : id, runtime),
+    );
+    const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
+    if (!policy?.resolveModelProfileClasses) {
+      throw new Error("Missing OpenAI model profile policy artifact");
+    }
+    const registry = createEmptyPluginRegistry();
+    registry.providers.push({
+      pluginId: provider,
+      source: "test",
+      provider: {
+        id: provider,
+        label: "OpenAI",
+        auth: [],
+        resolveModelProfileClasses: policy.resolveModelProfileClasses,
+      },
+    });
+    const activeRegistry = vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(null);
+    const status = () =>
+      prepared({
+        provider,
+        model,
+        resolvedHarness: "codex",
+        thinkingCatalog: [{ provider, id: model, nativeRuntime: "codex", reasoning: true }],
+        thinkingExplicit: false,
+        resolvedThinkLevel: "medium",
+      });
+    await expectText(status(), ["think medium", "text low"]);
+    activeRegistry.mockReturnValue(registry);
+    await expectText(status(), ["think medium", "text low"]);
+  });
+
+  it.each([
+    { marked: true, expected: "medium (profile prefers high)" },
+    { marked: true, excluded: true, expected: "off" },
     { marked: false, expected: "medium" },
     { marked: true, explicit: true, expected: "low" },
     { marked: true, configured: true, expected: "low" },
     { marked: true, session: true, expected: "low" },
   ])("renders the selected row's profile default and explicit precedence: %j", async (fixture) => {
     const original = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
+    if (fixture.excluded) {
+      original.compat = { ...original.compat, thinkingLevels: ["high"] };
+    }
     const row = fixture.marked ? original : structuredClone(original);
     const preparedModelProfile = prepareThinkingProfileFixture({
       provider: row.provider,
@@ -214,7 +464,10 @@ describe("prepared status", () => {
       ...(fixture.session ? { sessionEntry: entry({ thinkingLevel: "low" }) } : {}),
     });
     expect(result.text).toContain(`think ${fixture.expected}`);
-    if (!fixture.marked) {
+    expect(result.text.includes("profile prefers")).toBe(
+      fixture.expected.includes("profile prefers"),
+    );
+    if (!fixture.marked || fixture.excluded) {
       expect(result.text).not.toContain("requested high");
     }
     expect(prepare).toHaveBeenCalledTimes(
@@ -247,6 +500,262 @@ describe("prepared status", () => {
     } else {
       expect(text).not.toContain("Cost:");
     }
+  });
+
+  it.each([
+    { name: "admitted wire", nativeOnly: false, staleProfile: false, verbosity: "high" },
+    { name: "stale prepared wire", nativeOnly: false, staleProfile: true, verbosity: "high" },
+    { name: "unverified wire", nativeOnly: true, staleProfile: false, verbosity: "medium" },
+  ])("projects status verbosity for $name", async ({ nativeOnly, staleProfile, verbosity }) => {
+    const provider = "openai";
+    const model = "gpt-5.4-mini";
+    const wireModelId = model + "-wire";
+    const row = { provider, id: model, name: "Fixture" };
+    const cfg = {};
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: {
+        entries: [row],
+        routeVariants: [
+          { ...row, id: wireModelId, nativeRuntime: nativeOnly ? "codex" : undefined },
+        ],
+      },
+    });
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+    const readProviderPolicy = providerPolicySurface.resolveDirectBundledProviderPolicySurface;
+    vi.spyOn(providerPolicySurface, "resolveDirectBundledProviderPolicySurface").mockImplementation(
+      (providerId) => {
+        const policy = readProviderPolicy(providerId);
+        return providerId === provider
+          ? {
+              ...policy,
+              normalizeModelCatalogId: (context) =>
+                context.modelId === wireModelId
+                  ? model
+                  : (policy?.normalizeModelCatalogId?.(context) ?? null),
+            }
+          : policy;
+      },
+    );
+
+    const profile = (name: string, textVerbosity: "medium" | "high") => ({
+      apiVersion: "agentprofiles.io/v2",
+      kind: "AgentProfile",
+      metadata: { namespace: "fixture", name },
+      spec: {
+        common: { behavior: { chat: { defaults: { generation: { verbosity: textVerbosity } } } } },
+      },
+    });
+    const resolve = prepareOpenClawModelProfiles(
+      {
+        schemaVersion: 2,
+        profiles: [
+          profile("base", "medium"),
+          {
+            ...profile("wire", "high"),
+            extends: "fixture/base",
+            appliesTo: { modelIds: [{ exact: wireModelId }] },
+          },
+        ],
+        bindings: [{ profileId: "fixture/wire", selector: { canonicalModelId: model } }],
+      },
+      { fallbackProfileId: "fixture/base" },
+    );
+    const resolveProfile = vi
+      .spyOn(builtInProfiles, "resolveBuiltInModelProfile")
+      .mockImplementation((context) => resolve(context));
+    const prepare = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+    if (staleProfile) {
+      vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockReturnValue(true);
+      prepare.mockReturnValue({
+        modelProfile: resolve({
+          providerId: provider,
+          canonicalModelId: model,
+          wireModelId: model + "-stale",
+          runtime: "embedded",
+          task: "chat",
+        }),
+        policy: undefined,
+      });
+    }
+    const result = await prepared({
+      cfg,
+      provider,
+      model,
+      resolvedThinkLevel: "low",
+      thinkingExplicit: !staleProfile,
+    });
+    expect(prepare).toHaveBeenCalledTimes(staleProfile ? 1 : 0);
+    expect(resolveProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        canonicalModelId: model,
+        wireModelId: nativeOnly ? undefined : wireModelId,
+      }),
+      undefined,
+      expect.anything(),
+    );
+    expect(result.text).toContain("text " + verbosity);
+  });
+
+  it.each([
+    {
+      name: "a transcript model without a native row",
+      selectedRuntime: "codex",
+      displayedRuntime: "openclaw",
+      hasRecordedModel: false,
+      usesNamedProfile: true,
+      namedProfile: "openclaw/base",
+    },
+    {
+      name: "a native transcript model when the selected model has no native row",
+      selectedRuntime: "openclaw",
+      displayedRuntime: "codex",
+      hasRecordedModel: false,
+      usesNamedProfile: false,
+      namedProfile: "openclaw/openai-gpt-6-astra",
+    },
+    {
+      name: "a native transcript model when both models have native rows",
+      selectedRuntime: "codex",
+      displayedRuntime: "codex",
+      hasRecordedModel: false,
+      usesNamedProfile: true,
+      namedProfile: "openclaw/base",
+    },
+    {
+      name: "the recorded native fallback model",
+      selectedRuntime: "openclaw",
+      displayedRuntime: "codex",
+      hasRecordedModel: true,
+      usesNamedProfile: true,
+      namedProfile: "openclaw/base",
+    },
+  ])("preserves named native status profile selection for $name", async (fixture) => {
+    const provider = "openai";
+    const model = "gpt-6.3-astra";
+    const displayedModel = "gpt-6.2-sol";
+    vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync").mockResolvedValue({
+      modelProvider: provider,
+      model: displayedModel,
+      inputTokens: 10,
+      outputTokens: 2,
+    });
+    const resolveProfile = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile");
+    const result = await prepared({
+      cfg: { agents: { entries: { main: { modelProfile: fixture.namedProfile } } } },
+      provider,
+      model,
+      resolvedHarness: "codex",
+      sessionEntry: entry(
+        fixture.hasRecordedModel ? { modelProvider: provider, model: displayedModel } : {},
+      ),
+      includeTranscriptUsage: true,
+      thinkingCatalog: [
+        { provider, id: model, nativeRuntime: fixture.selectedRuntime },
+        { provider, id: displayedModel, nativeRuntime: fixture.displayedRuntime },
+      ],
+    });
+    expect(result.text).toContain("Runtime: OpenAI Codex");
+    expect(resolveProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: provider,
+        canonicalModelId: displayedModel,
+        runtime: "codex",
+        wireModelId: fixture.displayedRuntime === "codex" ? displayedModel : undefined,
+      }),
+      fixture.usesNamedProfile
+        ? expect.objectContaining({ agent: fixture.namedProfile })
+        : undefined,
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    { createPreparedCatalog: false, qualifyUsage: false },
+    { createPreparedCatalog: true, qualifyUsage: false },
+    { createPreparedCatalog: true, qualifyUsage: true },
+  ])(
+    "keeps the named native profile when transcript usage reports a catalog alias (%o)",
+    async ({ createPreparedCatalog, qualifyUsage }) => {
+      const provider = "openai";
+      const model = "gpt-5.4";
+      const alias = "gpt-5.4-codex";
+      const row = { provider, id: model, name: "GPT-5.4", nativeRuntime: "codex" };
+      const cfg = { agents: { entries: { main: { modelProfile: "openclaw/base" } } } };
+      if (createPreparedCatalog) {
+        const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+          modelCatalog: { entries: [row], routeVariants: [row] },
+        });
+        vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+      }
+      vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync").mockResolvedValue({
+        ...(qualifyUsage && { modelProvider: provider }),
+        model: alias,
+        inputTokens: 10,
+        outputTokens: 2,
+      });
+      const resolveProfile = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile");
+      const result = await prepared({
+        cfg,
+        provider,
+        model,
+        resolvedHarness: "codex",
+        sessionEntry: entry(),
+        includeTranscriptUsage: true,
+        thinkingCatalog: [row],
+      });
+      expect(result.text).not.toContain("text low");
+      expect(resolveProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: provider,
+          canonicalModelId: qualifyUsage ? provider + "/" + alias : alias,
+          runtime: "codex",
+          wireModelId: model,
+        }),
+        expect.objectContaining({ agent: "openclaw/base" }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it("preserves named GPT-5 verbosity when usage reports a different qualified native alias", async () => {
+    const provider = "openai";
+    const model = "gpt-5.4-mini";
+    const alias = "gpt-5.4-codex";
+    const wireModelId = "gpt-5.4";
+    const namedProfile = "openclaw/openai-gpt-5";
+    const row = { provider, id: model, name: "GPT-5.4 mini", nativeRuntime: "codex" };
+    const finalRow = { ...row, id: wireModelId, name: "GPT-5.4" };
+    const cfg = { agents: { entries: { main: { modelProfile: namedProfile } } } };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [row, finalRow], routeVariants: [row, finalRow] },
+    });
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+    vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync").mockResolvedValue({
+      modelProvider: provider,
+      model: alias,
+      inputTokens: 10,
+      outputTokens: 2,
+    });
+    const resolveProfile = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile");
+    const result = await prepared({
+      cfg,
+      provider,
+      model,
+      resolvedHarness: "codex",
+      sessionEntry: entry(),
+      includeTranscriptUsage: true,
+    });
+    expect(result.text).toContain("text low");
+    expect(resolveProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: provider,
+        canonicalModelId: provider + "/" + alias,
+        runtime: "codex",
+        wireModelId,
+      }),
+      expect.objectContaining({ agent: namedProfile }),
+      expect.anything(),
+    );
   });
 
   it.each([
@@ -496,7 +1005,7 @@ describe("prepared status", () => {
       name: "uses the selected row to clamp the requested default",
       owner: "captured",
       disablesHigh: true,
-      expected: "medium (requested high; clamped)",
+      expected: "medium (profile prefers high)",
     },
     {
       name: "uses the active owner for the selected alias and backing model",
@@ -834,6 +1343,222 @@ describe("prepared status", () => {
     }
   });
 
+  async function googleStatus(preparedCatalogAvailable = true) {
+    const cfg = {};
+    const model = { provider: "google", id: "gemini-4-neon", name: "Gemini" };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [model], routeVariants: [model] },
+    });
+    const plan = (access: string) =>
+      createOAuthRefreshCredential({
+        provider: "google",
+        subscriptionType: "google-ai-ultra",
+        access,
+        expires: Date.now() + 3_600_000,
+      });
+    const store = {
+      version: 1 as const,
+      profiles: {
+        "google:first": plan("first"),
+        "google:second": plan("second"),
+        "google:third": plan("third"),
+        "google:expired": { ...plan("expired"), expires: 1, refreshExpiresAt: 1 },
+        "google:key": { type: "api_key" as const, provider: "google", key: "test-key" },
+        "anthropic:last": createOAuthRefreshCredential({ provider: "anthropic" }),
+      },
+    };
+    if (preparedCatalogAvailable) {
+      bindPreparedModelRuntimeAuth(owner, { store });
+    } else {
+      await state.writeAuthProfiles(store);
+    }
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(
+      preparedCatalogAvailable ? owner : undefined,
+    );
+    return (profileId: string, source: "auto" | "user" = "user", patch: Partial<Entry> = {}) => {
+      const request = params({
+        cfg,
+        provider: model.provider,
+        model: model.id,
+        sessionEntry: entry({
+          modelProvider: model.provider,
+          model: model.id,
+          authProfileOverride: profileId,
+          authProfileOverrideSource: source,
+          ...patch,
+        }),
+      });
+      delete request.modelAuthOverride;
+      delete request.activeModelAuthOverride;
+      return buildStatusText(request);
+    };
+  }
+
+  it.each([true, false])(
+    "follows Google plan switches with prepared catalog %s",
+    async (available) => {
+      const status = await googleStatus(available);
+      const used = new Map([
+        ["google:second", 27],
+        ["google:third", 61],
+      ]);
+      mocks.usage.mockImplementation(async ({ requiredAuthProfileId }) => ({
+        updatedAt: Date.now(),
+        providers: [
+          {
+            provider: "google",
+            displayName: "Google",
+            windows: [
+              { label: "Monthly allowance", usedPercent: used.get(requiredAuthProfileId) ?? 100 },
+            ],
+          },
+        ],
+      }));
+      await expectText(status("google:second", "auto"), [
+        "oauth (google:second)",
+        "Monthly allowance 73% left",
+      ]);
+      await expectText(status("google:third"), [
+        "oauth (google:third)",
+        "Monthly allowance 39% left",
+      ]);
+    },
+  );
+
+  it("never borrows a Google plan allowance for a saved API key", async () => {
+    const status = await googleStatus();
+    mocks.usage.mockResolvedValue(usageSummary());
+    await expectText(status("google:key"), ["api-key (google:key)"], ["📊 Usage:"]);
+    expect(mocks.usage).not.toHaveBeenCalled();
+  });
+
+  it("labels proxy balances separately from the selected account's usage", async () => {
+    const profileId = "openrouter:work";
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { [profileId]: { type: "api_key", provider: "openrouter", key: "fixture" } },
+    });
+    const request = params({
+      provider: "openrouter",
+      model: "openai/gpt-4o",
+      sessionEntry: entry({ authProfileOverride: profileId, authProfileOverrideSource: "user" }),
+    });
+    delete request.modelAuthOverride;
+    delete request.activeModelAuthOverride;
+    mocks.usage.mockResolvedValue({
+      updatedAt: Date.now(),
+      providers: [
+        {
+          provider: "openrouter",
+          displayName: "OpenRouter",
+          usageSource: "provider",
+          windows: [{ label: "Credits", usedPercent: 25 }],
+        },
+      ],
+    });
+    await expectText(
+      buildStatusText(request),
+      ["api-key (openrouter:work)", "📊 Provider usage: Credits 75% left"],
+      ["📊 Usage:"],
+    );
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requiredAuthProfileId: profileId, allowProviderScopedUsage: true }),
+    );
+  });
+
+  it("does not look up a sibling key when the selected API key is missing", async () => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { "zai:other": { type: "api_key", provider: "zai", key: "test-key" } },
+    });
+    mocks.usage.mockResolvedValue(usageSummary());
+    const request = params({
+      provider: "zai",
+      model: "glm-5.3",
+      sessionEntry: entry({
+        authProfileOverride: "zai:missing",
+        authProfileOverrideSource: "user",
+      }),
+    });
+    delete request.modelAuthOverride;
+    delete request.activeModelAuthOverride;
+    await expectText(buildStatusText(request), [], ["zai:other", "📊 Usage:"]);
+    expect(mocks.usage).not.toHaveBeenCalled();
+    await expectText(buildStatusText({ ...request, sessionEntry: entry() }), [
+      "api-key (zai:other)",
+      "📊 Usage:",
+    ]);
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ providers: ["zai"], requiredAuthProfileId: "zai:other" }),
+    );
+  });
+
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ] as const)(
+    "keeps quota on Auth after a fallback reply with prepared catalog %s and explicit model %s",
+    async (available, explicitModel) => {
+      const status = await googleStatus(available);
+      mocks.usage.mockResolvedValue(usageSummary());
+      await expectText(
+        status("google:third", "user", {
+          ...(explicitModel ? { providerOverride: "google", modelOverride: "gemini-4-neon" } : {}),
+          modelProvider: "anthropic",
+          model: "claude-opus-4-6",
+          ...notice({
+            selectedModel: "google/gemini-4-neon",
+            activeModel: "anthropic/claude-opus-4-6",
+          }),
+        }),
+        ["Auth: oauth (google:third)", "Last reply: anthropic/claude-opus-4-6"],
+      );
+      expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ providers: ["google"], requiredAuthProfileId: "google:third" }),
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "does not borrow another allowance for an expired pin with prepared catalog %s",
+    async (available) => {
+      const status = await googleStatus(available);
+      mocks.usage.mockResolvedValue(usageSummary());
+      await expectText(
+        status("google:expired"),
+        ["Auth: google sign-in expired"],
+        ["google:first", "📊 Usage:"],
+      );
+      expect(mocks.usage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "distinguishes a missing pin from an expired automatic choice with prepared catalog %s",
+    async (available) => {
+      const status = await googleStatus(available);
+      mocks.usage.mockResolvedValue(usageSummary());
+      await expectText(status("google:missing"), [], ["google:first", "📊 Usage:"]);
+      expect(mocks.usage).not.toHaveBeenCalled();
+      await expectText(status("google:expired", "auto"), ["oauth (google:first)"]);
+      expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ providers: ["google"], requiredAuthProfileId: "google:first" }),
+      );
+    },
+  );
+
+  it("reports missing quota for a selected plan instead of trying another account", async () => {
+    const status = await googleStatus();
+    mocks.usage.mockResolvedValue(usageSummary(false));
+    await expectText(status("google:third"), [
+      "oauth (google:third)",
+      "quota unavailable for the selected account",
+    ]);
+    expect(mocks.usage).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["codex", "openclaw"] as const)("respects the %s usage binding", async (harness) => {
     mocks.usage.mockImplementation(async ({ providers, auth }) =>
       usageSummary(
@@ -959,6 +1684,44 @@ describe("prepared status", () => {
     );
   });
 
+  it.each([false, true])("keeps mixed cache coverage after reopen (clear=%s)", async (clear) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "mixed",
+      sessionKey: "agent:main:mixed",
+      storePath: state.statePath("status.sqlite"),
+    };
+    const usage = {
+      input: 50,
+      output: 4,
+      cacheRead: 90,
+      cacheWrite: 60,
+      cacheTelemetry: { state: "unavailable" as const },
+      cacheUnmeasuredInput: 100,
+    };
+    const committed = {
+      ...entry({ sessionId: target.sessionId }),
+      ...modelEntry(selected),
+      ...tokenUsage,
+      ...projectSessionUsageSnapshot(usage, undefined),
+    };
+    await replaceSessionEntry(target, committed);
+    await appendTranscriptMessage(target, { message: { role: "assistant", content: "ok", usage } });
+    await waitForSessionTranscriptProjection(target);
+    if (clear) {
+      await replaceSessionEntry(target, { ...committed, ...SESSION_RUN_USAGE_CLEAR_PATCH });
+    }
+    await closeOpenClawAgentDatabasesAsync(state.root);
+    const sessionEntry = loadSessionEntryReadOnly(target);
+    expect(sessionEntry).toBeDefined();
+    const read = vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync");
+    const { text } = await prepared({ ...target, sessionEntry, includeTranscriptUsage: true });
+    expect(read).toHaveBeenCalledTimes(clear ? 1 : 0);
+    expect(text).toContain("Tokens: 50 in / 4 out");
+    expect(text).toContain("Cache: 90% hit");
+  });
+
   it("uses the latest transcript until complete committed usage is available", async () => {
     const target = {
       agentId: "main",
@@ -1020,6 +1783,49 @@ describe("prepared status", () => {
     readUsage.mockClear();
     expect((await renderUsage(committed)).text).toContain("Tokens: 60 in / 6 out");
     expect(readUsage).not.toHaveBeenCalled();
+  });
+
+  it("does not restore a compacted cache sample from visible transcript history", async () => {
+    const target = {
+      agentId: "main",
+      sessionId: "status-usage-after-compaction",
+      sessionKey: "agent:main:status-usage-after-compaction",
+      storePath: state.statePath("status.sqlite"),
+    };
+    const sessionEntry = entry({ sessionId: target.sessionId, ...modelEntry(selected) });
+    await replaceSessionEntry(target, sessionEntry);
+    const read = async () => {
+      await waitForSessionTranscriptProjection(target);
+      return (
+        await prepared({
+          sessionEntry,
+          sessionKey: target.sessionKey,
+          storePath: target.storePath,
+          includeTranscriptUsage: true,
+        })
+      ).text;
+    };
+    const append = async (usage: { input: number; output: number; cacheRead?: number }) =>
+      await appendTranscriptMessage(target, {
+        message: { role: "assistant", content: "reply", usage },
+      });
+    setRuntimeConfigSnapshot({});
+    const old = await append({ input: 10, output: 2, cacheRead: 90 });
+    expect(await read()).toContain("90% hit");
+    expect(
+      await appendTranscriptEvent(target, {
+        type: "compaction",
+        id: "compact-usage",
+        parentId: old.messageId,
+        firstKeptEntryId: old.messageId,
+        timestamp: "2026-10-11T00:00:00.000Z",
+        summary: "Earlier context",
+        tokensBefore: 102,
+      }),
+    ).toBe(true);
+    expect(await read()).not.toContain("% hit");
+    await append({ input: 40, output: 6, cacheRead: 10 });
+    expect(await read()).toContain("20% hit");
   });
 
   it.each([
@@ -1128,7 +1934,7 @@ describe("prepared status", () => {
         thinkingCatalog: [...catalog, modelLimits(provider, model, 128_000)],
       },
     });
-    await expectText(parts.text, [`Model: ${label}`, `Fallback: ${fallback}`], ["45k/1.0m"]);
+    await expectText(parts.text, [`Model: ${label}`, `Last reply: ${fallback}`], ["45k/1.0m"]);
     expect(parts.text).toContain("Context: 45k/128k");
   });
 
@@ -1144,7 +1950,7 @@ describe("prepared status", () => {
     ["unmatched active notice", { entry: notice({ activeModel: "fallback/other-model" }) }],
     ["stale selected notice", { entry: notice({ selectedModel: "deepseek/older-model" }) }],
   ])("does not project terminal fallback for %s", async (_name, patch) => {
-    await expectText(terminal(patch), ["Context: 45k/1.0m"], [`Fallback: ${fallback}`]);
+    await expectText(terminal(patch), ["Context: 45k/1.0m"], [`Last reply: ${fallback}`]);
   });
 
   it.each([false, true])("caps the terminal window (choice=%s)", async (choice) => {
@@ -1159,7 +1965,7 @@ describe("prepared status", () => {
         entry: { providerOverride: selected.provider, modelOverride: selected.model },
         status: { ...active, thinkingCatalog: [catalog[0]!, activeLimits] },
       }),
-      [`Fallback: ${fallback}`, `Context: 45k/${choice ? "50k" : "96k"}`],
+      [`Last reply: ${fallback}`, `Context: 45k/${choice ? "50k" : "96k"}`],
     );
   });
 
@@ -1180,7 +1986,7 @@ describe("prepared status", () => {
           },
           status: { includeTranscriptUsage: true },
         }),
-        [`Fallback: ${activeModel}`],
+        [`Last reply: ${activeModel}`],
       );
     },
   );
@@ -1193,7 +1999,7 @@ describe("prepared status", () => {
       sessionId: "terminal-fallback",
     });
     const parts = await terminal({ entry: { totalTokens: undefined, contextBudgetStatus } });
-    await expectText(parts.text, [`Fallback: ${fallback}`, "128k"]);
+    await expectText(parts.text, [`Last reply: ${fallback}`, "128k"]);
     expect(parts.text.includes("64k")).toBe(matching);
   });
 
@@ -1215,7 +2021,7 @@ describe("prepared status", () => {
       }),
     });
     if (unavailable) {
-      expect((await result).text).not.toContain("Fallback:");
+      expect((await result).text).not.toContain("Last reply:");
     } else {
       await expect(result).rejects.toBe(error);
     }

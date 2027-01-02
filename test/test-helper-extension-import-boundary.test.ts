@@ -1,4 +1,3 @@
-// Test helper extension boundary tests enforce helper import boundaries.
 import { describe, expect, it } from "vitest";
 import { main } from "../scripts/check-test-helper-extension-import-boundary.mts";
 import { createCapturedIo } from "./helpers/captured-io.js";

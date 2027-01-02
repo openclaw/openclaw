@@ -11,6 +11,7 @@ import { buildAgentHookMemoryAudienceFields } from "../harness/hook-context.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
 import { admitCliRunParams } from "./run-admission.js";
+import { startCliPromptHook } from "./turn-admission.js";
 import type { RunCliAgentParams } from "./types.js";
 
 type HookRunner = NonNullable<ReturnType<typeof getGlobalHookRunner>>;
@@ -97,11 +98,25 @@ export async function runCliAuthorizedPromptBuild(params: {
     return undefined;
   }
   const { invalidatedReason } = params;
+  const messages = await params.messages().catch((error: unknown) => {
+    cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);
+    return undefined;
+  });
+  if (!messages) {
+    return undefined;
+  }
+  if (
+    (admitted.beforePrompt || admitted.onCommandStart || admitted.replyOperation) &&
+    hookRunner.hasAuthorizedPromptBuildHooks(params.hookCtx)
+  ) {
+    await startCliPromptHook(admitted);
+    assertHostActive();
+  }
   try {
     return await hookRunner.runAuthorizedPromptBuild(
       {
         prompt: admitted.prompt,
-        messages: await params.messages(),
+        messages,
         continuity: {
           state: invalidatedReason ? "invalidated" : params.nativeSessionId ? "resumed" : "fresh",
           ...(invalidatedReason ? { invalidatedReason } : {}),

@@ -14,6 +14,7 @@ export function buildProgram(
   program.enablePositionalOptions();
   program.exitOverride((err) => {
     process.exitCode = err.exitCode;
+    err.name = "CommanderError";
     throw err;
   });
   const ctx = createProgramContext(prepared);

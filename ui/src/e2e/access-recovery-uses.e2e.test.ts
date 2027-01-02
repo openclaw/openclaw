@@ -41,6 +41,7 @@ suite.define(() => {
         const link = {
           linked: true,
           clawId: "12".repeat(16),
+          rootPub: "ed25519:root",
           hostname: "synthetic.claw.example",
           seq: 8,
           ownerDevices: [],
@@ -90,7 +91,12 @@ suite.define(() => {
               status: { state: "on" },
               owner: true,
               channel: "local_operator",
-              link: { linked: true, clawId: link.clawId, hostname: link.hostname },
+              link: {
+                linked: true,
+                clawId: link.clawId,
+                hostname: link.hostname,
+                rootPub: link.rootPub,
+              },
               services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
             },
             "openclawId.people": { link },
@@ -201,7 +207,9 @@ suite.define(() => {
           link: { ...ownerLink, seq: 9, recoveryUses: [use] },
         });
         await gateway.emitGatewayEvent("openclawId.people.changed", {});
-        await expect.poll(() => history.textContent()).toContain("Browser added: Firefox on Linux");
+        await expect
+          .poll(() => history.textContent())
+          .toContain("Browser set up: Firefox on Linux");
         expect(await history.locator("time").textContent()).toBe("Jan 15, 2027, 8:00:00 AM UTC");
         await page.locator("openclaw-sidebar-attention:visible .sidebar-issues-button").click();
         const notice = page.locator('[data-attention-kind="openClawIdRecoveryUse"]');
@@ -286,7 +294,7 @@ suite.define(() => {
           .getByRole("button", { name: "Dismiss Mira Example used a recovery kit" })
           .click();
         await expect.poll(() => notice.count()).toBe(0);
-        expect(await history.textContent()).toContain("Browser added: Firefox on Linux");
+        expect(await history.textContent()).toContain("Browser set up: Firefox on Linux");
         await page.locator("openclaw-sidebar-attention:visible .sidebar-issues-button").click();
         await capture("history-after-member-removal");
         expect(await surface.textContent()).toContain(

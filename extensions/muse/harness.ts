@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { ApprovalHandler, Session, Turn } from "@muse-code/sdk";
 import {
@@ -30,18 +31,17 @@ import {
   resolveExecApprovalsFromFile,
 } from "openclaw/plugin-sdk/exec-approvals-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { asDateTimestampMs, MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import {
-  appendSessionTranscriptMessagesByIdentity,
-  publishSessionTranscriptUpdateByIdentity,
-} from "openclaw/plugin-sdk/session-transcript-runtime";
+import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { consumeTurn } from "./src/events.js";
 import { MusePool, openMuseSession } from "./src/runtime.js";
 import { museTurnUsage } from "./src/usage.js";
 import { MuseCatalogReader } from "./src/verify-setup.js";
+import { museReplayMetadata, observeMuseViewCompleteness } from "./src/view-completeness.js";
 
 type MuseInputPart = Parameters<Session["sendUserTurn"]>[0]["input"][number];
 
@@ -191,7 +191,9 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           ? "allowAll"
           : "promptUnmatched";
       params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: workspace });
-      const lease = await pool.acquire(workspace, apiKey, readOnly);
+      const guidance = params.runtimePlan?.prompt.formatModelProfileInstructions?.("");
+      // One host per OpenClaw session: a stuck turn's force-close must not end its siblings.
+      const lease = await pool.acquire(workspace, apiKey, readOnly, undefined, params.sessionId);
       const { runtime } = lease;
       const compatibility = JSON.stringify([
         workspace,
@@ -199,18 +201,21 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         runtime.credentialIdentity,
         readOnly,
         approvalMode,
+        ...(guidance ? [createHash("sha256").update(guidance).digest("hex")] : []),
       ]);
       let session: Session | undefined;
       let turn: Turn | undefined;
       let forceCloseTimer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
       let aborted = false;
+      const stopped = new AbortController();
       let abortPromise: Promise<void> | undefined;
       let failure: unknown;
       let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
       const messages: AgentMessage[] = [];
       const tokenUsage: unknown[] = [];
       let text = "";
+      let nativeViewIncomplete = false;
       let lastToolError: AgentHarnessAttemptResult["lastToolError"];
       let assistantTranscriptOwned = false;
       const lifecycle = createAgentHarnessAttemptLifecycle({
@@ -238,6 +243,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         }
       };
       const stop = async () => {
+        stopped.abort();
         if (!session || !turn) {
           return;
         }
@@ -343,7 +349,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               bootstrap.bootstrapFiles.filter((file) => !file.missing).map((file) => file.path),
             );
             const files = bootstrap.contextFiles.filter((file) => presentPaths.has(file.path));
-            const sections: string[] = [];
+            const sections: string[] = guidance ? [guidance] : [];
             if (files.length > 0) {
               sections.push(
                 "# OpenClaw workspace context\n\n" +
@@ -369,14 +375,28 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           params.hostCapabilities.assertActive();
           const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
           const answer = await params.hostCapabilities.requestApproval({
-            title: `Muse: ${request.toolName}`.slice(0, 80),
-            description: (
+            title: truncateWithMarker(`Muse: ${request.toolName}`, 80, {
+              marker: "...",
+              reserve: 3,
+              trimEnd: false,
+            }),
+            description: truncateWithMarker(
               request.subject.command ??
-              request.subject.path ??
-              request.subject.host ??
-              request.toolName
-            ).slice(0, 512),
-            ...(request.rawArgs ? { detail: request.rawArgs.slice(0, 16_384) } : {}),
+                request.subject.path ??
+                request.subject.host ??
+                request.toolName,
+              512,
+              { marker: "...", reserve: 3, trimEnd: false },
+            ),
+            ...(request.rawArgs
+              ? {
+                  detail: truncateWithMarker(request.rawArgs, 16_384, {
+                    marker: "...",
+                    reserve: 3,
+                    trimEnd: false,
+                  }),
+                }
+              : {}),
             toolName: request.toolName,
             toolCallId: request.toolCallId,
             severity: "warning",
@@ -427,6 +447,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           })),
         ];
         lifecycle.emitExecutionPhaseOnce("context", { phase: "context_assembled" });
+        const priorGap = session.fold.pendingGap?.next;
         turn = await session.sendUserTurn({
           input,
           ...(params.thinkLevel
@@ -454,65 +475,64 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         active.set(params.sessionId, abort);
         params.onExecutionStarted?.({ backend: "muse" });
         const nativeSessionId = session.sessionId;
+        const history = createSessionTurnHistory({
+          ...transcriptTarget,
+          runId: params.runId,
+          config: params.config,
+          signal: stopped.signal,
+        });
         const recordNativeGroup: Parameters<typeof consumeTurn>[2] = async (itemId, group) => {
-          const entries = group.map((message, index) => {
-            const idempotencyKey = `muse:${nativeSessionId}:${itemId}:${index}`;
-            if (message.role === "assistant" && message.stopReason !== "toolUse") {
-              finalKey = idempotencyKey;
-            }
-            return {
-              message: { ...message, idempotencyKey, __openclaw: { runId: params.runId } },
-              idempotencyLookup: "scan" as const,
-            };
-          });
+          const rows = group.map((message, index) => ({
+            ...message,
+            idempotencyKey: `muse:${nativeSessionId}:${itemId}:${index}`,
+          }));
           params.hostCapabilities.assertActive();
-          const written = await appendSessionTranscriptMessagesByIdentity({
-            ...transcriptTarget,
-            messages: entries,
-            config: params.config,
-          });
-          if (written.length !== entries.length) {
-            throw new Error("Muse transcript persistence rejected a native message group.");
-          }
-          const committed = written.at(-1);
-          if (committed) {
-            await publishSessionTranscriptUpdateByIdentity({
-              ...transcriptTarget,
-              update: {
-                message: committed.message,
-                messageId: committed.messageId,
-                ...(committed.anchor
-                  ? { messageSeq: committed.anchor.activeMessagePosition + 1 }
-                  : {}),
-                runId: params.runId,
-                ...(committed.message.role === "assistant" ? { assistantItemIds: [itemId] } : {}),
-              },
-            });
-          }
+          await history.append(rows, { itemIds: [itemId] });
+          finalKey =
+            rows.findLast((row) => row.role === "assistant" && row.stopReason !== "toolUse")
+              ?.idempotencyKey ?? finalKey;
           messages.push(...group);
           assistantTranscriptOwned = finalKey !== undefined;
         };
         const result = await consumeTurn(turn, params, recordNativeGroup, session.fold.items);
         text = result.visibleText;
         lastToolError = result.lastToolError;
+        nativeViewIncomplete = !session.fold.current && session.fold.pendingGap?.next !== priorGap;
+        await observeMuseViewCompleteness({
+          incomplete: nativeViewIncomplete,
+          params,
+          outcome: result.outcome,
+          interrupted: Boolean(failure) || aborted,
+          logger: options.logger,
+          assertCurrent: assertDispatchActive,
+        });
         if (result.outcome.kind !== "completed") {
           throw new Error(`Muse turn ended without a terminal result (${result.outcome.kind}).`);
         }
         if (result.outcome.params.terminal === "failed") {
           const turnError = result.outcome.params.error;
           const quota = turnError?.quota;
+          const resetAtMs = asDateTimestampMs(quota?.resetsAtMs);
+          const rateLimitResetAt = resetAtMs !== undefined && resetAtMs > 0 ? resetAtMs : undefined;
+          const resetHint = rateLimitResetAt
+            ? `; resets at ${new Date(rateLimitResetAt).toISOString()}`
+            : "";
           const authRequired = turnError?.kind === "authRequired";
           throw Object.assign(
             new Error(
               quota
-                ? `Muse usage limit reached (${quota.limitKind}); resets at ${new Date(quota.resetsAtMs).toISOString()}. ${turnError.message}`
+                ? `Muse usage limit reached (${quota.limitKind})${resetHint}. ${turnError.message}`
                 : authRequired
                   ? `Muse Code is not signed in on the Gateway host (${turnError.message}). Run \`muse login\` there, or set META_API_KEY for the Gateway.`
                   : (turnError?.message ??
                     result.outcome.params.reason ??
                     "Muse model request failed. Run muse to check login and model access."),
             ),
-            quota ? { status: 429 } : authRequired ? { status: 401 } : {},
+            quota
+              ? { status: 429, ...(rateLimitResetAt ? { rateLimitResetAt } : {}) }
+              : authRequired
+                ? { status: 401 }
+                : {},
           );
         }
         if (result.outcome.params.terminal === "cancelled" && !failure) {
@@ -520,7 +540,8 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         }
         lifecycle.emitLifecycleTerminal({ phase: "end" });
       } catch (error) {
-        if (signal?.aborted && !failure) {
+        nativeViewIncomplete ||= stopped.signal.aborted && turn !== undefined;
+        if ((signal?.aborted || stopped.signal.aborted) && !failure) {
           aborted = true;
         } else {
           failure ??= error;
@@ -596,12 +617,12 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         sessionIdUsed: params.sessionId,
         sessionFileUsed: params.sessionFile,
         yieldDetected: false,
-        replayMetadata: {
-          replaySafe:
-            !failure && !params.initialReplayState?.replayInvalid && toolMetas.length === 0,
-          hadPotentialSideEffects:
-            params.initialReplayState?.hadPotentialSideEffects === true || toolMetas.length > 0,
-        },
+        replayMetadata: museReplayMetadata({
+          incomplete: nativeViewIncomplete,
+          failure,
+          initialReplayState: params.initialReplayState,
+          toolCount: toolMetas.length,
+        }),
       };
     });
     inFlight.add(operation);

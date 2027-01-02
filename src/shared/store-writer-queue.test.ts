@@ -71,7 +71,7 @@ function createQueue(
     );
     return { entered: entered.promise, release: () => release.resolve(), pending };
   };
-  const record = (label: string, keys?: string[]) =>
+  const record = (label: string, keys: string[]) =>
     write(label, async () => void order.push(label), { keys });
   return { queues, write, record, held, order };
 }
@@ -146,6 +146,16 @@ it("preserves reentrant timing and queues ordinary nested writes across chunks",
   expect(innerTiming).toEqual({ startedAt: 5, finishedAt: 10, reentrant: true });
   expect(outerTiming).toEqual({ startedAt: 0, finishedAt: 15, reentrant: false });
   expect(queues.size).toBe(0);
+});
+
+it.each(["destination", "store", "pending"])("orders deferred moves (%s)", async (key) => {
+  const { write, record, order } = createQueue();
+  const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0);
+  clock.mockReturnValue(key === "pending" ? 0 : 10);
+  const resolveKeys = async () => (key === "store" ? undefined : ["destination"]);
+  const move = write("move", async () => order.push("move"), { keys: ["source"], resolveKeys });
+  await Promise.all([move, record("read", ["destination"])]);
+  expect(order).toEqual(["move", "read"]);
 });
 
 it.each([0, 10])("shares I/O turns across chunks (writer cost %s)", async (cost) => {

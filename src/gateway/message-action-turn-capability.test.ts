@@ -46,6 +46,22 @@ describe("message action turn capability", () => {
     expect(beforeAttempt).toHaveBeenCalledOnce();
   });
 
+  it("stops a revoked lookup without marking a delivery attempt", async () => {
+    const beforeAttempt = vi.fn(async () => {});
+    const lookup = issue({
+      deliveryAttempt: {
+        prepare: async () => {
+          revokeCapability(lookup.token);
+        },
+        assertCurrent: () => {},
+        beforeAttempt,
+      },
+    });
+    const restriction = resolveAuthorization(lookup)?.deliveryAttempt;
+    await expect(restriction?.prepare?.()).rejects.toThrow("turn capability is no longer active");
+    expect(beforeAttempt).not.toHaveBeenCalled();
+  });
+
   it("keeps dashboard permission private and rejects a retained grant after revocation", () => {
     const assertSourceCurrent = vi.fn();
     const lookup = issue({ assertDashboardReadCurrent: assertSourceCurrent });
@@ -92,12 +108,8 @@ describe("message action turn capability", () => {
         currentSourceTurnId: "channel-user:v1:source-1",
       },
     } as const;
-    const lookup = issue({ ...admittedIdentity, ...context, nowMs: 1000, ttlMs: 5000 });
-    expect(resolveCapability({ ...lookup, nowMs: 2000 })).toMatchObject({
-      ...context,
-      sessionId: "session-1",
-      expiresAtMs: 6000,
-    });
+    const lookup = issue({ ...admittedIdentity, ...context });
+    expect(resolveCapability(lookup)).toMatchObject({ ...context, sessionId: "session-1" });
 
     for (const mismatch of [
       { agentId: "other" },
@@ -105,7 +117,7 @@ describe("message action turn capability", () => {
       { sessionKey: "agent:main:matrix:direct:room-2" },
       { sessionId: "session-2" },
     ]) {
-      expect(resolveCapability({ ...lookup, ...mismatch, nowMs: 2000 })).toBeUndefined();
+      expect(resolveCapability({ ...lookup, ...mismatch })).toBeUndefined();
     }
   });
 
@@ -129,10 +141,7 @@ describe("message action turn capability", () => {
     expect(second?.toolContext?.hasRepliedRef?.value).toBe(true);
   });
 
-  it("expires and revokes capabilities fail closed", () => {
-    const expired = issue({ nowMs: 1000, ttlMs: 1000 });
-    expect(resolveCapability({ ...expired, nowMs: 2000 })).toBeUndefined();
-
+  it("fails closed once revoked", () => {
     const revoked = issue({ runId: "run-2", sessionKey: "session-2" });
     expect(revokeCapability(revoked.token)).toBe(true);
     expect(resolveCapability(revoked)).toBeUndefined();

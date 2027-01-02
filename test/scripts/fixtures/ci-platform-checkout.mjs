@@ -59,7 +59,7 @@ function docsPublisherPackages() {
   };
 }
 
-function prepareDocsPublisher() {
+async function prepareDocsPublisher() {
   const source = fileURLToPath(new URL("../../../", import.meta.url));
   const target = path.join(workspace, "publish");
   // Model the earlier sync step, but execute the real validator from the source
@@ -68,26 +68,8 @@ function prepareDocsPublisher() {
   for (const [name, value] of Object.entries(docsPublisherPackages())) {
     fs.writeFileSync(path.join(target, name), JSON.stringify(value));
   }
-  for (const name of [
-    "lib/docs-markdown.mjs",
-    "lib/docs-redirects.mjs",
-    "check-docs-mdx.mjs",
-    "check-docs-mdx.mts",
-    "lib/arg-utils.runtime.mjs",
-    "lib/numeric-options.mjs",
-    "lib/tsx-cli-shim.mjs",
-    "lib/managed-cleanup-handoff.mts",
-    "lib/local-check-runtime.mts",
-    "tsx.mjs",
-    "docs-mdx-repair.md",
-  ]) {
-    const output = path.join(target, ".openclaw-sync", name);
-    fs.mkdirSync(path.dirname(output), { recursive: true });
-    fs.copyFileSync(
-      path.join(source, name === "docs-mdx-repair.md" ? ".github/codex/prompts" : "scripts", name),
-      output,
-    );
-  }
+  const { writeDocsSyncSupportFiles } = await import("../../../scripts/docs-sync-publish.mjs");
+  writeDocsSyncSupportFiles(target);
   fs.mkdirSync(path.join(target, "docs"));
   fs.writeFileSync(path.join(target, "docs", "page.mdx"), "# Valid page\n");
   fs.symlinkSync(
@@ -1109,6 +1091,21 @@ async function command() {
       }
       process.exit(0);
     }
+    if (scenario.startsWith("receive-eof")) {
+      if (attempt === 1 || scenario === "receive-eof-exhausted") {
+        const newline = scenario === "receive-eof-exhausted" ? "\r\n" : "\n";
+        fs.writeSync(
+          2,
+          `fatal: early EOF${newline}fatal: fetch-pack: invalid index-pack output${newline}`,
+        );
+        process.exit(128);
+      }
+      process.exit(0);
+    }
+    if (scenario === "receive-index-pack") {
+      fs.writeSync(2, "fatal: fetch-pack: invalid index-pack output\n");
+      process.exit(128);
+    }
     if (scenario === "git-exit-124") {
       process.exit(124);
     }
@@ -1131,6 +1128,10 @@ async function command() {
       const collector = path.join(cwd, "scripts/ci-collect-checks.sh");
       fs.mkdirSync(path.dirname(collector), { recursive: true });
       fs.copyFileSync(new URL("../../../scripts/ci-collect-checks.sh", import.meta.url), collector);
+      fs.copyFileSync(
+        new URL("../../../scripts/ci-check-shard.sh", import.meta.url),
+        path.join(cwd, "scripts/ci-check-shard.sh"),
+      );
     }
     if (linux || cwd !== workspace) {
       const action = path.join(cwd, ".github/actions/setup-node-env");
@@ -1223,7 +1224,7 @@ async function supervise() {
   // must retain this path rather than re-enter the fixture's instrumented Git.
   publish("fixture-options.json", { ...options, hostPath: process.env.PATH });
   if (options.docsPublish && options.workingDirectory === "publish") {
-    prepareDocsPublisher();
+    await prepareDocsPublisher();
   }
   fs.mkdirSync(recordsDir);
   fs.writeFileSync(eventsFile, "");

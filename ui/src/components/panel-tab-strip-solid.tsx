@@ -26,6 +26,7 @@ export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
   tabs: T[];
   renderIcon?: (tab: Accessor<T>) => SolidJSX.Element;
   activeId: string | null;
+  ariaLabel: string;
   ariaControls: string | ((tab: T) => string);
   onSelect: (id: string, event: MouseEvent | KeyboardEvent) => void;
   focusOwner?: TabFocus;
@@ -35,12 +36,27 @@ export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
   newDisabled?: boolean;
   newTabAction?: boolean;
   newControl?: SolidJSX.Element;
+  closeIcon?: () => SolidJSX.Element;
   separateTabs?: boolean;
   onReorder?: (sourceId: string, targetId: string, placement: "before" | "after") => void;
+  onActiveOutside?: (outside: boolean) => void;
 };
 
 const PANEL_TAB_DRAG_TYPE = "application/x-openclaw-panel-tab";
 const keyboardCloseActivations = new WeakSet<Element>();
+
+function tabBounds(tab: Element): { left: number; right: number } {
+  const rect = tab.getBoundingClientRect();
+  const close = tab.nextElementSibling;
+  if (!close?.matches(".tabstrip-tab__close")) {
+    return rect;
+  }
+  const closeRect = close.getBoundingClientRect();
+  return {
+    left: Math.min(rect.left, closeRect.left),
+    right: Math.max(rect.right, closeRect.right),
+  };
+}
 
 function dropPlacement(event: DragEvent, target: Element): "before" | "after" {
   const bounds = target.getBoundingClientRect();
@@ -107,19 +123,15 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
     () => group,
     {
       revealActive: (selected) => {
-        const tabRect = selected.getBoundingClientRect();
-        const close = selected.nextElementSibling;
-        const closeRect = close?.matches(".tabstrip-tab__close")
-          ? close.getBoundingClientRect()
-          : tabRect;
+        const { left, right } = tabBounds(selected);
         const viewport = group.getBoundingClientRect();
-        const left = Math.min(tabRect.left, closeRect.left);
-        const right = Math.max(tabRect.right, closeRect.right);
-        if (left < viewport.left || right > viewport.right) {
-          const offset =
-            getComputedStyle(group).direction === "rtl"
-              ? right - viewport.right
-              : left - viewport.left;
+        const { direction, scrollPaddingInlineStart } = getComputedStyle(group);
+        const inset = Number.parseFloat(scrollPaddingInlineStart) || 0;
+        const before = left - inset - viewport.left;
+        const after = right + inset - viewport.right;
+        if (before < 0 || after > 0) {
+          const alignRight = inset ? before >= 0 : direction === "rtl";
+          const offset = alignRight ? after : before;
           group.scrollBy({ left: offset, behavior: "instant" });
         }
       },
@@ -160,7 +172,14 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
       const viewport = group.getBoundingClientRect();
       const left = rects.some((rect) => viewport.left - rect.left > 8);
       const right = rects.some((rect) => rect.right - viewport.right > 8);
+      const { onActiveOutside } = props;
+      const active = onActiveOutside && tabs.element(props.activeId);
+      const bounds = active && tabBounds(active);
+      const activeOutside =
+        bounds !== undefined &&
+        (bounds.left < viewport.left - 1 || bounds.right > viewport.right + 1);
       return () => {
+        onActiveOutside?.(activeOutside);
         for (const { label, overflowing } of overflow) {
           label.classList.toggle("is-overflowing", overflowing);
           label.parentElement?.classList.toggle("has-label-overflow", overflowing);
@@ -198,6 +217,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
         ref={groupRef}
         class={["oc-tabs tabstrip", { "tabstrip--desktop": props.presentation === "desktop" }]}
         role="tablist"
+        aria-label={props.ariaLabel}
         aria-orientation="horizontal"
         onScroll={() => scheduleMeasurement()}
       >
@@ -258,6 +278,25 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
             );
             return (
               <>
+                <Show when={tab().audio}>
+                  {(audio) => (
+                    <button
+                      id={`${tab().domId}-audio`}
+                      type="button"
+                      class={[
+                        "tabstrip-tab__audio",
+                        { "is-visible": audio().muted || audio().audible },
+                      ]}
+                      title={audio().label}
+                      aria-label={`${audio().label}: ${tab().label}`}
+                      onClick={() => void audio().toggle()}
+                    >
+                      <Icon
+                        name={audio().muted ? "volumeX" : audio().audible ? "volume2" : "volume"}
+                      />
+                    </button>
+                  )}
+                </Show>
                 <button
                   type="button"
                   role="tab"
@@ -335,7 +374,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
                     onClick={(event: MouseEvent) => void closeTab(event, tab())}
                   >
                     <span class="tabstrip-tab__close-box">
-                      <Icon name="x" />
+                      {props.closeIcon ? props.closeIcon() : <Icon name="x" />}
                     </span>
                   </button>
                 </Show>
@@ -359,6 +398,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
         role="group"
         style={{ display: "contents" }}
         aria-owns={[
+          ...props.tabs.filter((tab) => tab.audio).map((tab) => `${tab.domId}-audio`),
           ...props.tabs.filter((tab) => tab.closable !== false).map((tab) => `${tab.domId}-close`),
           ...(props.newControl === null ? [] : [`${props.tabs[0]?.domId}-new`]),
         ].join(" ")}

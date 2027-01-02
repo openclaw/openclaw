@@ -21,9 +21,10 @@ type EmbeddedCliBackendDispatchEligibilityParams = {
   preparedAuthStore?: AuthProfileStore;
 };
 
-function resolveDispatchProvider(
+/** The CLI backend a run on this provider would dispatch to, if any. */
+export function resolveCliBackendForDispatch(
   params: EmbeddedCliBackendDispatchEligibilityParams,
-): string | undefined {
+): { provider: string; id: string; subscriptionAuthDispatch: boolean } | undefined {
   const backends = new Map(
     resolveRuntimeCliBackends("metadata").map((backend) => [
       normalizeProviderId(backend.id),
@@ -43,7 +44,21 @@ function resolveDispatchProvider(
           preparedAuthStore: params.preparedAuthStore,
         }) ?? "",
       );
-  return backends.get(provider)?.subscriptionAuthDispatch ? provider : undefined;
+  const backend = backends.get(provider);
+  return backend
+    ? {
+        provider,
+        id: backend.id,
+        subscriptionAuthDispatch: backend.subscriptionAuthDispatch === true,
+      }
+    : undefined;
+}
+
+function resolveDispatchProvider(
+  params: EmbeddedCliBackendDispatchEligibilityParams,
+): string | undefined {
+  const backend = resolveCliBackendForDispatch(params);
+  return backend?.subscriptionAuthDispatch ? backend.provider : undefined;
 }
 
 function canDispatchWithAuthStore(

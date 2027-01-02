@@ -10,6 +10,7 @@ import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { getPluginRuntimeLoadContext } from "../../plugins/runtime/load-context.js";
+import { findChannelRegistration } from "../plugins/registry-loader.js";
 
 type AdmittingGatewayDeliveryInput = {
   registry: PluginRegistry;
@@ -48,7 +49,7 @@ export async function runAdmittingGatewayDelivery<T>(
     );
   }
   const cfg = getPluginRuntimeLoadContext(current)?.rawConfig;
-  const channel = current.channels.find((entry) => entry.plugin.id === input.channel);
+  const channel = findChannelRegistration(current, input.channel);
   const admittedChannel = getPluginRegistryGatewayChannelRegistration(registry, input.channel);
   const admittedConfig = admittedChannel?.config;
   const retainedChannel =

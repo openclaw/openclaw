@@ -103,7 +103,7 @@ export type QueuedFollowupReplyBatch = {
   originatingChannel: string | undefined;
   payloads: ReplyPayload[];
   completion:
-    | { kind: "progress" }
+    | { kind: "progress"; toolResult?: true }
     | { kind: "completed"; stopReason?: string; allowCanvasOnly?: true }
     | {
         kind: "failed";
@@ -127,6 +127,10 @@ type TurnAdoptionAdmission = "exclusive" | "cancel-only";
 
 export type TurnAdoptionLifecycle = {
   admission?: TurnAdoptionAdmission;
+  queuedMessage?: {
+    original: string;
+    read: (signal: AbortSignal) => Promise<string | undefined>;
+  };
   originatingLeafEntryId?: string | null;
   onAdopted: () => void | Promise<void>;
   onDeferred?: () => boolean | void;
@@ -157,18 +161,46 @@ export type ReasoningStreamPayload = Pick<
 
 type ProgressCallbackResult = boolean | void;
 
+type GroupHistoryPart = Pick<HistoryEntry, "body" | "structuredContext" | "timestamp"> & {
+  id?: string;
+  forwarded?: true;
+  omission?: "marked" | "hidden";
+};
+
+export type GroupHistorySnapshot = {
+  entries: readonly {
+    senderIds: readonly string[];
+    sender: string;
+    timestamp?: number;
+    mediaType?: string;
+    parts: GroupHistoryPart[];
+  }[];
+  truncated?: true;
+  replyTarget?: { messageId: string; senderIds: readonly string[]; body: string | null };
+};
+
 export type GetReplyOptions = {
   pendingGroupHistory?: {
     owner: symbol;
     key: string;
     limit: number;
     rowCount: number;
+    replyTarget?: {
+      entry: HistoryEntry;
+      retainedEntry?: HistoryEntry;
+      snapshot?: () => GroupHistorySnapshot["replyTarget"];
+      readNewerCaption: () => { body: string; historyWithoutCaption: string } | undefined;
+    };
     retainQueuedRows?: (
       pending: () => readonly HistoryEntry[],
       until: AbortSignal,
+      onEdit?: () => void | Promise<void>,
     ) => (entry: HistoryEntry) => string;
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
+    capture?: (snapshot: GroupHistorySnapshot) => Promise<void>;
+    parts?: (entry: HistoryEntry) => readonly GroupHistoryPart[] | undefined;
+    truncated?: boolean;
   };
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;
   groupThreadReplyFormatter?: (
@@ -187,7 +219,7 @@ export type GetReplyOptions = {
   onPreparedAgentRunStart?: (start: PreparedAgentRunStart) => unknown;
   onRestartResumeSaved?: RestartResumeNotice;
   /**
-   * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Removal is pending until published plugins have migrated.
    * Notifies when an agent run starts. Return "reply-dispatch" synchronously to accept
    * completion ownership offered in options; all other legacy callback results are ignored.
    */
@@ -244,7 +276,7 @@ export type GetReplyOptions = {
    * commentary progress inside an ephemeral streaming draft should yield those
    * draft lines while the getter returns true, so progress is not rendered in
    * both lanes at once.
-   * @deprecated Use onVerboseProgressVisibilityAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * @deprecated Use onVerboseProgressVisibilityAsync. Removal is pending until published plugins have migrated.
    */
   onVerboseProgressVisibility?: (isActive: () => boolean) => void;
   onVerboseProgressVisibilityAsync?: (isActive: () => Promise<boolean>) => Promise<void> | void;
@@ -365,6 +397,9 @@ export type GetReplyOptions = {
   ) => Promise<void> | void;
   adoptQueuedFollowupProgressDraft?: (
     payload: ReplyPayload,
+    adopt: ProgressContinuationCapability["adopt"],
+  ) => Promise<boolean> | boolean;
+  adoptContinuationProgressDraft?: (
     adopt: ProgressContinuationCapability["adopt"],
   ) => Promise<boolean> | boolean;
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;

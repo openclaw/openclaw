@@ -27,6 +27,7 @@ export type ControlUiFileRead = {
   filePath: string;
   rejectHardlinks: boolean;
   readBody: boolean;
+  gzip?: boolean;
 };
 
 export type ControlUiFileSnapshot = {

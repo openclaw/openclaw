@@ -1,4 +1,8 @@
-import { loadCodexBundleMcpThreadConfig } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  embeddedAgentLog,
+  formatErrorMessage,
+  loadCodexBundleMcpThreadConfig,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   type AgentHarnessSessionPreparationV1,
   buildCodexUserMcpServersThreadConfigPatchForRuntime,
@@ -12,6 +16,7 @@ import { readCodexPluginConfig } from "./config-parsing.js";
 import { readCodexRequirementsToml } from "./config-requirements.js";
 import { jsonObjectSchema } from "./json-schema.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { prepareNativeCodexMcpOAuthProjection } from "./mcp-oauth-projection.js";
 import { readCodexNotificationThreadId } from "./notification-correlation.js";
 import {
   buildCodexPluginAppCacheKey,
@@ -170,8 +175,13 @@ export async function prepareCodexMcpAppSession(params: {
         assertCurrent,
         timeoutMs: appServer.requestTimeoutMs,
       });
+      let mcpOAuthProjection: Awaited<ReturnType<typeof prepareNativeCodexMcpOAuthProjection>>;
       try {
         assertCurrent();
+        mcpOAuthProjection = await prepareNativeCodexMcpOAuthProjection(
+          client,
+          bindingStoreKey(sessionBindingIdentity(input)),
+        );
         ensureCodexAppServerClientRuntime(client, {
           agentDir: input.agentDir,
           authProfileId,
@@ -198,18 +208,32 @@ export async function prepareCodexMcpAppSession(params: {
           client,
           configCwd: input.workspaceDir,
         });
+        const oauthProjection = {
+          agentDir: input.agentDir,
+          allowLiteralOAuthProjection: appServer.connectionClass !== "remote",
+          localCodex:
+            appServer.connectionClass === "local-loopback"
+              ? mcpOAuthProjection?.connection
+              : undefined,
+          signal: input.abortSignal,
+          onServerUnavailable: (serverName: string, error: unknown) =>
+            embeddedAgentLog.warn("skipping unavailable MCP OAuth server", {
+              serverName,
+              error: formatErrorMessage(error),
+            }),
+        };
         const bundle = await loadCodexBundleMcpThreadConfig({
           workspaceDir: input.workspaceDir,
           agentId: input.agentId,
+          oauthProjection,
           cfg: input.config,
           toolOverrides: input.toolOverrides,
         });
         assertCurrent();
         const user = await buildCodexUserMcpServersThreadConfigPatchForRuntime(input.config, {
+          ...oauthProjection,
           agentId: input.agentId,
-          agentDir: input.agentDir,
           toolOverrides: input.toolOverrides,
-          allowLiteralOAuthProjection: appServer.connectionClass !== "remote",
         });
         assertCurrent();
         const modelSource = input.hostCapabilities.retainSourceAuthority?.();
@@ -244,6 +268,7 @@ export async function prepareCodexMcpAppSession(params: {
           webSearchAllowed: false,
           persistentWebSearchAllowed: false,
           userMcpServersEnabled: false,
+          mcpOAuthProjection,
           nativeModelAdmission,
           pluginThreadConfig,
           appServerRuntimeFingerprint: buildCodexAppServerRuntimeFingerprint({
@@ -294,6 +319,7 @@ export async function prepareCodexMcpAppSession(params: {
           }
         }
       } finally {
+        mcpOAuthProjection?.dispose();
         releaseLeasedSharedCodexAppServerClient(client);
       }
     };

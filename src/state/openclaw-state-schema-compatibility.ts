@@ -4,6 +4,7 @@ import {
   type SqliteSchemaIssue,
   type SqliteTableContractReader,
 } from "../infra/sqlite-schema-contract.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   ORDERED_STARTUP_ADDITIVE_STATE_COLUMNS,
   CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS,
@@ -68,6 +69,7 @@ const CLAW_READONLY_OPTIONAL_STATE_INDEXES = [
   "idx_meeting_transcript_utterances_id",
   "idx_operator_approvals_source_run_resolved",
   "idx_worker_session_placements_environment",
+  "idx_subagent_runs_maintenance_protected",
 ] as const;
 let openClawStateCanonicalNamedIndexSet: ReadonlySet<string> | undefined;
 
@@ -87,6 +89,7 @@ const STATE_PERSISTENT_SCHEMA_COMPATIBILITY: SqliteSchemaCompatibility = {
   allowCompatibleAdditiveColumns: true,
   allowedMissingTables: DOCTOR_OWNED_STATE_TABLES,
   allowedMissingColumns: CLAW_FIRST_USE_ADDITIVE_STATE_COLUMNS,
+  allowedMissingIndexes: ["idx_subagent_runs_maintenance_protected"],
   allowedColumnDefinitions: {
     "diagnostic_events.sequence": ["sequence INTEGER NOT NULL DEFAULT 0"],
     "template_package_refs.package_integrity": [
@@ -158,4 +161,19 @@ export function isOpenClawStateFirstUseSchemaIssue(issue: SqliteSchemaIssue): bo
     issue.code === "missing-column" &&
     CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_SET.has(issue.objectName)
   );
+}
+
+export function allowWithdrawnStateIndex(
+  contentVersion: number,
+  compatibility: SqliteSchemaCompatibility,
+): SqliteSchemaCompatibility {
+  return contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
+    ? {
+        ...compatibility,
+        allowedMissingIndexes: [
+          ...(compatibility.allowedMissingIndexes ?? []),
+          "idx_meeting_transcript_sessions_id",
+        ],
+      }
+    : compatibility;
 }

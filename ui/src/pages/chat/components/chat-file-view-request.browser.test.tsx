@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApplicationProvider } from "../../../lib/reactive/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import {
@@ -9,7 +9,7 @@ import {
 import { createTestChatPane } from "../chat-pane.test-support.ts";
 import { createChatProps } from "../chat-view.test-helpers.ts";
 import { ChatDetailSlot } from "./chat-detail-slot-view.tsx";
-import { setFileDraft } from "./chat-file-drafts.ts";
+import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import type {
   FileSidebarContent,
   FileSidebarNavigation,
@@ -18,12 +18,6 @@ import type {
 
 const browserMode = "__vitest_browser__" in globalThis;
 const files: FileSidebarContent[] = [];
-let userEvent: (typeof import("vitest/browser"))["userEvent"];
-beforeAll(async () => {
-  if (browserMode) {
-    ({ userEvent } = await import("vitest/browser"));
-  }
-});
 
 function file(name = "report.md", editable = true): FileSidebarContent {
   const content: FileSidebarContent = {
@@ -92,13 +86,17 @@ describe.runIf(browserMode)("file view request delivery", () => {
     const edits = () =>
       view.onFileInteraction.mock.calls.filter(([, interaction]) => interaction === "edit");
     expect(edits()).toEqual([[content, "edit"]]);
-    await userEvent.fill(editor, "Unsaved report draft");
+    const draft = "Unsaved report draft";
+    const { EditorView } = await import("@codemirror/view");
+    const editorView = EditorView.findFromDOM(editor)!;
+    editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: draft } });
+    expect(readFileDraft(content)?.content).toBe(draft);
     for (const mode of ["reading", "edit"] as const) {
       view.navigate({ view: { file: content, view: mode } });
       await new Promise(requestAnimationFrame);
       expect(edits()).toHaveLength(mode === "edit" ? 2 : 1);
       expect(editable()).toBe(editor);
-      expect(editor.textContent).toBe("Unsaved report draft");
+      expect(editor.textContent).toBe(draft);
       expect(view.getByRole("button", { name: "Save" })).toHaveProperty("disabled", false);
     }
     expect(content.edit?.save).not.toHaveBeenCalled();

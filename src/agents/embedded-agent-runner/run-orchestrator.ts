@@ -36,7 +36,8 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { resolveUserPath } from "../../utils.js";
-import { isMarkdownCapableMessageChannel } from "../../utils/message-channel.js";
+import { readRunExecutionGrant } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agent-scope.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
@@ -102,14 +103,21 @@ import {
   resolveInitialEmbeddedRunModel,
 } from "./run/runtime-resolution.js";
 import { prepareEmbeddedRunSession } from "./run/session-bootstrap.js";
+import { resolveEmbeddedToolResultFormat } from "./tool-result-format.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
-import { createUsageAccumulator } from "./usage-accumulator.js";
+import {
+  buildRunToolSummary,
+  createUsageAccumulator,
+  mergeAttemptToolSummaryIntoAccumulator,
+} from "./usage-accumulator.js";
 
 const EMPTY_EMBEDDED_AGENT_CONFIG: OpenClawConfig = Object.freeze({});
 
 export function runEmbeddedAgent(
-  internalParamsInput: RunEmbeddedAgentInternalParams,
+  internalParamsInput: Omit<RunEmbeddedAgentInternalParams, "permissionMode" | "sessionRoot">,
 ): Promise<EmbeddedAgentRunResult> {
+  // The run's permission mode and root come only from its admission grant.
+  const grant = readRunExecutionGrant(internalParamsInput);
   const config = resolveEmbeddedRunConfig(internalParamsInput);
   const lifecycleGeneration =
     internalParamsInput.lifecycleGeneration ??
@@ -129,6 +137,11 @@ export function runEmbeddedAgent(
       withAgentRunLifecycleGeneration(lifecycleGeneration, async () => {
         const prepared = await prepareEmbeddedRunSession({
           ...internalParamsInput,
+          permissionMode: grant?.permissionMode,
+          sessionRoot: grant?.sessionRoot,
+          ...(grant?.permissionCeiling === "read-only"
+            ? { toolsAllow: narrowToolsAllowToSenderCeiling(internalParamsInput.toolsAllow) }
+            : {}),
           config,
           lifecycleGeneration,
           ...(pluginGeneration ? { pluginGeneration } : {}),
@@ -198,10 +211,7 @@ async function runEmbeddedAgentForSession(
     },
   });
   const { enqueueGlobal, enqueueSession, noteLaneTaskProgress, throwIfAborted } = laneController;
-  const channelHint = params.messageChannel ?? params.messageProvider;
-  const resolvedToolResultFormat =
-    params.toolResultFormat ??
-    (!channelHint || isMarkdownCapableMessageChannel(channelHint) ? "markdown" : "plain");
+  const resolvedToolResultFormat = resolveEmbeddedToolResultFormat(params);
   const isProbeSession = params.sessionId?.startsWith("probe-") ?? false;
   throwIfAborted();
 
@@ -242,10 +252,19 @@ async function runEmbeddedAgentForSession(
         assertInitialOperatorModelPolicy(params, sessionAdmission?.entry);
         const cliDispatched = await runEmbeddedAgentViaCliBackendIfEligible({
           ...params,
+          // CLI backends run their own tools, so every sender ceiling holds to the allowlist.
+          ...(readRunExecutionGrant(params)?.permissionCeiling
+            ? { toolsAllow: narrowToolsAllowToSenderCeiling(params.toolsAllow) }
+            : {}),
           sessionTarget: { ...params.sessionTarget, ...runSessionTarget },
         });
         if (cliDispatched) {
           return cliDispatched;
+        }
+        if (params.selectedCliBackend) {
+          throw new Error(
+            `The selected CLI backend "${params.selectedCliBackend}" cannot run this fork.`,
+          );
         }
         const preReply = { ...runSessionTarget, ...params.sessionTarget };
         const preReplyGeneration = await acquireCronRootTranscriptLease(
@@ -344,8 +363,6 @@ async function runEmbeddedAgentForSession(
               return admitRuntime(configuredGeneration);
             })
             .catch((error: unknown) => {
-              // A refreshed generation may already have executed tools. Only the first
-              // acquisition can prove that this candidate never entered execution.
               if (!refreshed && error instanceof PreparedModelRuntimeOwnerNotPublishedError) {
                 if (error.admissionBlocked) {
                   params.releaseUnstartedProbe?.();
@@ -390,7 +407,6 @@ async function runEmbeddedAgentForSession(
               preparedModelRuntimeOwnerSnapshot,
             );
             const runPrepared = async () => {
-              params = refresh.withDeliveryCallbacks(params);
               const preparedAgentId = workspaceResolution.agentId;
               const resolvedWorkspace = workspaceResolution.workspaceDir;
               const progressController = createEmbeddedRunProgressController({
@@ -472,11 +488,13 @@ async function runEmbeddedAgentForSession(
                 runId: params.runId,
                 trigger: params.trigger,
                 event: { cleanedBody: params.prompt },
-                context: hookCtx,
+                context: { ...hookCtx, inputProvenance: params.inputProvenance },
                 onDispatch: () =>
                   notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
                 onDeclined: () =>
                   notifyExecutionPhase("runtime_plugins", { provider, model: modelId }),
+                onProgress: noteLaneTaskProgress,
+                watchdog: params.replyOperation?.watchdog,
               });
               if (hookResult?.handled) {
                 return {
@@ -651,18 +669,25 @@ async function runEmbeddedAgentForSession(
                 config: params.config ?? EMPTY_EMBEDDED_AGENT_CONFIG,
                 agentDir: params.agentDir,
               });
+              mergeAttemptToolSummaryIntoAccumulator(usage, result.meta.toolSummary);
             }
             if (!continuation) {
-              if (refreshed && result.meta.agentMeta) {
+              if (refreshed) {
+                const toolSummary = buildRunToolSummary(usage, result.meta.toolSummary);
                 result = {
                   ...result,
                   meta: {
                     ...result.meta,
                     durationMs: Date.now() - started,
-                    agentMeta: {
-                      ...result.meta.agentMeta,
-                      ...buildCompletedAgentUsageMeta(usage, diagnosticUsage),
-                    },
+                    ...(toolSummary ? { toolSummary } : {}),
+                    ...(result.meta.agentMeta
+                      ? {
+                          agentMeta: {
+                            ...result.meta.agentMeta,
+                            ...buildCompletedAgentUsageMeta(usage, diagnosticUsage),
+                          },
+                        }
+                      : {}),
                   },
                 };
               }
@@ -679,7 +704,7 @@ async function runEmbeddedAgentForSession(
             assistantErrorTranscript?.settle(failed && !callerAbortSignal?.aborted);
           }
         }
-        refresh.mergeTerminalReceipt(result);
+        refresh.mergeTerminalDelivery(result);
         if (
           result.meta.executionTrace?.runner !== "cli" &&
           params.isFinalFallbackAttempt === undefined
@@ -688,7 +713,7 @@ async function runEmbeddedAgentForSession(
         }
         const error = result.meta.error?.message ?? terminal?.getDeferredError();
         terminal?.emit(error ? "error" : "end", error ? new Error(error) : result, {
-          ...resolveAgentLifecycleTerminalMetadata(result.meta),
+          ...resolveAgentLifecycleTerminalMetadata(result.meta, terminal),
           ...(result.meta.agentMeta?.terminalReceipt
             ? {
                 assistantTranscriptIdempotencyKey:

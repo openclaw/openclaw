@@ -1,4 +1,5 @@
 import type { ActiveMediaModel } from "../../../packages/media-understanding-common/src/active-model.js";
+import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
 import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
@@ -31,6 +32,8 @@ export type PreparedAgentRunModelRuntime =
     };
 
 export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
+  nativePreparationModel?: string;
+  nativeRecoveryModel?: string;
   imageUnderstandingModel?: ActiveMediaModel;
   activeGatewayWorkAdmission: SessionEffectRef | undefined;
 
@@ -44,6 +47,7 @@ export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
   effectiveModelOverride?: string;
   effectiveThinking?: string;
   effectiveAllowModelOverride: boolean;
+  configuredAcpTarget?: ConfiguredAcpTarget;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   lifecycleStorePath?: string;
   resolvedThreadId?: string | number;
@@ -57,6 +61,7 @@ export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
 
 export type PrepareAgentRunDispatchParams = Omit<
   Parameters<typeof prepareAgentRunUserTurn>[0],
+  | "admittedOperatorAuthority"
   | "assertCurrent"
   | "assertCompletionCurrent"
   | "abortSignal"

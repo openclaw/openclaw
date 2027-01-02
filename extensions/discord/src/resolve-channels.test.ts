@@ -42,6 +42,20 @@ function resolve(
 }
 
 describe("resolveDiscordChannelAllowlist", () => {
+  it("leaves ambiguous guild and channel rules unresolved", async () => {
+    const guilds = [
+      { id: "111", name: "Ops" },
+      { id: "222", name: "Ops" },
+    ];
+    expect(
+      await resolve(["ops", "ops/general", "111/general"], { guilds, channels: [channel("333")] }),
+    ).toMatchObject([
+      { resolved: false, ambiguousGuildIds: ["111", "222"] },
+      { resolved: false, ambiguousGuildIds: ["111", "222"] },
+      { resolved: true, guildId: "111" },
+    ]);
+  });
+
   it("prefers a matching guild channel over a public thread", async () => {
     const res = await resolve(["My Guild/general"], {
       guilds: [{ id: "g1", name: "My Guild" }],
@@ -163,6 +177,31 @@ describe("resolveDiscordChannelAllowlist", () => {
       channelId: "c1",
       channelName: "2024",
     });
+  });
+
+  it.each(["222222222222222222", "#222222222222222222"])(
+    "keeps %s unresolved beside a channel with that name",
+    async (key) => {
+      const res = await resolve([`111/${key}`], {
+        channels: [channel("c1", "222222222222222222")],
+      });
+      expect(res[0]).toMatchObject({ resolved: false, guildId: "111" });
+    },
+  );
+
+  it.each([
+    ["📌-222222222222222222", "📌-222222222222222222"],
+    ["222222222222222222222", "222222222222222222222"],
+  ])("resolves %s by name", async (key, name) => {
+    const res = await resolve([`111/${key}`], { channels: [channel("c1", name)] });
+    expect(res[0]).toMatchObject({ resolved: true, guildId: "111", channelId: "c1" });
+  });
+
+  it("resolves a # ID to the channel with that ID", async () => {
+    const res = await resolve(["111/#222222222222222222"], {
+      channels: [channel("c1", "222222222222222222"), channel("222222222222222222", "ops")],
+    });
+    expect(res[0]).toMatchObject({ resolved: true, channelId: "222222222222222222" });
   });
 
   it("does not fall back to name matching when channel payload is malformed", async () => {

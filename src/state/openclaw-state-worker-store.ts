@@ -33,8 +33,16 @@ export function openOpenClawStateWorkerCleanupStore(
   assertOwned: () => void,
   identity: DatabasePathIdentity,
   maintenanceScope?: OpenClawDatabaseMaintenanceScope,
+  options?: { waitForAcceptedOperations?: boolean },
 ) {
-  return owner().openCleanup(databasePath, context, assertOwned, identity, maintenanceScope);
+  return owner().openCleanup(
+    databasePath,
+    context,
+    assertOwned,
+    identity,
+    maintenanceScope,
+    options?.waitForAcceptedOperations,
+  );
 }
 
 export async function executeOpenClawStateWorker<Key extends keyof OpenClawStateWorkerOperations>(

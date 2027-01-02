@@ -24,11 +24,15 @@ import {
   validateExplicitMessageAccountSelection,
 } from "../../infra/outbound/message-account-selection.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
-import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
+import {
+  describeMessageActionPartialDelivery,
+  projectGatewayQueuedDeliveryResult,
+} from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-reply-mirror.js";
+import { sentMediaDigestScope, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
@@ -37,9 +41,11 @@ import { withChannelReadAuthority } from "../../shared/channel-read-authority.js
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
+import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
+import { collectMessagingMediaUrlsFromRecord } from "../embedded-agent-tool-media.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
 import { isToolResultError, readToolResultDetails } from "../tool-result-error.js";
@@ -79,6 +85,7 @@ import {
 } from "./message-tool-scheduled-execution.js";
 import { MessageToolSchema } from "./message-tool-schema.js";
 import { resolveExecutingMessageSendFinal } from "./message-tool-send-final.js";
+import { prepareMessageSendRun, startMessageSendRun } from "./message-tool-send-run.js";
 import {
   enforceSourceReplyOnlyMessageAction,
   enforceSourceReplyOnlyTextDirectives,
@@ -88,6 +95,7 @@ import {
 import { buildMessageToolThreadingContext } from "./message-tool-threading-context.js";
 import { createMessageToolTurnAuthority } from "./message-tool-turn-authority.js";
 import {
+  hasNoReplyControlToken,
   hasSanitizedSendPayloadContent,
   sanitizeMessageToolVisiblePayload,
   type VisibleTextSuppressionReason,
@@ -185,6 +193,7 @@ function* createMessageToolSteps(
         scheduledAccountScope: resolveMessageToolScheduledAccountScope(
           options?.scheduledToolPolicy,
           sessionEntry,
+          turnAuthority.scheduledDiscordRead,
         ),
         sessionKey: options?.agentSessionKey,
         sessionId: options?.sessionId,
@@ -228,7 +237,8 @@ function* createMessageToolSteps(
         }
       : undefined;
 
-  return {
+  let sessionsSendCallable = false;
+  const tool: AnyAgentTool = {
     label: "Message",
     name: "message",
     displaySummary: "Send and manage messages across configured channels.",
@@ -259,6 +269,11 @@ function* createMessageToolSteps(
         throw new Error("File output requires an owning agent session.");
       }
       delete params.output;
+      const runRequested = readBooleanParam(params, "run") === true;
+      delete params.run;
+      if (runRequested && action !== "send") {
+        throw new Error('run=true is supported only for action="send".');
+      }
       const {
         authorization: trustedTurnContext,
         currentPromptReaction,
@@ -354,6 +369,15 @@ function* createMessageToolSteps(
             suppressedVisiblePayloadReason === "inbound_metadata_echo"
               ? "Suppressed outbound message text because it matched inbound runtime metadata."
               : "Suppressed outbound message text because it matched internal runtime context.",
+        });
+      }
+      if ((action === "send" || action === "broadcast") && hasNoReplyControlToken(params)) {
+        decisions.recordVisibleTextSuppressed("no_reply_control_token");
+        return jsonResult({
+          status: "suppressed",
+          reason: "no_reply_control_token",
+          message:
+            "Nothing was sent: NO_REPLY is not message text. To send the rest of this message, call again without NO_REPLY. If this turn owes a reply or result, finish with that. If it may end silently, make NO_REPLY the entire final answer.",
         });
       }
       if (explicitTargetGuard) {
@@ -504,6 +528,19 @@ function* createMessageToolSteps(
       assertActionCurrent();
 
       const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      const sendRun = runRequested
+        ? await decisions.runBoundaryAsync(async () =>
+            prepareMessageSendRun({
+              args: params,
+              cfg,
+              channel: scope.channel,
+              agentId: resolvedAgentId,
+              ownSessionKeys: [options?.agentSessionKey, options?.runSessionKey],
+              sessionsSend: sessionsSendCallable ? options?.sessionsSend : undefined,
+            }),
+          )
+        : undefined;
+      assertActionCurrent();
       const pollVoteEchoRoute = resolvePollVoteEchoRoute({
         action,
         args: params,
@@ -527,12 +564,16 @@ function* createMessageToolSteps(
         { currentThreadTs, replyToMode },
         options,
       );
+      const sourceToolContext = toolContext && {
+        ...toolContext,
+        sameChannelThreadRequired: trustedTurnContext?.toolContext?.sameChannelThreadRequired,
+      };
       const groupThread = prepareMessageToolGroupThread(params, {
         action,
         channel: scope.channel,
         accountId,
         currentAccountId: agentAccountId,
-        toolContext,
+        toolContext: sourceToolContext,
         catalog: preparedMessageToolCatalog,
       });
       let autogeneratedDeliveryFingerprint: string | undefined;
@@ -562,14 +603,19 @@ function* createMessageToolSteps(
           : undefined,
         async () => {
           let result: MessageActionResult;
+          const digests = new Map<string, string>();
           try {
             result = await runWithAgentToolSourceExecutionScope(assertActionCurrent, () =>
               groupThread.run(() =>
-                runMessageAction({
+                sentMediaDigestScope.run(digests, runMessageAction, {
                   cfg,
                   action,
                   params: actionParams,
                   actionOrigin: "message-tool",
+                  // Core delivery reports the posted text that the destination turn receives.
+                  ...(sendRun
+                    ? { forceCoreDelivery: true, checkSessionRoute: sendRun.checkRoute }
+                    : {}),
                   responsePrefixContext:
                     options?.modelProvider && options.modelId
                       ? resolveModelResponsePrefixContext({
@@ -646,7 +692,7 @@ function* createMessageToolSteps(
                 return jsonResult(queuedDelivery);
               }
               decisions.recordTypedDenial(error);
-              throw error;
+              throw describeMessageActionPartialDelivery(error);
             }
           }
           if (
@@ -669,7 +715,7 @@ function* createMessageToolSteps(
             accountId,
             currentAccountId: agentAccountId,
             sessionKey: options?.agentSessionKey,
-            toolContext,
+            toolContext: sourceToolContext,
             deliveredPayload: result.payload,
             sourceReplyFinal,
             replyToIsExplicit: Boolean(readToolStringParam(actionParams, "replyTo")),
@@ -692,10 +738,21 @@ function* createMessageToolSteps(
           ) {
             assertActionCurrent();
           }
-          const messageDelivery = embeddedMessageDelivery.projectEmbeddedMessageDeliveryFact(
+          const deliveryFact = embeddedMessageDelivery.projectEmbeddedMessageDeliveryFact(
             result,
             currentSourceReply,
           );
+          const messageDelivery = deliveryFact && {
+            ...deliveryFact,
+            ...(digests.size > 0
+              ? {
+                  [sentMediaDigestsKey]: digests,
+                  allMediaDelivered:
+                    Number(asOptionalRecord(result.payload)?.mediaDelivered) >=
+                    (collectMessagingMediaUrlsFromRecord(actionParams).length || 1),
+                }
+              : {}),
+          };
           const creationReplyTransport =
             result.kind === "action" &&
             isMessageToolConversationCreateActionName(result.action) &&
@@ -819,6 +876,14 @@ function* createMessageToolSteps(
               }
             }
           }
+          if (sendRun) {
+            const run = await startMessageSendRun(sendRun, result, toolCallId, signal);
+            response = {
+              ...response,
+              content: [...response.content, { type: "text", text: JSON.stringify({ run }) }],
+              details: { ...asOptionalRecord(response.details), run },
+            };
+          }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;
           return embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(
@@ -832,4 +897,9 @@ function* createMessageToolSteps(
       );
     },
   };
+  return bindAgentToolAvailability(tool, {
+    prepare(_preparedTool, callableTools) {
+      sessionsSendCallable = callableTools.has("sessions_send");
+    },
+  });
 }

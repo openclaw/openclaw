@@ -29,6 +29,7 @@ import type { EmbeddedRunAttemptResult } from "../embedded-agent-runner/run/type
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { subscribeAgentCommentaryDiagnostics } from "./commentary-diagnostics.js";
 import { recordAgentHarnessPreflightOwner } from "./errors.js";
+import { emitHarnessRunStarted } from "./run-diagnostics.js";
 import {
   EmptySettledTurnFinalizationError,
   type PreparedSettledTurnFinalizationResult,
@@ -255,6 +256,14 @@ function emitAgentHarnessRunCompleted(params: {
       ...agentHarnessDiagnosticBase(harness, attemptParams, trace ?? result.diagnosticTrace),
       durationMs: Date.now() - startedAt,
       outcome,
+      ...(outcome === "error"
+        ? {
+            errorCategory:
+              completion.outcome === "blocked"
+                ? "hook_block"
+                : diagnosticErrorCategory(terminal.promptError),
+          }
+        : {}),
       ...(result.agentHarnessResultClassification
         ? { resultClassification: result.agentHarnessResultClassification }
         : {}),
@@ -287,17 +296,9 @@ function createAgentHarnessLifecycleDiagnostics(
     contentPolicy.inputMessages && params.prompt
       ? { userPrompt: truncateDiagnosticContent(params.prompt) }
       : undefined;
-  emitTrustedDiagnosticEventWithPrivateData(
-    {
-      type: "harness.run.started",
-      ...agentHarnessDiagnosticBase(harness, params, trace),
-    },
-    harnessContent ? { harnessContent } : undefined,
-  );
-  const unsubscribe = subscribeAgentCommentaryDiagnostics(
-    params.config,
-    agentHarnessDiagnosticBase(harness, params, trace),
-  );
+  const harnessBase = agentHarnessDiagnosticBase(harness, params, trace);
+  emitHarnessRunStarted(harnessBase, harnessContent);
+  const unsubscribe = subscribeAgentCommentaryDiagnostics(params.config, harnessBase);
   const complete = (completion: AgentRunCompletion, classifyMissingError = false) =>
     emitAgentRunCompleted(
       params,
@@ -419,6 +420,14 @@ export async function runAgentHarnessLifecycleAttempt(
   } finally {
     diagnostics.unsubscribe();
     transcriptOwner?.declarePromptProjection(undefined);
+  }
+
+  if (
+    result.terminal.kind === "failed" &&
+    result.replayMetadata?.replaySafe &&
+    !result.replayMetadata.hadPotentialSideEffects
+  ) {
+    recordAgentHarnessPreflightOwner(result.terminal.error, harness.id);
   }
 
   diagnostics.complete({

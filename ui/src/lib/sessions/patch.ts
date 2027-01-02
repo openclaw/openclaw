@@ -1,5 +1,5 @@
 import type { SessionsPatchParams } from "../../../../packages/gateway-protocol/src/index.js";
-import type { SessionsPatchResult } from "../../api/types.ts";
+import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 
 export type { SessionToolOverrides } from "../../../../packages/gateway-protocol/src/index.js";
 
@@ -11,6 +11,10 @@ export type SessionPatch = Pick<
   | "expectedSandboxMode"
   | "expectedPermissionMode"
   | "expectedLifecycleRevision"
+  | "expectedSidebarParentKey"
+  | "expectedSidebarRoot"
+  | "expectedArchived"
+  | "expectedCategory"
   | "label"
   | "icon"
   | "color"
@@ -32,9 +36,15 @@ export type SessionPatch = Pick<
   | "archived"
   | "pinned"
   | "sidebarRoot"
+  | "sidebarParentKey"
   | "snoozedUntil"
   | "unread"
 >;
+
+export const changesSessionPlacement = (patch: SessionPatch) =>
+  patch.category !== undefined ||
+  patch.sidebarParentKey !== undefined ||
+  patch.sidebarRoot !== undefined;
 
 export type SessionPatchOptions = {
   agentId?: string;
@@ -47,6 +57,7 @@ export type SessionPatchOptions = {
     read: () => SessionPatchResult | null;
     subscribe: (onConfirmed: () => void) => () => void;
   };
+  placementBefore?: GatewaySessionRow;
   onConfirmed?: (result: SessionPatchResult) => void;
   onDeferredSettled?: () => void;
   onRejected?: (error: unknown) => void;

@@ -13,6 +13,7 @@ import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
   getDiscordChannelPolicyBinding,
+  isDiscordChannelIdKey,
 } from "./channel-policy-state.js";
 
 function resolveDiscordGuildKey(
@@ -46,30 +47,24 @@ function resolveDiscordGuildKey(
   return guilds["*"] ? "*" : undefined;
 }
 
-function resolveDiscordChannelKey(
+function resolveDiscordChannelNameKey(
   channelEntries: NonNullable<DiscordConfig["guilds"]>[string]["channels"],
-  params: { groupId?: string | null; groupChannel?: string | null },
+  groupChannel?: string | null,
 ): string | undefined {
-  if (!channelEntries || Object.keys(channelEntries).length === 0) {
+  const channelSlug = normalizeDiscordSlug(groupChannel);
+  if (!channelEntries || !channelSlug || isDiscordChannelIdKey(channelSlug)) {
     return undefined;
   }
-  const groupChannel = params.groupChannel;
-  const channelSlug = normalizeDiscordSlug(groupChannel);
-  if (params.groupId && channelEntries[params.groupId]) {
-    return params.groupId;
-  }
-  if (channelSlug && channelEntries[channelSlug]) {
+  if (channelEntries[channelSlug]) {
     return channelSlug;
   }
-  if (channelSlug && channelEntries[`#${channelSlug}`]) {
-    return `#${channelSlug}`;
-  }
-  return groupChannel && channelEntries[channelSlug] ? channelSlug : undefined;
+  return channelEntries[`#${channelSlug}`] ? `#${channelSlug}` : undefined;
 }
 
-function resolveDiscordPolicyScope(params: ChannelGroupContext): {
+export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   tree: ScopeTree;
   path: string[];
+  channelKey?: string;
 } {
   const guilds =
     (params.accountId
@@ -81,24 +76,31 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
     return { tree: { scopes: {} }, path: [] };
   }
   const channels = guild.channels;
-  let channelKey = resolveDiscordChannelKey(channels, params);
-  if (channelKey !== params.groupId) {
-    const boundKey = params.groupId
-      ? findDiscordChannelPolicyKey(params.accountId, guildKey, params.groupId)
-      : undefined;
-    if (boundKey !== undefined && channels?.[boundKey]) {
-      channelKey = boundKey;
-    } else if (
-      channelKey !== undefined &&
-      getDiscordChannelPolicyBinding(params.accountId, guildKey, channelKey) !== undefined
-    ) {
-      channelKey = undefined;
+  const findIdKey = (id?: string | null) => {
+    if (!id) {
+      return undefined;
     }
+    if (channels?.[id]) {
+      return id;
+    }
+    const boundKey = findDiscordChannelPolicyKey(params.accountId, guildKey, id);
+    return boundKey !== undefined && channels?.[boundKey] ? boundKey : undefined;
+  };
+  // A thread's own entry wins, then its parent channel's, then an unresolved name key.
+  let channelKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
+  if (channelKey === undefined) {
+    const nameKey = resolveDiscordChannelNameKey(channels, params.groupChannel);
+    channelKey =
+      nameKey !== undefined &&
+      getDiscordChannelPolicyBinding(params.accountId, guildKey, nameKey) === undefined
+        ? nameKey
+        : undefined;
   }
   const channel = channelKey !== undefined ? channels?.[channelKey] : undefined;
   return {
     tree: { scopes: { guild, ...(channel ? { channel } : {}) } },
     path: channel ? ["guild", "channel"] : ["guild"],
+    channelKey,
   };
 }
 

@@ -1,3 +1,7 @@
+import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
+import { listApprovedPairedDeviceRoles } from "../../infra/device-pairing-identity.js";
+import type { PairedDevice } from "../../infra/device-pairing.types.js";
+
 export type DeviceTokenBinding = {
   device_id: string;
   role: string;
@@ -82,6 +86,15 @@ export async function checkDeviceTokenPeer(params: {
     presentedFrom: params.peerKey,
   });
   return { ok: false, reason: "device-token-peer-mismatch" };
+}
+
+export function isOpenClawIdBrowserDevice(
+  device: Pick<PairedDevice, "clientId" | "role" | "roles">,
+): boolean {
+  return (
+    device.clientId === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+    !listApprovedPairedDeviceRoles(device).includes("node")
+  );
 }
 
 export function hasOpenClawIdOperatorBinding(deviceId: string): boolean {

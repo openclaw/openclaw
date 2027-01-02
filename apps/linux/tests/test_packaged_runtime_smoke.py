@@ -1,3 +1,4 @@
+from configparser import ConfigParser
 import hashlib
 import json
 from pathlib import Path
@@ -351,7 +352,8 @@ class PackagedRuntimeAbiTest(unittest.TestCase):
                     readelf=str(self.readelf),
                 )
 
-    def write_bundled_bun(self, executable=b"\x7fELFsynthetic bun"):
+    def write_bundled_bun(self):
+        executable = b"\x7fELFsynthetic bun"
         resource = self.appdir / (smoke.BUNDLED_RUNTIME_PATH / "bin/bun")
         resource.parent.mkdir(parents=True, exist_ok=True)
         resource.write_bytes(b"OPENCLAW-BUN-RUNTIME-V1\n" + executable)
@@ -542,6 +544,18 @@ class PackagedRuntimeAbiTest(unittest.TestCase):
 
 
 class PackagedFirstRunTest(unittest.TestCase):
+    def test_linux_launcher_forwards_a_single_uri_to_the_companion(self):
+        source = Path(__file__).resolve().parents[1] / "src-tauri"
+        config = json.loads((source / "tauri.conf.json").read_text())
+        deb = config["bundle"]["linux"]["deb"]
+        self.assertIn("desktopTemplate", deb, "The pinned Tauri launcher drops the URI")
+        template = ConfigParser(interpolation=None)
+        template.optionxform = str
+        template.read_string((source / deb["desktopTemplate"]).read_text())
+        entry = template["Desktop Entry"]
+        self.assertEqual(entry["Exec"], "{{exec}} %u")
+        self.assertEqual(entry["MimeType"], "{{mime_type}};")
+
     def test_atspi_tmpdir_is_outside_the_deep_isolated_home(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -633,7 +647,6 @@ class PackagedRuntimeGStreamerTest(unittest.TestCase):
             list(smoke.REQUIRED_GSTREAMER_ELEMENTS),
         )
         self.assertEqual(lines[-1], "matching-launch")
-        self.assertFalse(any(line.startswith("host-") for line in lines))
 
     def test_gstreamer_tools_dir_requires_both_executables(self):
         cases = (

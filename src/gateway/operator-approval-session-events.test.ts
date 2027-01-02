@@ -4,7 +4,9 @@ import path from "node:path";
 import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -22,6 +24,12 @@ import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { ExecApprovalManager, type ExecApprovalRecord } from "./exec-approval-manager.js";
 import { installTestApprovalClock } from "./exec-approval-manager.test-support.js";
+import { guardBrowserChannel } from "./openclaw-id/tunnel-principal.js";
+import {
+  acceptRemoteApprovalRequester,
+  bindRemoteApprovalRequester,
+} from "./operator-approval-requester.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import { createOperatorApprovalSessionEventRuntime } from "./operator-approval-session-events.js";
 import {
   createClient,
@@ -38,6 +46,7 @@ import {
 import * as operatorApprovalStore from "./operator-approval-store.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import { createSessionMessageSubscriberRegistry } from "./server-chat-state.js";
+import { dispatchProfile } from "./server/client-fixtures.test-support.js";
 
 const SIBLING_SESSION_KEY = "agent:main:parent:sibling";
 const tempDirs: string[] = [];
@@ -287,13 +296,9 @@ describe("operator approval session events", () => {
         );
       } else {
         expect(
-          await resolveOperatorApproval({
-            id: "already-resolved",
-            decision: "deny",
-            resolver: { kind: "device", id: "reviewer-device" },
-            nowMs: 2_000,
-            databaseOptions,
-          }),
+          await resolveOperatorApproval(
+            deviceDecision("already-resolved", "deny", "reviewer-device", 2_000, databaseOptions),
+          ),
         ).toMatchObject({ outcome: "resolved" });
       }
       const reviewerClient = createReviewer();
@@ -358,7 +363,7 @@ describe("operator approval session events", () => {
     const reviewer = createClient({ connId: "reviewer", scopes: ["operator.admin"] });
     const { runtime } = createRuntime({ clients: [reviewer], now: () => 5_000 });
     (await runtime.replay(SOURCE_SESSION_KEY, reviewer)).release();
-    const held = createDeferredCore();
+    const held = createTestCheckpoint();
     let releaseWriter: (() => void) | undefined;
     // oxlint-disable-next-line typescript/unbound-method -- call below preserves the intercepted port receiver.
     const onMessage = MessagePort.prototype.on;
@@ -397,10 +402,7 @@ describe("operator approval session events", () => {
     );
     let replay: ReturnType<typeof runtime.replay> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(held.promise, writing, "Writer did not reach its transaction"),
-        signal,
-      );
+      await held.waitBefore(writing, "Writer did not reach its transaction", signal);
       replay = runtime.replay(SOURCE_SESSION_KEY, reviewer);
       const prepared = await withinTest(replay, signal);
       expect(prepared.replay.approvals.map(({ id }) => id)).toEqual(["committed-before-writer"]);
@@ -502,13 +504,9 @@ describe("operator approval session events", () => {
       retainedReplay.release();
       retainedReplay.release();
       expect(retainedReplay.isCurrent()).toBe(false);
-      const decision = resolveOperatorApproval({
-        id: "shared-replay",
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer-device" },
-        nowMs: 5_001,
-        databaseOptions,
-      });
+      const decision = resolveOperatorApproval(
+        deviceDecision("shared-replay", "deny", "reviewer-device", 5_001, databaseOptions),
+      );
       expect(secondReplay.isCurrent()).toBe(false);
       const reconnect = runtime.replay(SOURCE_SESSION_KEY, clients[0]!);
       const [terminal, refreshed] = await Promise.all([decision, reconnect]);
@@ -541,13 +539,9 @@ describe("operator approval session events", () => {
     const preparation = runtime.replay(SOURCE_SESSION_KEY, reviewerClient);
     try {
       await selected.promise;
-      const terminal = await resolveOperatorApproval({
-        id: pending.id,
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer-device" },
-        nowMs: 5_001,
-        databaseOptions,
-      });
+      const terminal = await resolveOperatorApproval(
+        deviceDecision(pending.id, "deny", "reviewer-device", 5_001, databaseOptions),
+      );
       if (terminal.outcome !== "resolved") {
         throw new Error("Expected terminal approval decision");
       }
@@ -568,6 +562,71 @@ describe("operator approval session events", () => {
       await preparation;
       delayedReply.mockRestore();
     }
+  });
+
+  it("restarts only the same person's replay when an approval is handed over", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const authority = { v: 2 as const, clawId: "claw", generation: "g1", grantId: "grant" };
+    const principal = {
+      kind: "member" as const,
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      accountId: "alice",
+      role: "viewer" as const,
+      authority,
+    };
+    guardBrowserChannel(principal, () => true);
+    const aliceDevice = (connId: string, scopes: string[], deviceId = "phone") => {
+      const client = Object.assign(createClient({ connId, scopes, deviceId }), {
+        preparedSessionProfile: { profileId: "alice", aliases: new Set(["alice"]), role: null },
+        authenticatedUserProfile: dispatchProfile("alice"),
+        internal: { authenticatedOperator: true, openclawIdPrincipal: principal },
+      });
+      client.connect.role = "operator";
+      return client;
+    };
+    const phone = aliceDevice("phone", ["operator.approvals"]);
+    const readOnly = aliceDevice("read-only", ["operator.read"]);
+    const readOnlyTablet = aliceDevice("read-only-tablet", ["operator.read"], "tablet");
+    const unrelated = createReviewer();
+    const { runtime, subscribers, broadcastToConnIds } = createRuntime({
+      clients: [phone, readOnly, readOnlyTablet, unrelated],
+      now: () => 5_000,
+    });
+    for (const { connId } of [phone, readOnly, readOnlyTablet, unrelated]) {
+      subscribers.subscribe(connId!, SOURCE_SESSION_KEY, { includeApprovals: true });
+    }
+    const phoneReplay = await runtime.replay(SOURCE_SESSION_KEY, phone);
+    const readOnlyReplay = await runtime.replay(SOURCE_SESSION_KEY, readOnly);
+    const tabletReplay = await runtime.replay(SOURCE_SESSION_KEY, readOnlyTablet);
+    const unrelatedReplay = await runtime.replay(SOURCE_SESSION_KEY, unrelated);
+    const record = await insertPendingApproval({
+      databaseOptions,
+      id: "handed-over",
+      reviewerDeviceIds: ["removed-laptop"],
+    });
+    const raised = {
+      id: record.id,
+      expiresAtMs: Date.now() + 60_000,
+      approvalReviewerDeviceIds: ["removed-laptop"],
+    };
+    bindRemoteApprovalRequester(raised, {
+      profileId: "alice",
+      openclawIdPrincipal: principal,
+      openclawIdDeviceId: "removed-laptop",
+    });
+    acceptRemoteApprovalRequester(raised);
+    await withGatewayToolCallerIdentity({ agentId: "main", sessionKey: SOURCE_SESSION_KEY }, () =>
+      runtime.publish({ phase: "pending", record }),
+    );
+    expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "session.approval",
+      expect.objectContaining({ phase: "pending" }),
+      new Set(["phone"]),
+    );
+    expect(phoneReplay.isCurrent()).toBe(false);
+    expect(unrelatedReplay.isCurrent()).toBe(true);
+    expect(readOnlyReplay.isCurrent()).toBe(true);
+    expect(tabletReplay.isCurrent()).toBe(true);
   });
 
   it("publishes committed expiry to ancestor recipients", async () => {

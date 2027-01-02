@@ -212,9 +212,9 @@ export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAg
     ? "This surface is pinned-only: set pin=true to create or update a durable session dashboard widget. Inline and device presentation are unavailable."
     : currentChannelPresenter
       ? "Show widgets through the current channel presenter; follow result.presentation for delivery."
-      : inlineAvailable
+      : inlineHostEnabled
         ? "Keep one-off visualizations inline; pin for explicit dashboard requests or multiple non-code visualizations."
-        : "Inline previews are unavailable this turn; set pin=true to save to the session dashboard.";
+        : "Inline previews are unavailable; set pin=true to save to the session dashboard.";
   const capabilityGuidance = describeDashboardCapabilities(currentPluginRegistry());
   const channelGuidance = currentChannelPresenter?.capabilities.authoringGuidance;
   const stateCapability = currentChannelPresenter?.capabilities.state;

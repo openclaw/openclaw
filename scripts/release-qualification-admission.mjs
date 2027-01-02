@@ -473,6 +473,9 @@ function verifyProducerContract(producer, runGh) {
       /^ {2}admit_qualification:$/mu.test(source),
     "P does not declare the qualification admission contract",
   );
+  return {
+    packageOnlySupported: /^ {2}RELEASE_PACKAGE_ONLY_CANDIDATE_CONTRACT: "1"$/mu.test(source),
+  };
 }
 
 function validateQualificationExemptionEvidence(exemption, runGh, downloadArchive = runGh) {
@@ -571,7 +574,13 @@ function validateQualificationExemptionEvidence(exemption, runGh, downloadArchiv
         job.run_attempt === evidence.runAttempt &&
         job.head_sha === evidence.targetSha &&
         (["success", "skipped", "neutral"].includes(job.conclusion) ||
-          (job.name === "Kova mock provider performance" && job.conclusion === "failure")),
+          (job.conclusion === "failure" &&
+            receipt.jobs.some(
+              (recorded) =>
+                recorded.name === job.name &&
+                recorded.conclusion === job.conclusion &&
+                recorded.url === job.html_url,
+            ))),
     ) &&
       receipt.jobs.every(
         (recorded) =>
@@ -894,7 +903,7 @@ function readQualificationAdmission(
   );
   const producer = admissionDescriptorProducer(descriptor, repository);
   const { artifactId, artifactDigest, artifactSizeBytes } = descriptor;
-  verifyProducerContract(producer, runGh);
+  const capabilities = verifyProducerContract(producer, runGh);
   const initial = verifyProducer(producer, runGh, true);
   const metadata = api(repository, "actions/artifacts/" + artifactId, runGh);
   const jobs = api(
@@ -957,17 +966,21 @@ function readQualificationAdmission(
       isDeepStrictEqual(initial.triggeringOperator, final.triggeringOperator),
     "Admission authority changed during acquisition",
   );
-  return receipt;
+  return { receipt, ...capabilities };
 }
 
 export function qualificationAdmissionSupportingEvidence(params) {
-  return (readQualificationAdmission(params, false).coverage.exemptions ?? []).map(
+  return (readQualificationAdmission(params, false).receipt.coverage.exemptions ?? []).map(
     ({ supportingEvidence }) => supportingEvidence,
   );
 }
 
-export function verifyQualificationAdmission(params) {
+export function verifyQualificationAdmissionWithCapabilities(params) {
   return readQualificationAdmission(params, true);
+}
+
+export function verifyQualificationAdmission(params) {
+  return verifyQualificationAdmissionWithCapabilities(params).receipt;
 }
 
 function main() {

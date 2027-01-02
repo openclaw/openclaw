@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { AgentSelectionRequiredError, listAgentIds } from "../../agents/agent-scope-config.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   classifySessionKeyShape,
@@ -46,8 +49,10 @@ import {
 } from "./session-actor-storage-binding.js";
 import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
 import { getSessionInputActor } from "./session-input-actor.js";
+import { composeSessionSourceAssertion } from "./session-source-authority.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "./session-store-owner.js";
 import { completeSessionTranscriptCommit } from "./session-transcript-commit-completion.js";
+import { runExclusiveSessionStoreWrite } from "./store-writer.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 import {
   captureSessionTranscriptSourcePublication,
@@ -194,10 +199,18 @@ export async function persistSessionTranscriptTurn(
         !append.prepareMessageAfterIdempotencyCheck &&
         !append.beforeFreshMessageCommit,
     );
-  const target = await prepareTranscriptTurnTarget(scope, options.config, {
-    deferRuntimeTarget: fixedMessages,
-    reuseResidentEntry: fixedMessages,
-  });
+  const prepareTarget = () =>
+    prepareTranscriptTurnTarget(scope, options.config, {
+      deferRuntimeTarget: fixedMessages,
+      reuseResidentEntry: fixedMessages,
+    });
+  const target =
+    fixedMessages && scope.storePath && scope.sessionKey && getDatabaseEngineInput("agent")
+      ? await runExclusiveSessionStoreWrite(scope.storePath, prepareTarget, {
+          identities: [scope.sessionKey],
+          reentrant: true,
+        })
+      : await prepareTarget();
   const resolved = scope.sessionStore
     ? resolveSessionEntryFromStore({ store: scope.sessionStore, sessionKey: target.sessionKey })
     : undefined;
@@ -262,6 +275,7 @@ export async function persistSessionTranscriptTurn(
     publishWhen: options.publishWhen ?? "when-appended",
     appendedMessages,
     runId: options.runId,
+    assistantItemIds: options.assistantItemIds,
   });
 
   return {
@@ -291,6 +305,13 @@ async function appendTranscriptTurnMessages(
   const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];
   for (const append of selectedMessages) {
     const { shouldAppend: _shouldAppend, workerPreparation, ...appendOptions } = append;
+    const {
+      prepareMessageAfterIdempotencyCheck: prepare,
+      beforeFreshMessageCommit,
+      ...preparedOptions
+    } = workerPreparation ?? {};
+    const source =
+      beforeFreshMessageCommit && composeSessionSourceAssertion([beforeFreshMessageCommit]);
     const result = await appendTranscriptMessage(
       {
         ...(target.agentId ? { agentId: target.agentId } : {}),
@@ -301,7 +322,15 @@ async function appendTranscriptTurnMessages(
       },
       {
         ...appendOptions,
-        ...workerPreparation,
+        ...preparedOptions,
+        ...(prepare || source
+          ? {
+              preparation: {
+                prepareMessage: prepare && (async (message: unknown) => prepare(message)),
+                source,
+              },
+            }
+          : {}),
         message: attachSessionTranscriptRunId(appendOptions.message, options.runId),
         ...((append.cwd ?? options.cwd) ? { cwd: append.cwd ?? options.cwd } : {}),
         ...((append.config ?? options.config) ? { config: append.config ?? options.config } : {}),
@@ -325,7 +354,6 @@ async function persistExpectedSessionTranscriptTurn(
     sessionStore?: Record<string, SessionEntry>;
   },
   options: SessionTranscriptTurnPersistOptions & {
-    atomicGroup?: boolean;
     expectedSessionId: string;
   },
   preparedTarget?: Awaited<ReturnType<typeof prepareTranscriptTurnTarget>>,
@@ -439,6 +467,7 @@ async function persistExpectedSessionTranscriptTurn(
     publishWhen: options.publishWhen ?? "when-appended",
     appendedMessages: turn.appendedMessages,
     runId: options.runId,
+    assistantItemIds: options.assistantItemIds,
   });
 
   if (turn.sessionEntry && scope.sessionStore) {
@@ -547,6 +576,7 @@ async function publishTranscriptTurnUpdate(params: {
   publishWhen: "always" | "when-appended";
   appendedMessages: TranscriptMessageAppendResult<unknown>[];
   runId?: string;
+  assistantItemIds?: readonly string[];
 }): Promise<void> {
   if (params.updateMode === "none") {
     return;
@@ -576,10 +606,14 @@ async function publishTranscriptTurnUpdate(params: {
     emitTranscriptUpdate(update);
     return;
   }
-  const sequencedMessages = appendedMessages.map((message) => ({
-    message,
-    messageSeq: readCommittedTranscriptMessageSequence(message),
-  }));
+  const sequencedMessages = appendedMessages.map((message) => {
+    const committedSeq = readCommittedTranscriptMessageSequence(message);
+    const survived = appendedMessages.length === 1 || committedSeq !== undefined;
+    return {
+      message,
+      messageSeq: survived ? (message.anchor?.displaySeq ?? committedSeq) : undefined,
+    };
+  });
   if (
     sequencedMessages.length > 1 &&
     sequencedMessages.some(({ messageSeq }) => messageSeq === undefined)
@@ -587,14 +621,23 @@ async function publishTranscriptTurnUpdate(params: {
     emitTranscriptUpdate(update);
     return;
   }
-  for (const { message, messageSeq } of sequencedMessages) {
+  for (const [index, { message, messageSeq }] of sequencedMessages.entries()) {
+    if (index > 0) {
+      await yieldToEventLoop();
+    }
     const runId = resolveTerminalAssistantTranscriptRunId(message.message, params.runId);
     emitTranscriptUpdate({
       ...update,
       message: message.message,
       messageId: message.messageId,
       ...(messageSeq !== undefined ? { messageSeq } : {}),
+      ...(message.anchor ? { anchor: message.anchor } : {}),
       ...(runId ? { runId } : {}),
+      ...(params.assistantItemIds &&
+      isRecord(message.message) &&
+      message.message.role === "assistant"
+        ? { assistantItemIds: params.assistantItemIds }
+        : {}),
     });
   }
 }

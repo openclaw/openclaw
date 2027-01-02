@@ -2,9 +2,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
+import { registerAgentRunCapacityWait } from "../../infra/agent-run-capacity-wait.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendInputImage,
   CliBackendMessageInjection,
   CliBackendToolPermissionRequest,
@@ -17,20 +21,24 @@ import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RunExit, TerminationReason } from "../../process/supervisor/types.js";
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyBackendTurnStatus } from "../../sessions/session-controller.turn-status.types.js";
+import type { SessionWatchdogWait } from "../../sessions/session-controller.watchdog.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
 import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
-import type { CliTerminalInterruption } from "../cli-output-contracts.js";
+import type { CliNativeReplyCallbacks, CliTerminalInterruption } from "../cli-output-contracts.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
 import { compileStructuredInputQuestions } from "../harness/structured-input.js";
 import {
-  restartCliLiveSession,
   createCliLiveSessionCapability,
-  ensureCliLiveSessionMemory,
+  createSessionLimitError,
+  finishCliLiveSessionTurn,
+  getCliLiveSessionBeforeEncoding,
+  holdWarmCliSession,
+  prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { createCliAbortError } from "./execute-node-claude.js";
 import { closePluginIterator, waitForIteratorValue } from "./execute-plugin-iterator.js";
@@ -40,13 +48,40 @@ import { createSteeredCliMessageInjection } from "./execute-plugin.steered-trans
 import { resolveCliExecutionInvocation } from "./execution-command.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
+import { isBundledClaudeCliBackend } from "./helpers.js";
 import { recordCliSubmittedInput } from "./input-attribution.js";
 import * as noOutputPolicy from "./no-output-timeout-policy.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
+import { startCliPromptHook } from "./turn-admission.js";
 import type { PreparedCliRunContext } from "./types.js";
+import { prepareCliWorktreeCapability } from "./worktree-capability.js";
 
 function denyTool(message: string): CliBackendToolPermissionResult {
   return { behavior: "deny", message };
+}
+
+export function buildCliToolHookContext(context: PreparedCliRunContext) {
+  const run = context.params;
+  const requester = buildHarnessHostRequester(run);
+  return {
+    ...(run.agentId ? { agentId: run.agentId } : {}),
+    ...(run.config ? { config: run.config } : {}),
+    cwd: context.cwd ?? context.workspaceDir,
+    workspaceDir: context.workspaceDir,
+    ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
+    sessionId: run.sessionId,
+    runId: run.runId,
+    ...(run.trigger ? { trigger: run.trigger } : {}),
+    ...(run.approvalReviewerDeviceId
+      ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
+      : {}),
+    ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
+    ...(Object.keys(requester).length > 0 ? { requester } : {}),
+    turnSourceChannel: run.messageChannel ?? run.messageProvider,
+    turnSourceTo: run.chatId ?? run.currentChannelId,
+    turnSourceAccountId: run.agentAccountId,
+    turnSourceThreadId: run.currentThreadTs,
+  };
 }
 
 function createPluginToolPermissionHandler(params: {
@@ -110,32 +145,13 @@ function createPluginToolPermissionHandler(params: {
       }
     }
 
-    const requester = buildHarnessHostRequester(run);
     const hookResult = await runBeforeToolCallHookForRun(
       {
         toolName: canonicalToolName,
         params: policyInput,
         ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
         signal,
-        ctx: {
-          ...(run.agentId ? { agentId: run.agentId } : {}),
-          ...(run.config ? { config: run.config } : {}),
-          cwd: params.context.cwd ?? params.context.workspaceDir,
-          workspaceDir: params.context.workspaceDir,
-          ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
-          sessionId: run.sessionId,
-          runId: run.runId,
-          ...(run.trigger ? { trigger: run.trigger } : {}),
-          ...(run.approvalReviewerDeviceId
-            ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
-            : {}),
-          ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
-          ...(Object.keys(requester).length > 0 ? { requester } : {}),
-          turnSourceChannel: run.messageChannel ?? run.messageProvider,
-          turnSourceTo: run.chatId ?? run.currentChannelId,
-          turnSourceAccountId: run.agentAccountId,
-          turnSourceThreadId: run.currentThreadTs,
-        },
+        ctx: buildCliToolHookContext(params.context),
       },
       run.admittedRunContext?.operationalRunInstance,
     );
@@ -247,6 +263,7 @@ function createPluginUserInputHandler(params: {
           delivery: {
             onBlockReply: run.onBlockReply,
             onPartialReply: run.onPartialReply,
+            onToolResult: run.onToolResult,
           },
           signal,
           isActive: () => assertionSucceeds(assertQuestionActive),
@@ -276,9 +293,13 @@ function createPluginUserInputHandler(params: {
   };
 }
 
+export function resolveLivePluginStart({ backendResolved }: PreparedCliRunContext) {
+  return isBundledClaudeCliBackend(backendResolved) ? "activation" : "handoff";
+}
+
 export async function executePluginOwnedProcess(params: {
   context: PreparedCliRunContext;
-  execute: CliBackendExecute;
+  execute: CliBackendExecuteV2;
   executionCommand: string;
   executionArgv0?: string;
   executionArgs: readonly string[];
@@ -291,6 +312,7 @@ export async function executePluginOwnedProcess(params: {
   sessionId?: string;
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
+  parsedTerminalCount?: () => number | undefined;
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
@@ -299,6 +321,7 @@ export async function executePluginOwnedProcess(params: {
   setOnActiveLoopbackAskUserDeadlineChange?: (listener: (() => void) | undefined) => void;
   onNoOutputTimeout?: (error: FailoverError) => void;
   onInterrupted?: (reason: CliTerminalInterruption["reason"]) => boolean;
+  saveUserMessage?: CliNativeReplyCallbacks["saveUserMessage"];
   mcpCapture?: {
     captureKey?: string;
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
@@ -310,7 +333,8 @@ export async function executePluginOwnedProcess(params: {
   };
   liveSession?: {
     requiredGeneration?: string;
-    onProcessReused?: () => void;
+    onProcessActivated?: (reused: boolean) => void;
+    encodeArgs?: () => readonly string[] | undefined;
   };
 }): Promise<RunExit> {
   const run = params.context.params;
@@ -320,7 +344,8 @@ export async function executePluginOwnedProcess(params: {
     cwd,
     env: params.env,
   });
-  const executionArgs = [...leadingArgv, ...params.executionArgs];
+  let executionArgs = [...leadingArgv, ...params.executionArgs];
+  const encodeLiveArgs = params.liveSession?.encodeArgs;
 
   const startedAt = Date.now();
   const controller = new AbortController();
@@ -350,6 +375,45 @@ export async function executePluginOwnedProcess(params: {
   };
   let watchdog: ReturnType<typeof createCliPluginWatchdog> | undefined;
 
+  let releaseCapacityWait: ReturnType<typeof registerAgentRunCapacityWait>;
+  let slotWait: SessionWatchdogWait | undefined;
+  let waitingForSlot = false;
+  const onSlotWait = (waiting: boolean) => {
+    waitingForSlot = waiting;
+    if (waiting) {
+      if (run.lifecycleGeneration) {
+        releaseCapacityWait = registerAgentRunCapacityWait(run.runId, run.lifecycleGeneration);
+      }
+      slotWait = run.diagnosticOwner?.watchdogAttempt?.beginWait({
+        kind: "runtime_owned",
+        releaseStartsSemanticWindow: true,
+        isCurrent: () => waitingForSlot && !signal.aborted,
+      });
+      watchdog?.reset();
+    } else {
+      releaseCapacityWait?.(run.abortSignal?.aborted ? "abandoned" : "admitted");
+      releaseCapacityWait = undefined;
+      slotWait?.close();
+      slotWait = undefined;
+      watchdog?.noteOutput();
+    }
+    const runContext = getAgentRunContext(run.runId);
+    if (!runContext || run.executionMode === "side-question") {
+      return;
+    }
+    emitAgentEventForRunContext(
+      {
+        runId: run.runId,
+        sessionKey: run.sessionKey,
+        stream: "run_status",
+        data: waiting
+          ? { phase: "waiting_for_model", reason: "slot" }
+          : { phase: "starting_model" },
+      },
+      runContext,
+    );
+  };
+
   let messageInjection: CliBackendMessageInjection | undefined;
   let turnStatus: ReplyBackendTurnStatus | undefined;
   const detachReplyBackend = attachCliReplyBackend(
@@ -370,6 +434,7 @@ export async function executePluginOwnedProcess(params: {
         getInjection: () => messageInjection,
         signal,
         context: params.context,
+        saveUserMessage: params.saveUserMessage,
         onInputSubmitted: (recorder) => {
           if (run.senderIsOwner) {
             recordCliSubmittedInput(
@@ -385,7 +450,9 @@ export async function executePluginOwnedProcess(params: {
   );
 
   let iterator: AsyncIterator<Record<string, unknown>> | undefined;
+  let worktreeOwner: ReturnType<typeof prepareCliWorktreeCapability> | undefined;
   let liveSession: ReturnType<typeof createCliLiveSessionCapability> | undefined;
+  let releaseWarmSession: (() => void) | undefined;
   let terminalResult: "none" | "success" | "error" = "none";
   try {
     const requestToolPermission = createPluginToolPermissionHandler({
@@ -404,6 +471,7 @@ export async function executePluginOwnedProcess(params: {
       activeToolCount: () => Math.max(params.activeToolCount?.() ?? 0, outstanding.approvals),
       backgroundTaskCount: () => outstanding.background,
       compactionActive: () => params.compactionActive?.() ?? false,
+      waitingForSlot: () => waitingForSlot,
       hasObservedActivity: () => outstanding.observed,
       hasReplayUnsafeActivity: () => outstanding.replayUnsafe,
       onNoOutputTimeout: (error) => {
@@ -413,41 +481,92 @@ export async function executePluginOwnedProcess(params: {
       },
       onOverallTimeout: () => {
         termination.reason = "overall-timeout";
-        controller.abort(new Error("CLI plugin runtime exceeded its execution timeout."));
+        controller.abort(
+          waitingForSlot
+            ? createSessionLimitError(params.context, signal)
+            : new Error("CLI plugin runtime exceeded its execution timeout."),
+        );
       },
     });
     params.setOnActiveLoopbackAskUserDeadlineChange?.(() => watchdog?.reset());
     params.setOnCompactionActiveChange?.(() => reportOutstandingWork());
 
     watchdog.reset();
-    if (
-      params.liveSession &&
-      (params.forceNewSession ||
-        (Boolean(params.context.preparedBackend.backend.resumeArgs?.length) && !params.useResume))
-    ) {
-      if (params.liveSession.requiredGeneration) {
-        throw new Error("The required CLI live session cannot be replaced by a fresh process.");
-      }
-      await restartCliLiveSession(params.context, signal);
-    }
     if (params.liveSession) {
-      await ensureCliLiveSessionMemory(params.context, signal);
-      liveSession = createCliLiveSessionCapability({
-        context: params.context,
-        argv: [command, ...executionArgs],
-        argv0: params.executionArgv0,
-        env: params.env,
-        ...params.liveSession,
-        captureKey: params.mcpCapture?.captureKey,
-        beginCapture: (captureKey) =>
-          params.mcpCapture?.beginCapture(captureKey, assertCaptureCurrent),
-        abortSignal: signal,
-        claimResources: params.context.preparedBackend.claimLiveSessionResources,
-      });
+      const forceNewSession =
+        params.forceNewSession ||
+        (Boolean(params.context.preparedBackend.backend.resumeArgs?.length) && !params.useResume);
+      if (!forceNewSession) {
+        releaseWarmSession = holdWarmCliSession(params.context);
+      }
+      if (params.liveSession.requiredGeneration) {
+        if (forceNewSession) {
+          throw new Error("The required CLI live session cannot be replaced by a fresh process.");
+        }
+      } else {
+        await prepareCliLiveSessionStart(params.context, signal, onSlotWait, forceNewSession);
+      }
+      signal.throwIfAborted();
+      const createCapability = (beforeEncoding?: string) =>
+        createCliLiveSessionCapability({
+          beforeEncoding,
+          context: params.context,
+          argv: [command, ...executionArgs],
+          argv0: params.executionArgv0,
+          env: params.env,
+          ...params.liveSession,
+          onSlotWait,
+          captureKey: params.mcpCapture?.captureKey,
+          beginCapture: (captureKey) =>
+            params.mcpCapture?.beginCapture(captureKey, assertCaptureCurrent),
+          abortSignal: signal,
+          claimResources: params.context.preparedBackend.claimLiveSessionResources,
+        });
+      liveSession = createCapability();
+      if (encodeLiveArgs) {
+        const beforeEncoding = liveSession.fingerprint;
+        const previous = getCliLiveSessionBeforeEncoding(params.context);
+        if (previous && previous !== beforeEncoding) {
+          await liveSession.restart();
+          signal.throwIfAborted();
+        }
+        await startCliPromptHook(run);
+        signal.throwIfAborted();
+        const encodedArgs = encodeLiveArgs();
+        if (encodedArgs) {
+          executionArgs = [...leadingArgv, ...encodedArgs];
+          liveSession = createCapability(beforeEncoding);
+        }
+      }
     } else {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
+    worktreeOwner = prepareCliWorktreeCapability({
+      context: params.context,
+      signal,
+    });
+    const prepare = scheduledNoticePrompt(run.runId);
+    if (
+      liveSession &&
+      (prepare ||
+        run.onCommandStart ||
+        encodeLiveArgs ||
+        resolveLivePluginStart(params.context) === "handoff")
+    ) {
+      const current = liveSession.current();
+      if (current && current.fingerprint !== liveSession.fingerprint) {
+        await liveSession.restart();
+        signal.throwIfAborted();
+      }
+    }
+    if (prepare) {
+      await prepare("transport");
+    }
+    if (liveSession && run.onCommandStart && !encodeLiveArgs) {
+      await run.onCommandStart();
+      signal.throwIfAborted();
+    }
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
@@ -503,6 +622,7 @@ export async function executePluginOwnedProcess(params: {
             ),
           }
         : {}),
+      worktrees: worktreeOwner.capability,
       requestToolPermission: AsyncLocalStorage.bind(requestToolPermission),
       requestUserInput: AsyncLocalStorage.bind(
         createPluginUserInputHandler({
@@ -524,14 +644,6 @@ export async function executePluginOwnedProcess(params: {
         outstanding.replayUnsafe = true;
         throw new Error("CLI plugin runtime emitted an invalid structured stream event.");
       }
-      if (next.value.type === "result" && next.value.openclaw_interim_result !== true) {
-        terminalResult =
-          terminalResult === "error" ||
-          next.value.is_error === true ||
-          (typeof next.value.subtype === "string" && next.value.subtype.startsWith("error_"))
-            ? "error"
-            : "success";
-      }
       if (
         next.value.type === "system" &&
         next.value.subtype === "background_tasks_changed" &&
@@ -540,7 +652,17 @@ export async function executePluginOwnedProcess(params: {
         outstanding.background = next.value.tasks.filter(isRecord).length;
         reportOutstandingWork();
       }
+      const before = params.parsedTerminalCount?.();
       params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      const accepted = before === undefined || params.parsedTerminalCount?.() !== before;
+      if (next.value.type === "result" && next.value.openclaw_interim_result !== true && accepted) {
+        terminalResult =
+          terminalResult === "error" ||
+          next.value.is_error === true ||
+          (typeof next.value.subtype === "string" && next.value.subtype.startsWith("error_"))
+            ? "error"
+            : "success";
+      }
       outstanding.observed = true;
       if (
         !(next.value.type === "system" && next.value.subtype === "init") &&
@@ -564,6 +686,9 @@ export async function executePluginOwnedProcess(params: {
       }
       termination.reason = "manual-cancel";
     }
+    if (termination.reason === "overall-timeout" && waitingForSlot) {
+      throw controller.signal.reason;
+    }
     if (termination.reason === "exit" && terminalResult !== "error") {
       if (
         params.liveSession?.requiredGeneration &&
@@ -585,6 +710,8 @@ export async function executePluginOwnedProcess(params: {
       throw error;
     }
   } finally {
+    releaseCapacityWait?.();
+    slotWait?.close();
     turnStatus = undefined;
     params.mcpCapture?.registerTurnInterrupt?.(undefined);
     watchdog?.dispose();
@@ -593,7 +720,15 @@ export async function executePluginOwnedProcess(params: {
     params.onOutstandingWorkChange?.(false);
     controller.abort(new Error("CLI plugin runtime turn is no longer active."));
     detachReplyBackend?.();
-    await closePluginIterator(iterator);
+    try {
+      await closePluginIterator(iterator);
+    } finally {
+      if (params.liveSession) {
+        releaseWarmSession?.();
+        finishCliLiveSessionTurn(signal);
+      }
+      await worktreeOwner?.settle();
+    }
   }
 
   return {

@@ -216,6 +216,15 @@ export const createUpdateConfigSnapshot = async () => { advanceFinalizationFixtu
       : "export const createUpdateConfigSnapshot = async () => {};",
 );
 override(
+  "../infra/openclaw-root.ts",
+  `import { resolveOpenClawPackageRoot as resolveRoot } from ${original("../infra/openclaw-root.ts")};
+export const resolveOpenClawPackageRoot = (options) => resolveRoot(
+  options.moduleUrl === ${JSON.stringify(sourceUrl("./update-cli/shared.ts"))}
+    ? { ...options, moduleUrl: ${JSON.stringify(pathToFileURL(installedEntry).href)} }
+    : options,
+);`,
+);
+override(
   "../daemon/gateway-entrypoint.ts",
   `export const resolveGatewayInstallEntrypoint = async () => ${JSON.stringify(installedEntry)};`,
 );
@@ -268,6 +277,7 @@ if (doctorDeadline || scenario === "borrowed-phase") {
     "./update-cli/update-finalization-output.ts",
     `
 import { captureUpdateFinalizationDoctorOutput as capture } from ${original("./update-cli/update-finalization-output.ts")};
+export * from ${original("./update-cli/update-finalization-output.ts")};
 import { advanceFinalizationFixtureClock, restoreFinalizationFixtureClock } from ${JSON.stringify(fixtureClockUrl)};
 export function captureUpdateFinalizationDoctorOutput(phase) {
   const append = capture(phase);

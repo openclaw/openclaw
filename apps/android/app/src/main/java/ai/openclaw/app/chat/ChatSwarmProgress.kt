@@ -2,6 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asObjectOrNull
+import ai.openclaw.app.i18n.nativeString
 import kotlinx.serialization.json.JsonObject
 
 private const val MAX_TRACKED_SWARM_GROUPS = 10_000
@@ -20,6 +21,7 @@ data class ChatSwarmDot(
   val key: String,
   val label: String,
   val status: ChatSwarmDotStatus,
+  val runId: String? = null,
 )
 
 data class ChatSwarmPhase(
@@ -27,6 +29,8 @@ data class ChatSwarmPhase(
   val title: String?,
   val dots: List<ChatSwarmDot>,
   val hidden: Int,
+  /** Every worker, including those past the dot limit. */
+  val workers: List<ChatSwarmDot> = dots,
 )
 
 data class ChatSwarmGroup(
@@ -209,12 +213,13 @@ internal fun buildChatSwarmGroups(
     if (!belongsToParent(row, groupId, matchesParent)) return@forEach
     val status = swarmDotStatus(row) ?: return@forEach
     val label = listOfNotNull(row.label, row.displayName, row.derivedTitle, row.key).firstOrNull { it.isNotBlank() } ?: row.key
+    val runId = if (status == ChatSwarmDotStatus.Done || status == ChatSwarmDotStatus.Failed) row.lastRunId else row.activeRunIds?.singleOrNull()
     byGroup.getOrPut(groupId, ::mutableListOf) +=
       Entry(
         phase = row.swarmPhase?.trim()?.takeIf(String::isNotEmpty),
         phaseRank = row.swarmPhaseRank ?: Int.MAX_VALUE,
         log = row.swarmLog?.trim()?.takeIf(String::isNotEmpty),
-        dot = ChatSwarmDot(key = row.key, label = label, status = status),
+        dot = ChatSwarmDot(key = row.key, label = label, status = status, runId = runId),
       )
   }
 
@@ -237,12 +242,13 @@ internal fun buildChatSwarmGroups(
               title = bucket.first().phase,
               dots = dots.take(MAX_RENDERED_SWARM_DOTS_PER_PHASE),
               hidden = (dots.size - MAX_RENDERED_SWARM_DOTS_PER_PHASE).coerceAtLeast(0),
+              workers = phaseDots,
             )
           }.sortedWith(compareBy<ChatSwarmPhase> { phaseRanks.getValue(it.key) }.thenBy(ChatSwarmPhase::key))
       val dots = entries.map(Entry::dot)
       ChatSwarmGroup(
         groupId = groupId,
-        label = groupId.substringAfterLast(':'),
+        label = swarmGroupLabel(groupId, dots),
         running = dots.count { it.status == ChatSwarmDotStatus.Running },
         done = dots.count { it.status == ChatSwarmDotStatus.Done },
         failed = dots.count { it.status == ChatSwarmDotStatus.Failed },
@@ -253,6 +259,16 @@ internal fun buildChatSwarmGroups(
       group.phases.any { phase -> phase.dots.any { it.status == ChatSwarmDotStatus.Queued || it.status == ChatSwarmDotStatus.Running } }
     }.sortedBy(ChatSwarmGroup::groupId)
 }
+
+private fun swarmGroupLabel(
+  groupId: String,
+  workers: List<ChatSwarmDot>,
+): String =
+  when {
+    !groupId.startsWith("swarm:") || groupId.count { it == ':' } < 2 -> groupId.substringAfterLast(':')
+    workers.size > 1 -> nativeString("Parallel tasks")
+    else -> workers.single().let { if (it.label == it.key) nativeString("Swarm") else it.label }
+  }
 
 private fun swarmDotStatus(row: ChatSessionEntry): ChatSwarmDotStatus? =
   when {
