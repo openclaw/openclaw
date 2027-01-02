@@ -56,30 +56,27 @@ const createTestJob = (jobInput = input(), opts?: Parameters<typeof createJob>[2
 
 const convergence = { enabledExplicit: true, nowMs: NOW };
 
-it(
-  "preserves an explicit message-edit scope through create, storage, update, and revocation",
-  () => {
-    const targets = [
-      { channel: "telegram", accountId: "default", target: "-1001:topic:1", messageId: "42" },
-      { channel: "telegram", accountId: "default", target: "-1002:topic:1", messageId: "73" },
-    ];
-    const current = createTestJob(agentInput({ messageEditTargets: targets }));
-    expect(current.messageEditTargets).toEqual(targets);
-    expect(current.messageEditTargets).not.toBe(targets);
-    expect(stripJobRuntimeFields(current).messageEditTargets).toEqual(targets);
-    const revision = resolveCronJobGrantDefinitionRevision(current);
-    const patch = normalizeCronJobPatch({ messageEditTargets: targets.slice(0, 1) });
-    if (!patch) {
-      throw new Error("expected normalized edit scope");
-    }
-    applyJobPatch(current, patch);
-    expect(current.messageEditTargets).toEqual([targets[0]]);
-    expect(resolveCronJobGrantDefinitionRevision(current)).not.toBe(revision);
-    applyJobPatch(current, { messageEditTargets: null });
-    expect(current.messageEditTargets).toBeUndefined();
-    expect(stripJobRuntimeFields(current)).not.toHaveProperty("messageEditTargets");
-  },
-);
+it("preserves an explicit message-edit scope through create, storage, update, and revocation", () => {
+  const targets = [
+    { channel: "telegram", accountId: "default", target: "-1001:topic:1", messageId: "42" },
+    { channel: "telegram", accountId: "default", target: "-1002:topic:1", messageId: "73" },
+  ];
+  const current = createTestJob(agentInput({ messageEditTargets: targets }));
+  expect(current.messageEditTargets).toEqual(targets);
+  expect(current.messageEditTargets).not.toBe(targets);
+  expect(stripJobRuntimeFields(current).messageEditTargets).toEqual(targets);
+  const revision = resolveCronJobGrantDefinitionRevision(current);
+  const patch = normalizeCronJobPatch({ messageEditTargets: targets.slice(0, 1) });
+  if (!patch) {
+    throw new Error("expected normalized edit scope");
+  }
+  applyJobPatch(current, patch);
+  expect(current.messageEditTargets).toEqual([targets[0]]);
+  expect(resolveCronJobGrantDefinitionRevision(current)).not.toBe(revision);
+  applyJobPatch(current, { messageEditTargets: null });
+  expect(current.messageEditTargets).toBeUndefined();
+  expect(stripJobRuntimeFields(current)).not.toHaveProperty("messageEditTargets");
+});
 
 it.each([clearCronOwnerAccountPins, retireTransferredCronAuthority])(
   "does not transfer message-edit authorization through %s",

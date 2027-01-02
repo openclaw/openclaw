@@ -163,8 +163,12 @@ it.each(["trusted", "account"] as const)(
         },
       ],
     };
-    expect(cronJobMessageActionAuthorityInputsEqual(job, { ...job, messageEditTargets: [] })).toBe(false);
-    expect(cronJobMessageActionAuthorityInputsEqual(job, { ...job, displayName: "Renamed" })).toBe(true);
+    expect(cronJobMessageActionAuthorityInputsEqual(job, { ...job, messageEditTargets: [] })).toBe(
+      false,
+    );
+    expect(cronJobMessageActionAuthorityInputsEqual(job, { ...job, displayName: "Renamed" })).toBe(
+      true,
+    );
   },
 );
 

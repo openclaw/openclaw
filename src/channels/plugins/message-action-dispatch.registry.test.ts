@@ -479,32 +479,31 @@ function registerScopedEditor() {
 }
 
 describe("scheduled exact edit scope", () => {
-  it(
-    "keeps two exact targets delegated without inventing a current conversation and closes the capability",
-    async () => {
-      const fixture = registerScopedEditor();
-      let retained: ChannelMessageActionContext["assertScheduledMessageEdit"];
-      const provider = fixture.handleAction.getMockImplementation()!;
-      fixture.handleAction.mockImplementation(async (ctx) => {
-        retained = ctx.assertScheduledMessageEdit;
-        expect(ctx.conversationReadOrigin).toBe("delegated");
-        expect(ctx.senderIsOwner).toBe(false);
-        expect(ctx.toolContext).toBeUndefined();
-        expect(ctx).not.toHaveProperty("messageActionAuthorization");
-        return provider(ctx);
-      });
-      for (const target of fixture.targets) {
-        await expectDelivery(
-          dispatchChannelMessageAction({
-            ...fixture.context,
-            params: { ...fixture.context.params, to: target.target, messageId: target.messageId },
-          }),
-        );
-      }
-      expect(fixture.handleAction).toHaveBeenCalledTimes(2);
-      expect(() => retained?.({ target: "room-b:topic:1", messageId: "73" })).toThrow("invocation ended");
-    },
-  );
+  it("keeps two exact targets delegated without inventing a current conversation and closes the capability", async () => {
+    const fixture = registerScopedEditor();
+    let retained: ChannelMessageActionContext["assertScheduledMessageEdit"];
+    const provider = fixture.handleAction.getMockImplementation()!;
+    fixture.handleAction.mockImplementation(async (ctx) => {
+      retained = ctx.assertScheduledMessageEdit;
+      expect(ctx.conversationReadOrigin).toBe("delegated");
+      expect(ctx.senderIsOwner).toBe(false);
+      expect(ctx.toolContext).toBeUndefined();
+      expect(ctx).not.toHaveProperty("messageActionAuthorization");
+      return provider(ctx);
+    });
+    for (const target of fixture.targets) {
+      await expectDelivery(
+        dispatchChannelMessageAction({
+          ...fixture.context,
+          params: { ...fixture.context.params, to: target.target, messageId: target.messageId },
+        }),
+      );
+    }
+    expect(fixture.handleAction).toHaveBeenCalledTimes(2);
+    expect(() => retained?.({ target: "room-b:topic:1", messageId: "73" })).toThrow(
+      "invocation ended",
+    );
+  });
 
   it.each([
     { accountId: "other" },
@@ -521,28 +520,25 @@ describe("scheduled exact edit scope", () => {
     );
   });
 
-  it(
-    "does not accept target additions from model params or a retained mutable target list",
-    async () => {
-      const fixture = registerScopedEditor();
-      const extra = {
-        channel: fixture.plugin.id,
-        accountId: "default",
-        target: "extra",
-        messageId: "99",
-      };
-      fixture.targets.push(extra);
-      await expect(
-        dispatchChannelMessageAction({
-          ...fixture.context,
-          params: { to: "extra", messageId: "99", messageEditTargets: fixture.targets },
-        }),
-      ).rejects.toThrow("outside this job's explicit messageEditTargets");
-      await expect(
-        dispatchChannelMessageAction({ ...fixture.context, action: "delete" }),
-      ).rejects.toThrow("No explicit scheduled edit scope");
-    },
-  );
+  it("does not accept target additions from model params or a retained mutable target list", async () => {
+    const fixture = registerScopedEditor();
+    const extra = {
+      channel: fixture.plugin.id,
+      accountId: "default",
+      target: "extra",
+      messageId: "99",
+    };
+    fixture.targets.push(extra);
+    await expect(
+      dispatchChannelMessageAction({
+        ...fixture.context,
+        params: { to: "extra", messageId: "99", messageEditTargets: fixture.targets },
+      }),
+    ).rejects.toThrow("outside this job's explicit messageEditTargets");
+    await expect(
+      dispatchChannelMessageAction({ ...fixture.context, action: "delete" }),
+    ).rejects.toThrow("No explicit scheduled edit scope");
+  });
 
   it.each(["job revoked", "run cancelled", "owner revoked", "capability revoked"] as const)(
     "stops a queued provider request after %s",

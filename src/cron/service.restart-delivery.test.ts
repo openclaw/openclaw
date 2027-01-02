@@ -528,6 +528,7 @@ it.each(["narrow", "clear"] as const)(
       messageId: "73",
     };
     const job = makeCronJob({
+      agentId: "main",
       payload: { kind: "agentTurn", message: "update existing messages", toolsAllow: ["message"] },
       scheduledToolPolicy: { version: 1, mode: "trusted" },
       messageEditTargets: [first, second],
