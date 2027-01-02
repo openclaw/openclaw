@@ -712,7 +712,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.retryDelaysMs?.length ?? Infinity,
       );
       const idleRetryLimit =
-        !retry.idleTimedOut || retry.closing || transientRetryBudget !== undefined
+        !retry.idleTimedOut ||
+        (retry.closing && retryLimitsConfigured) ||
+        transientRetryBudget !== undefined
           ? undefined
           : hasFallback
             ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK

@@ -21,10 +21,13 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-it(
-  "does not promise a saved chat when the model goes silent in a run that keeps none",
+it.each([
+  { after: "a finished tool", emptyAnswer: false },
+  { after: "an empty answer", emptyAnswer: true },
+])(
+  "ends a run without a saved chat after three silent requests following $after",
   { timeout: 120_000 },
-  async () => {
+  async ({ emptyAnswer }) => {
     const root = tempDirs.make("openclaw-agent-exec-silent-http-");
     const configPath = path.join(root, "openclaw.json");
     const model = "silent-fixture/test-model";
@@ -34,6 +37,17 @@ it(
         request.resume();
         requests += 1;
         response.writeHead(200, { "content-type": "text/event-stream" });
+        if (emptyAnswer && requests === 2) {
+          response.end(
+            `data: ${JSON.stringify({
+              id: "chatcmpl_empty_fixture",
+              choices: [
+                { index: 0, delta: { role: "assistant", content: "" }, finish_reason: "stop" },
+              ],
+            })}\n\ndata: [DONE]\n\n`,
+          );
+          return;
+        }
         if (requests > 1) {
           response.flushHeaders();
           return;
@@ -102,14 +116,19 @@ it(
               cwd: root,
               codeMode: "direct",
               thinking: "off",
-              timeout: "15",
+              timeout: "60",
               json: true,
             },
             createTestRuntime(),
           );
           const shown = JSON.stringify(result.envelope);
           expect(await fs.readFile(path.join(root, "note.txt"), "utf8")).toBe("ran\n");
-          expect(shown).toContain("The model didn't answer before this request's time limit.");
+          expect(requests).toBe(emptyAnswer ? 5 : 4);
+          if (!emptyAnswer) {
+            expect(shown).toContain(
+              "Steps it had already finished are not undone and may run again if you repeat the request.",
+            );
+          }
           expect(shown).not.toContain("saved in this chat");
         });
       },

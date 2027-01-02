@@ -1180,3 +1180,20 @@ it.each([
     );
   },
 );
+
+it(
+  "stops a closing request at the configured retry count",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      emptyAnswer: true,
+      limitsRetries: true,
+      silences: 9,
+    });
+    expect(outcome.status).not.toBe("ok");
+    expect(outcome.models).toHaveLength(4);
+    expect(outcome.effects).toEqual(["ran"]);
+  },
+);
