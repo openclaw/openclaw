@@ -250,6 +250,26 @@ except FileNotFoundError:
     if operation != 'remove' or not ignore_missing_parent:
         raise
 `;
+const MIRROR_RUNTIME_LOOKUP_SCRIPT = `workdir=$1; paths=\${2:+$2:}$PATH:; shift 2
+while [ -n "$paths" ]; do
+  dir=\${paths%%:*}; paths=\${paths#*:}
+  case "$dir" in /*) ;; *) dir=$workdir/$dir ;; esac
+  for entry in "$dir" "$dir/node" "$dir/bun"; do
+    [ "$entry" = "$dir" ] || [ -L "$entry" ] || continue
+    cursor=$entry; suffix=
+    while [ ! -e "$cursor" ] && [ ! -L "$cursor" ]; do
+      cursor=\${cursor%/}
+      suffix=/\${cursor##*/}$suffix
+      cursor=\${cursor%/*}; cursor=\${cursor:-/}
+    done
+    target=$(readlink -n -f -- "$cursor" && printf .) || { printf sync; exit 0; }
+    target=\${target%.}
+    for root do
+      case "$entry/" in */../*) ;; "\${root%/}/"*) printf sync; exit 0 ;; esac
+      case "$target$suffix/" in "\${root%/}/"*) printf sync; exit 0 ;; esac
+    done
+  done
+done`;
 const ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT = [
   "set -e",
   'target="$1"',
@@ -856,11 +876,16 @@ class OpenShellSandboxBackendImpl {
       return roots.some(({ remote }) => isOpenShellRemotePathInside(remote, candidate));
     };
     if (!lookupPaths.some(readsMirror)) {
-      const image = await this.runRemoteShellScriptInternal({
-        script: 'printf %s "$PATH"',
+      const lookup = await this.runRemoteShellScriptInternal({
+        script: MIRROR_RUNTIME_LOOKUP_SCRIPT,
+        args: [
+          this.params.remoteWorkspaceDir,
+          lookupPaths.join(":"),
+          ...roots.map(({ remote }) => remote),
+        ],
         signal,
       });
-      if (!image.stdout.toString("utf8").split(":").some(readsMirror)) {
+      if (lookup.stdout.length === 0) {
         return;
       }
     }

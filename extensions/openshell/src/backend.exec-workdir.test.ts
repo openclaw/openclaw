@@ -856,6 +856,53 @@ it.skipIf(process.platform === "win32").each([
   },
 );
 
+it.skipIf(process.platform === "win32").each([
+  { alias: "directory", prior: "stale", current: "" },
+  { alias: "executable", prior: "old", current: "new" },
+  { alias: "absent", prior: "", current: "added" },
+  { alias: "unrelated", prior: "image", current: "unused" },
+] as const)(
+  "resolves a guest $alias alias before probing a mirror",
+  async ({ alias, prior, current }) => {
+    const workspaceDir = await createWorkspace();
+    const guest = await connectProbeGuest();
+    const outside = await createWorkspace("outside");
+    const target = alias === "unrelated" ? outside : guest;
+    if (prior) {
+      await writeFiles(target, { "bin/node": prior });
+    }
+    if (current) {
+      await writeFiles(workspaceDir, { "bin/node": current });
+    }
+    const lookup = path.join(outside, "project-bin");
+    if (alias === "executable") {
+      await fs.mkdir(lookup);
+      await fs.symlink(path.join(target, "bin/node"), path.join(lookup, "node"));
+    } else {
+      await fs.symlink(path.join(target, "bin"), lookup);
+    }
+    const backend = await createBackend("agent:mirror-alias-" + alias, workspaceDir, {
+      mode: "mirror",
+      skillsWorkspaceDir: await createWorkspace("skills"),
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    const reply = await transport.runCommand(
+      {
+        script: 'exe=$(cat); if [ -f "$exe" ]; then cat "$exe"; else printf missing; fi',
+        stdin: path.join(lookup, "node"),
+      },
+      [lookup, "../outside"],
+    );
+    if (alias === "unrelated") {
+      expect(reply.stdout.toString()).toBe(prior);
+      expect(seedUploadCalls()).toHaveLength(0);
+    } else {
+      expect(reply.stdout.toString()).toBe(current || "missing");
+    }
+  },
+);
+
 it.skipIf(process.platform === "win32").each([true, false])(
   "decides whether to seed before a probe creates the nested workdir (empty: %s)",
   async (empty) => {
