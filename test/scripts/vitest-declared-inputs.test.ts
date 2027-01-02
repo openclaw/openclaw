@@ -18,6 +18,14 @@ const singleOwnerCases: [string, string][] = [
     "test/scripts/projection-write-cost.test.ts",
     "scripts/perf/projection-write-cost/wait-for-deletions.c",
   ],
+  [
+    "test/scripts/sandbox-template-git-refresh-measure.test.ts",
+    "scripts/perf/sandbox-template-git-refresh-measure.mjs",
+  ],
+  [
+    "test/scripts/sandbox-template-git-refresh-measure.test.ts",
+    "scripts/perf/sandbox-template-git-checkout.c",
+  ],
   ["test/scripts/ios-lifecycle-workflow.test.ts", "test/scripts/fixtures/ios-access-restart.mjs"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
