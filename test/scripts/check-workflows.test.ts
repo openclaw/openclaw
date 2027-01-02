@@ -1944,6 +1944,7 @@ describe("check-workflows", () => {
       let pythonDefault: string | undefined;
       let nodeDefault: string | undefined;
       let runnerHome = temp;
+      let runnerPath = caller;
       const run = (
         deps = dependencies,
         version = language,
@@ -1988,7 +1989,7 @@ describe("check-workflows", () => {
             PRE_COMMIT_HOME: home,
             WARM_HOME: realpathSync(home),
             XDG_CACHE_HOME: cache,
-            PATH: caller,
+            PATH: runnerPath,
             SKIP: skip,
           },
         });
@@ -2173,9 +2174,19 @@ describe("check-workflows", () => {
           expect(select({ language: "node" })).toMatch(/^private /u);
           writeCommand(caller, "npm", ["exit 1"]);
           expect(select({ language: "node" })).toMatch(/^private /u);
+          runnerHome = caller;
+          runnerPath = home + "/../caller";
+          expect(select({ language: "node" })).toBe(retained);
+          runnerPath = caller;
           runnerHome = path.join(temp, "runner-home");
           mkdirSync(runnerHome, { mode: 0o700 });
           expect(select({ language: "node", language_version: "default" })).toBe(retained);
+          const shims = path.join(caller, "shims");
+          mkdirSync(shims, { mode: 0o700 });
+          writeCommand(shims, "npm", ["exit 1"]);
+          runnerPath = shims + path.delimiter + caller;
+          expect(select({ language: "node" })).toMatch(/^private /u);
+          runnerPath = caller;
           rmSync(path.join(caller, "npm"));
           expect(select({ language: "node" })).toMatch(/^private /u);
           runnerHome = temp;

@@ -1137,8 +1137,6 @@ function protectedVenvLink(checkout: string, file: string) {
 }
 
 function defaultNodeVersion() {
-  // pre-commit's node.get_default_version excludes shims and home installs.
-  // Keep the full version scan when PATH lookup could differ from its runner.
   if (process.platform === "win32") {
     return "default";
   }
@@ -1153,12 +1151,16 @@ function defaultNodeVersion() {
   ) {
     return undefined;
   }
+  const lexicalPath = (value: string) =>
+    value
+      .split(sep)
+      .filter((part) => part && part !== ".")
+      .join(sep);
+  const user = lexicalPath(home);
   const system = ["node", "npm"].every((command) => {
     const file = findExecutableOnPath(command, path, process.platform, process.env, process.cwd());
     return (
-      file &&
-      !/[/\\]shims[/\\]/u.test(file) &&
-      (dirname(home) === home || !resolve(file).startsWith(resolve(home) + sep))
+      file && !/[/\\]shims[/\\]/u.test(file) && (!user || !lexicalPath(file).startsWith(user + sep))
     );
   });
   return system ? "system" : "default";

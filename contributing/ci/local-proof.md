@@ -467,6 +467,13 @@ run the hook's own entry point. Only the pinned scanner needs an actionlint
 executable. Node companions can reuse the nodeenv launcher and npm executables.
 The checker accepts relative bin links that point directly to protected files
 inside the same environment, including nested npm dependencies.
+If your hook selects `node_env-system`, a broken npm link in an older Node
+installation leaves that hook usable offline. With no version set,
+[pre-commit chooses system Node](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/node.py#L20-L33)
+on POSIX when it finds both Node and npm outside shims and a non-root home.
+It [compares their paths](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/lang_base.py#L59-L77)
+as listed on PATH, keeping `..` components. On Windows it chooses `default`.
+
 The checker uses each hook's effective language version, including versions
 inherited from the manifest or the top-level `default_language_version`. A
 local Python alias restricted to `pre-push` leaves the shared store usable
