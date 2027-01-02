@@ -19,6 +19,36 @@ import {
   visitPluginSourceReferences,
 } from "./plugin-source-references.js";
 
+type BunJavaScriptScanner = {
+  Transpiler: new (options: { loader: "js" }) => {
+    scan(source: string): { imports: Array<{ kind: string; path: string }> };
+  };
+};
+
+function scanCapturedBunBundle(source: string, text: string) {
+  if (!process.versions.bun || !/\.m?js$/.test(source)) {
+    return undefined;
+  }
+  const body = text.replace(/\bconst\s+require\s*=\s*[\w$]+\(import\.meta\.url\);/, "");
+  const mayUseRequire = /\brequire\b(?![ \t]+\w)/.test(body);
+  if (mayUseRequire || /\b(?:__filename|meta)\b|\bimport\s*\(/.test(body)) {
+    return undefined;
+  }
+  const bun: BunJavaScriptScanner | undefined = Reflect.get(globalThis, "Bun");
+  if (!bun?.Transpiler) {
+    return undefined;
+  }
+  try {
+    const { imports } = new bun.Transpiler({ loader: "js" }).scan(text);
+    if (imports.every((item) => item.kind === "import-statement")) {
+      return new Set(imports.map((item) => item.path));
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export function createPluginGenerationReferenceCapture({
   source,
   rootDir,
@@ -269,10 +299,20 @@ export function createPluginGenerationReferenceCapture({
         }
         return inspected;
       }
+      const text = readSource();
+      if (!entry) {
+        const staticImports = scanCapturedBunBundle(source, text);
+        if (staticImports) {
+          for (const specifier of staticImports) {
+            observed.set(`import\0${specifier}`, null);
+          }
+          return { staticImports, observed: new Map(observed), acquisitions: [] };
+        }
+      }
       acquisitions = [];
       const staticImports = visitPluginSourceReferences(
         source,
-        readSource(),
+        text,
         () => resolution.get(source),
         entry && !executableEntry
           ? captureObserved
