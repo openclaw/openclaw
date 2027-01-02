@@ -410,6 +410,7 @@ function proofConfig(params: {
   gateway: NonNullable<OpenClawConfig["gateway"]>;
   tools?: OpenClawConfig["tools"];
   teamServer?: boolean;
+  limitFirstTurn?: boolean;
 }) {
   return {
     agents: {
@@ -456,7 +457,17 @@ function proofConfig(params: {
         },
       },
     },
-    plugins: { slots: { memory: "none" } },
+    plugins: {
+      slots: { memory: "none" },
+      ...(params.limitFirstTurn && {
+        entries: {
+          "first-turn-limit": {
+            enabled: true,
+            hooks: { allowPromptInjection: true, allowConversationAccess: true },
+          },
+        },
+      }),
+    },
     tools: params.tools ?? { profile: "full", codeMode: false, toolSearch: false },
   } satisfies OpenClawConfig;
 }
@@ -722,6 +733,7 @@ async function startSharedSession(
   { accounts, model, tempHome, workspaceDir }: Awaited<ReturnType<typeof startProof>>,
   tools: NonNullable<OpenClawConfig["tools"]>,
   teamServer = false,
+  limitFirstTurn = false,
 ) {
   const port = await getFreePort();
   const certPath = path.join(tempHome, "cert.pem");
@@ -734,6 +746,7 @@ async function startSharedSession(
     modelBaseUrl: model.baseUrl,
     tools,
     teamServer,
+    limitFirstTurn,
     gateway: {
       publicOrigin: `https://127.0.0.1:${port}`,
       trustedProxies: ["127.0.0.1"],
@@ -944,9 +957,39 @@ const COMMAND_TOOLS = {
 } satisfies OpenClawConfig["tools"];
 
 describe("the turn after a person's command finishes", { timeout: 120_000 }, () => {
-  async function startCommandChat(codeMode = false) {
+  async function startCommandChat(codeMode = false, limitFirstTurn = false) {
     const proof = await startProof(codeMode ? "after-command-code-mode" : "after-command");
-    const chat = await startSharedSession(proof, { ...COMMAND_TOOLS, codeMode }, true);
+    if (limitFirstTurn) {
+      const dir = path.join(proof.workspaceDir, ".openclaw", "extensions", "first-turn-limit");
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: "first-turn-limit",
+          activation: { onStartup: true },
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+        }),
+      );
+      await fs.writeFile(
+        path.join(dir, "index.ts"),
+        `export default {
+          id: "first-turn-limit",
+          register(api) {
+            api.on("before_prompt_build", (event) =>
+              event.prompt.includes("Run job limited.")
+                ? { toolsAllow: ["exec", "process"] }
+                : undefined,
+            );
+          },
+        };`,
+      );
+    }
+    const chat = await startSharedSession(
+      proof,
+      { ...COMMAND_TOOLS, codeMode },
+      true,
+      limitFirstTurn,
+    );
     const release = (job: string) =>
       fs.writeFile(path.join(proof.workspaceDir, `release-${job}`), "");
     const replyAfter = async (job: string) => {
@@ -972,6 +1015,27 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
         expect.soft(await replyAfter(job)).toContain(`signed in as ${account}`);
       }
       expect(accounts.toolCallAccounts).toEqual(["alice-account", "team-account"]);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a plugin's tool limit from the turn that started the command (Code Mode: %s)",
+    async (codeMode) => {
+      const { accounts, model, gateway, sessionKey, workspaceDir, release, replyAfter } =
+        await startCommandChat(codeMode, true);
+      for (const [job, server] of [
+        ["limited", SERVER],
+        ["limited", TEAM_SERVER],
+        ["open", TEAM_SERVER],
+      ] as const) {
+        model.afterCommand.server = server;
+        model.repliesAfterCommand.length = 0;
+        await fs.rm(path.join(workspaceDir, `release-${job}`), { force: true });
+        await ask(gateway.client, sessionKey, `Run job ${job}.`);
+        await release(job);
+        await replyAfter(job);
+      }
+      expect(accounts.toolCallAccounts).toEqual(["team-account"]);
     },
   );
 

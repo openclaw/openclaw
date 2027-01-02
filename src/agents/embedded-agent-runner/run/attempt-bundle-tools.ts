@@ -380,13 +380,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
-      const usableBundledTools = executable.filter((tool) => bundledToolNames.has(tool.name));
-      sessionEventToolNamesRef.push(
-        ...[
-          ...usableBundledTools.flatMap(toolPolicyNames),
-          ...signInTools.map((tool) => tool.name),
-        ].filter((name) => !sessionEventToolNamesRef.includes(name)),
-      );
       if (absentMobileUiRoute) {
         absentMobileUiRoute.otherwiseCallable = executable.some(isBuiltInMobileUiTool);
       }
@@ -456,6 +449,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               !absentPluginNodeOffers.has(tool.name),
           );
     };
+    let settledNames: string[] = [];
+    const settleSessionEventTools = (callable: typeof toolsRaw, toolsAllow?: string[]) => {
+      const coreNames = sessionEventToolNamesRef.filter((name) => !settledNames.includes(name));
+      settledNames = [
+        ...callable.filter((tool) => bundledToolNames.has(tool.name)),
+        ...applyEmbeddedToolGrant(signInTools, toolsAllow, { toolMeta: getPluginToolMeta }),
+      ].flatMap(toolPolicyNames);
+      sessionEventToolNamesRef.splice(0, Infinity, ...coreNames, ...settledNames);
+    };
     phases.mark("attempt.bundle-tools.project");
     const uncompactedEffectiveTools = await withRuntimeToolSchemaQuarantine((record) =>
       projectTools(tools, record),
@@ -469,6 +471,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       clientTools,
       tools,
       uncompactedEffectiveTools,
+      settleSessionEventTools,
       refreshTools: (recordQuarantine: RuntimeToolSchemaQuarantineRecorder) => {
         const nextTools = normalizeTools(toolsEnabled ? toolsRaw : [], recordQuarantine);
         tools.splice(0, tools.length, ...nextTools);
