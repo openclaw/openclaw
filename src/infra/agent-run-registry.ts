@@ -169,6 +169,7 @@ export function registerAgentRunContext(
     "projectSessionMessages",
     "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
+    "peerRunJoinable",
     "hiddenHelper",
   ] as const) {
     if (context[key] !== undefined) {

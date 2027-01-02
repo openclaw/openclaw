@@ -11,13 +11,13 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
+import { appendCurrentInboundContext } from "../../agents/internal-runtime-context.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";

@@ -15,6 +15,8 @@ import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover/error.js";
+import { assembleHarnessContextEngine } from "../../agents/harness/context-engine-lifecycle.js";
+import { createContextEngine } from "../../agents/harness/context-engine-lifecycle.test-support.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -30,6 +32,7 @@ import {
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
+import type { ContextEngine } from "../../context-engine/types.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
@@ -51,6 +54,7 @@ import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gatewa
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -185,49 +189,106 @@ it("records operation-only Stop for a staged event before execution", async ({ s
   );
 });
 
+async function queueOneShotWebhook(state: OpenClawTestState, signal: AbortSignal) {
+  const { cfg, scope } = await prepareAutomationSession(state, "notice");
+  const due = Date.now();
+  const job = silentJob("notice", scope.sessionKey, request, due);
+  job.state.runningAtMs = due;
+  const text = "Import finished";
+  const gateway = () => createGatewayCronTargetResolver(state.env, { warn() {} });
+  await gateway().deferSessionEvent(text, job, undefined, () => {}, due);
+  return {
+    text,
+    run: () =>
+      runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        ...scope,
+        cfg,
+        job,
+        text: request,
+        deliveryAttemptFence: null,
+        abortSignal: signal,
+      }),
+    async restore() {
+      resetSystemEventsForTest();
+      await gateway().restoreDeferredSessionEvents(job);
+      return peekSystemEventEntries(scope.sessionKey).map((event) => event.text);
+    },
+  };
+}
+
 it("does not replay a queued webhook after a transcript hook reads and blocks it", ({
   signal,
   onTestFinished,
 }) =>
   runEventFixture("notice-retry", onTestFinished, async (state) => {
-    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
-    const scope = { agentId: "main", sessionKey: "agent:main:notice" };
-    const due = Date.now();
-    await replaceSessionEntry(scope, {
-      sessionId: "notice",
-      updatedAt: due,
-      permissionMode: "full",
-    });
-    const job = makeCronJob({
-      agentId: scope.agentId,
-      sessionTarget: `session:${scope.sessionKey}`,
-      schedule: { kind: "at", at: new Date(due).toISOString() },
-      state: { runningAtMs: due, nextRunAtMs: due },
-      delivery: { mode: "none" },
-    });
-    const text = "Import finished";
-    const gateway = () => createGatewayCronTargetResolver(state.env, { warn() {} });
     onTestFinished(resetSystemEventsForTest);
-    await gateway().deferSessionEvent(text, job, undefined, () => {}, due);
+    const notice = await queueOneShotWebhook(state, signal);
     const block = vi.fn((_event: unknown) => ({ block: true }));
     globalHooks.initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "before_message_write", handler: block }]),
     );
     onTestFinished(globalHooks.resetGlobalHookRunner);
-    await runCronSessionTurn({
-      ...TEST_SCHEDULED_TURN,
-      ...scope,
-      cfg,
-      job,
-      text: request,
-      deliveryAttemptFence: null,
-      abortSignal: signal,
-    });
-    expect(JSON.stringify(block.mock.calls)).toContain(text);
-    resetSystemEventsForTest();
-    await gateway().restoreDeferredSessionEvents(job);
-    expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
+    await notice.run();
+    expect(JSON.stringify(block.mock.calls)).toContain(notice.text);
+    expect(await notice.restore()).toEqual([]);
   }));
+
+it.for(["before", "after"] as const)(
+  "delivers a one-shot webhook once when the runner stops %s the inbox write",
+  (phase, { signal, onTestFinished }) =>
+    runEventFixture("notice-assembly", onTestFinished, async (state) => {
+      onTestFinished(resetSystemEventsForTest);
+      const notice = await queueOneShotWebhook(state, signal);
+      const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages }) => ({
+        messages,
+        estimatedTokens: 0,
+      }));
+      const engine = createContextEngine({ assemble });
+      const operations = await import("../../plugin-state/plugin-state-operation.js");
+      const remove = operations.deletePluginStateKeys;
+      const runner = new AbortController();
+      model.mockReset().mockImplementation(async (params) => {
+        const attempt = runner.signal.aborted ? signal : runner.signal;
+        await assembleHarnessContextEngine({
+          contextEngine: engine,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          modelId: "test",
+          messages: [],
+          prompt: params.prompt,
+          abortSignal: attempt,
+          beforePrompt: scheduledNoticePrompt(params.runId, attempt),
+        });
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      {
+        using _ = vi
+          .spyOn(operations, "deletePluginStateKeys")
+          .mockImplementationOnce(async (...args) => {
+            if (phase === "before") {
+              runner.abort();
+            }
+            await remove(...args);
+            runner.abort();
+          });
+        expect(await notice.run()).toMatchObject({
+          status: "error",
+          executionStarted: phase === "after",
+        });
+      }
+      expect(runner.signal.aborted).toBe(true);
+      if (phase === "before") {
+        expect(assemble).not.toHaveBeenCalled();
+        expect(await notice.restore()).toEqual([notice.text]);
+        expect(await notice.run()).toMatchObject({ status: "ok" });
+      }
+      expect(assemble).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ prompt: expect.stringContaining(notice.text) }),
+      );
+      expect(await notice.restore()).toEqual([]);
+    }),
+);
 
 it.for([
   ["reminder", { kind: "systemEvent", text: request }, true],
@@ -1110,13 +1171,19 @@ it.for<{
     late: true,
     sent: ["Joined answer"],
   },
-  ...[false, true].map((late) => ({
+  {
     ...joined,
-    label: `keeps the job's own text back from everyone who joined (late=${late})`,
-    late,
+    label: "keeps the job's own text back from everyone who joined",
     own: true,
     sent: ["First answer", "Joined answer"],
-  })),
+  },
+  {
+    ...joined,
+    label: "keeps the job's own text back in a job that started hours late",
+    late: true,
+    own: true,
+    sent: ["First answer", "Joined answer"],
+  },
   {
     ...joined,
     label: "keeps a quiet job done when the chat rejects the joined person's answer",
@@ -1316,7 +1383,7 @@ async function prepareAutomationSession(
   name: string,
   entry: Partial<Parameters<typeof replaceSessionEntry>[1]> = {},
 ) {
-  await configureEventState(state, completionConfig(state.workspaceDir));
+  const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
   const scope = { agentId: "main", sessionKey: `agent:main:automation-${name}` };
   const sessionId = `automation-${name}-session`;
   await replaceSessionEntry(scope, {
@@ -1325,7 +1392,7 @@ async function prepareAutomationSession(
     permissionMode: "full",
     ...entry,
   });
-  return { scope, sessionId };
+  return { cfg, scope, sessionId };
 }
 
 function silentJob(id: string, sessionKey: string, message: string, startedAt?: number) {
