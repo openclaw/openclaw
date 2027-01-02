@@ -6,6 +6,7 @@ import {
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { createDirectoryWatchChannel } from "../infra/directory-watch-host.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
@@ -35,6 +36,16 @@ export type PreparedModelCatalogWorkerData = {
 export const GATEWAY_CATALOG_WORKERS = resolveWorkerPoolSize("singleton");
 const CATALOG_WORKER_RETIREMENT_TIMEOUT_MS = 3_000;
 const CATALOG_WORKER_HEAP_LIMITS = { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 32 };
+
+function isSpawnBrokerListenRefusal(error: unknown): boolean {
+  if (!hasErrnoCode(error, "ERR_SPAWN_BROKER_UNAVAILABLE")) {
+    return false;
+  }
+  const cause = error instanceof Error ? error.cause : undefined;
+  return (
+    hasErrnoCode(cause, "EPERM") && (cause as { syscall?: unknown } | null)?.syscall === "listen"
+  );
+}
 
 export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogResult> {
   readonly publishSourceAdmission: ReturnType<typeof createPluginSourceAdmissionPublisher>;
@@ -114,7 +125,7 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
             "openclaw-model-catalog-",
           );
         } catch (error) {
-          if (isPluginSourceAcquisitionError(error)) {
+          if (isPluginSourceAcquisitionError(error) || isSpawnBrokerListenRefusal(error)) {
             this.preparingRoot = undefined;
             throw error;
           }
