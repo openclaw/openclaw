@@ -726,14 +726,14 @@ struct GatewayNetworkPathRecoveryTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [("startup-sidecars", 500), ("gateway-restarting", 1000)])
-    func `a restarting Gateway sets the shortest retry pause`(reason: String, requestedMs: Int) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: ["startup-sidecars", "gateway-restarting"])
+    func `a restarting Gateway sets the shortest retry pause`(reason: String) async throws {
         let session = ScriptedGatewaySession { _ in
             FakeGatewayWebSocketTask(connectError: [
                 "code": "UNAVAILABLE",
                 "message": "gateway starting; retry shortly",
                 "retryable": true,
-                "retryAfterMs": requestedMs,
+                "retryAfterMs": 20000,
                 "details": ["reason": reason],
             ])
         }
@@ -746,7 +746,7 @@ struct GatewayNetworkPathRecoveryTests {
         let started = ContinuousClock.now
         await #expect(throws: GatewayConnectAuthError.self) { try await channel.connect() }
         let retry = try #require(await channel.nextRetry())
-        #expect(started.duration(to: retry) >= .milliseconds(requestedMs))
+        #expect(started.duration(to: retry) >= .seconds(20))
         await channel.shutdown()
     }
 
