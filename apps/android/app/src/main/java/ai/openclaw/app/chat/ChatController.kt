@@ -554,7 +554,16 @@ class ChatController internal constructor(
       subscriptionId = "android-chat",
       request = { gatewayId, method, params -> requestGatewayBound(gatewayId, method, params) },
       methodAdvertised = { method -> gatewayAdvertisesMethod(method) },
+      approvalsAllowed = {
+        val access = reactionAccess
+        access.role?.trim() == "operator" &&
+          (access.viewerId != null || access.scopes.any { it == "operator.approvals" || it == "operator.admin" })
+      },
+      onApprovalReplay = { onSessionApprovalReplay(it) },
     )
+
+  /** Receives approvals that were already pending when the open chat was subscribed. */
+  internal var onSessionApprovalReplay: (JsonObject) -> Unit = {}
 
   // Session-list keys are not always agent-qualified. Preserve the row's captured owner so
   // later gateway-default changes cannot retarget history, composer state, or sends.
@@ -8400,6 +8409,7 @@ class ChatController internal constructor(
       reactionAccess = reactionAccess.copy(viewerId = viewerId)
       _reactionViewerId.value = viewerId
     }
+    if (viewerId != null) scope.launch { sessionMessageSubscription.refreshApprovals() }
   }
 
   private fun publishReactionAccess() {
@@ -10158,6 +10168,11 @@ class ChatController internal constructor(
       return
     }
     if ((entry.unread != true && !neverRead) || unreadPatchRequested) return
+    // The Gateway refuses the read state from people who were invited and from viewers who cannot send.
+    val viewerCannotSend =
+      entry.sharingRole == "viewer" &&
+        ((entry.visibility ?: "shared") != "shared" || reactionAccess.sessionCap in setOf("view", "suggest"))
+    if (viewerCannotSend) return
     // switchSession acknowledges before _sessionKey updates; background upserts only
     // re-acknowledge the session that is currently open.
     if (requireActive && key != _sessionKey.value) return

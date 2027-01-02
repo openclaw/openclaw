@@ -2148,6 +2148,7 @@ class NodeRuntime internal constructor(
     }
 
   init {
+    chat.onSessionApprovalReplay = { replay -> (replay["participantApprovals"] as? JsonArray)?.let(chatPeople::replayApprovals) }
     scope.launch { chat.reactionViewerId.collect(chatPeople::setViewer) }
   }
 
