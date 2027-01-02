@@ -138,6 +138,17 @@ it(
         VITEST: process.env.VITEST,
       });
       let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
+      async function closeGateway() {
+        trace.phase("gateway-close");
+        try {
+          await server?.close({ reason: "provider overlay startup test complete" });
+        } catch (error) {
+          trace.markFailed();
+          throw error;
+        } finally {
+          trace.phase("state-cleanup");
+        }
+      }
       try {
         trace.phase("reserve-port");
         const port = await getFreePort();
@@ -177,9 +188,7 @@ it(
         trace.markFailed();
         throw error;
       } finally {
-        trace.phase("gateway-close");
-        await server?.close({ reason: "provider overlay startup test complete" });
-        trace.phase("state-cleanup");
+        await closeGateway();
       }
     }),
   90_000,
