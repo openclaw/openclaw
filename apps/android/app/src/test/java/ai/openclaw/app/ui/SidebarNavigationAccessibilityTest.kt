@@ -7,9 +7,13 @@ import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.i18n.NativeStringResources
+import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import android.graphics.Bitmap
@@ -156,6 +160,51 @@ class SidebarNavigationAccessibilityTest {
     composeRule.runOnIdle { backDispatcher.onBackPressed() }
     composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
     sidebarRow("Sessions").assertIsSelected()
+  }
+
+  @Test
+  fun unsentLocalDraftsRemainSelectableOnlyForTheirGatewayAndAgent() {
+    for (gatewayId in listOf("gateway-a", "gateway-b")) {
+      prefs.gatewayRegistry.upsert(GatewayRegistryEntry(stableId = gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = gatewayId))
+    }
+    prefs.gatewayRegistry.setActive("gateway-a")
+    val owner = ChatComposerOwner("gateway-a", "main", "agent:main:android-draft")
+    val fileOwner = owner.copy(sessionKey = "agent:main:android-file")
+    val queued = ChatSessionEntry(key = "agent:main:android-queued", ownerAgentId = "main", updatedAtMs = 20, localFallbackTitle = "Queued conversation")
+    val saved = ChatSessionEntry(key = "agent:main:saved", ownerAgentId = "main", updatedAtMs = 10, displayName = "Saved conversation")
+    showSidebar(sessions = listOf(queued, saved), activeSessionKey = saved.key)
+    composeRule.onNodeWithText("Plan the weekend").assertDoesNotExist()
+    composeRule.runOnIdle {
+      val drafts = model.chatComposerState.textDrafts
+      drafts[owner] = "Plan the weekend"
+      drafts[owner.copy(gatewayStableId = "gateway-b")] = "Other gateway draft"
+      drafts[owner.copy(agentId = "scout", sessionKey = "agent:scout:android-draft")] = "Other agent draft"
+      drafts[owner.copy(sessionKey = "agent:main:android-unverified", routingVerified = false)] = "Unverified draft"
+      drafts[owner.copy(sessionKey = queued.key)] = "Queued follow-up draft"
+      drafts[owner.copy(sessionKey = saved.key)] = "Existing conversation draft"
+      model.chatComposerState.addAttachments(fileOwner, listOf(PendingAttachment(id = "packing", fileName = "packing.txt", mimeType = "text/plain", base64 = "ZmlsZQ==")))
+    }
+
+    composeRule.onNodeWithText("Plan the weekend").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("packing.txt").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Other gateway draft").assertDoesNotExist()
+    composeRule.onNodeWithText("Other agent draft").assertDoesNotExist()
+    composeRule.onNodeWithText("Unverified draft").assertDoesNotExist()
+    composeRule.onNodeWithText("Queued follow-up draft").assertDoesNotExist()
+    composeRule.onNodeWithText("Existing conversation draft").assertDoesNotExist()
+    composeRule.onNodeWithText("Queued conversation").assertIsDisplayed()
+    composeRule.onNodeWithText("Saved conversation").assertIsDisplayed()
+    composeRule.runOnIdle {
+      assertEquals(listOf(owner.sessionKey, fileOwner.sessionKey), selectedSessions)
+      assertEquals("Plan the weekend", model.chatComposerState.textDrafts[owner])
+      assertEquals("Existing conversation draft", model.chatComposerState.textDrafts[owner.copy(sessionKey = saved.key)])
+      model.chatComposerState.textDrafts[owner] = ""
+    }
+    composeRule.onNodeWithText("Plan the weekend").assertDoesNotExist()
+    composeRule.onNodeWithText("packing.txt").assertIsDisplayed()
+    composeRule.runOnIdle { prefs.gatewayRegistry.setActive("gateway-b") }
+    composeRule.onNodeWithText("Other gateway draft").assertIsDisplayed()
+    composeRule.onNodeWithText("packing.txt").assertDoesNotExist()
   }
 
   @Test

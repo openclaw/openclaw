@@ -9,9 +9,11 @@ import ai.openclaw.app.SessionCatalogEntry
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SIDEBAR_SESSION_PAGE_SIZE
 import ai.openclaw.app.chat.SessionSnooze
+import ai.openclaw.app.chat.isLocalChatKey
 import ai.openclaw.app.chat.normalizeSidebarSectionOrder
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.operatorScopesAllowWrite
+import ai.openclaw.app.takeUtf16Safe
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawTheme
@@ -143,7 +145,29 @@ internal fun OpenClawSidebar(
       personalPins = personalPins,
     )
   val pinnedSessions = recentPresentation.pinned
-  val recentRows = recentPresentation.recent
+  val attachmentDrafts by viewModel.chatComposerState.attachments.collectAsState()
+  val textDrafts = viewModel.chatComposerState.textDrafts
+  val localDrafts =
+    if (visible && gatewayStableId != null) {
+      (textDrafts.ownersNewestFirst() + attachmentDrafts.keys)
+        .distinct()
+        .filter { owner ->
+          owner.routingVerified && owner.gatewayStableId == gatewayStableId && owner.agentId == (selectedAgentId ?: defaultAgentId) &&
+            isLocalChatKey(owner.sessionKey) && owner.sessionKey !in liveSessionsByKey && owner.sessionKey !in catalogSessionKeys &&
+            (textDrafts[owner].isNotEmpty() || attachmentDrafts[owner].orEmpty().isNotEmpty())
+        }.map { owner ->
+          val title = textDrafts[owner].trim().ifEmpty { attachmentDrafts[owner]?.firstOrNull()?.fileName.orEmpty() }
+          ChatSessionEntry(
+            key = owner.sessionKey,
+            ownerAgentId = owner.agentId,
+            updatedAtMs = null,
+            localFallbackTitle = title.substringBefore('\n').takeUtf16Safe(96).ifEmpty { nativeString("New chat") },
+          )
+        }
+    } else {
+      emptyList()
+    }
+  val recentRows = localDrafts + recentPresentation.recent
   val groupsByName = recentPresentation.groups.associateBy { it.name }
   val sectionOrder =
     normalizeSidebarSectionOrder(
