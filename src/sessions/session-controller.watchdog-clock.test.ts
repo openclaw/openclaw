@@ -14,9 +14,10 @@ function setup() {
   const stop = vi.fn<Parameters<typeof createSessionControllerWatchdog>[0]["requestStop"]>(
     () => "settled",
   );
+  const isCurrent = vi.fn(() => true);
   const watchdog = createSessionControllerWatchdog({
     startedAtMs: Date.now(),
-    isCurrent: () => true,
+    isCurrent,
     readPhase: () => "active",
     requestStop: stop,
     expireCleanup: () => "settled",
@@ -24,7 +25,7 @@ function setup() {
   owners.push(watchdog);
   watchdog.start();
   const attempt = watchdog.attachAttempt({ assertCurrent() {} });
-  return { watchdog, attempt, stop };
+  return { watchdog, attempt, stop, isCurrent };
 }
 
 function suspendBoth(ms: number) {
@@ -150,6 +151,19 @@ describe("classified suspension gaps", () => {
     }
     expect(watchdog.decide().action).toBe("observe");
     expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("keeps the remaining quiet time when the date moves back during a check", async () => {
+    const { watchdog, attempt, stop, isCurrent } = setup();
+    attempt.beginTool({ toolName: "probe", toolCallId: "tool" });
+    await vi.advanceTimersByTimeAsync(quietMs - 20_000);
+    isCurrent.mockImplementationOnce(() => {
+      stepWall(-30_000);
+      return true;
+    });
+    expect((await watchdog.tick()).action).toBe("observe");
+    expect(stop).not.toHaveBeenCalled();
+    expect(watchdog.snapshot().tools[0]!.deadlineAtMs - Date.now()).toBe(20_000);
   });
 
   it("does not spend the quiet window twice after restoring the date", async () => {

@@ -251,12 +251,12 @@ export function createSessionControllerWatchdog(params: {
         ),
       ),
       tools: [...tools].map(
-        ({ toolName, toolCallId, startedAtMs, explicitDeadlineAtMs, deadlineAtMs }) => ({
+        ({ toolName, toolCallId, startedAtMs, explicitDeadlineAtMs, getDeadlineAtMs }) => ({
           toolName,
           toolCallId,
           startedAtMs,
           explicitDeadlineAtMs,
-          deadlineAtMs,
+          deadlineAtMs: getDeadlineAtMs(at),
         }),
       ),
       recovery: recovery && { ...recovery },
@@ -659,9 +659,9 @@ export function createSessionControllerWatchdog(params: {
             get explicitDeadlineAtMs() {
               return tool.deadlineAtMs;
             },
-            get deadlineAtMs() {
+            getDeadlineAtMs(at: number) {
               return (
-                (tool.deadlineAtMs ?? now() - Math.max(0, readAwakeMs() - lastProgressAwakeMs)) +
+                (tool.deadlineAtMs ?? at - Math.max(0, readAwakeMs() - lastProgressAwakeMs)) +
                 SESSION_WATCHDOG_QUIET_TOOL_MS
               );
             },
