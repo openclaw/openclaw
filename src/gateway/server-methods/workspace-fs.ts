@@ -9,12 +9,14 @@ import type {
   SessionFileBrowserEntry,
   SessionFileRelevance,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { readRootFileInWorker } from "../../agents/sessions/tools/read-file.js";
 import {
   getAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
 } from "../../agents/workspace-access.js";
-import { root as fsSafeRoot, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
+import { root as fsSafeRoot, FsSafeError } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { isSqliteFilePath } from "../../infra/sqlite-file-path.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 
 type LocalWorkspaceRoot = Awaited<ReturnType<typeof fsSafeRoot>>;
@@ -52,6 +54,50 @@ export async function openWorkspaceRoot(rootDir: string): Promise<WorkspaceRoot 
   } catch {
     return undefined;
   }
+}
+
+async function requiresIsolatedRead(root: LocalWorkspaceRoot, filePath: string): Promise<boolean> {
+  return isSqliteFilePath(filePath) || (await root.stat(filePath)).nlink > 1;
+}
+
+async function readLocalWorkspaceFile(
+  root: LocalWorkspaceRoot,
+  filePath: string,
+  maxBytes = root.defaults.maxBytes,
+) {
+  return (await requiresIsolatedRead(root, filePath))
+    ? await readRootFileInWorker({
+        rootDir: root.rootReal,
+        path: filePath,
+        hardlinks: root.defaults.hardlinks ?? "reject",
+        maxBytes,
+      })
+    : await root.read(filePath, { maxBytes });
+}
+
+export async function readLocalWorkspaceFileWindow(
+  root: LocalWorkspaceRoot,
+  filePath: string,
+  window: { position: number; length: number },
+  assertCurrent?: () => void,
+) {
+  if (await requiresIsolatedRead(root, filePath)) {
+    assertCurrent?.();
+    return await readRootFileInWorker({
+      rootDir: root.rootReal,
+      path: filePath,
+      hardlinks: root.defaults.hardlinks ?? "reject",
+      window,
+    });
+  }
+  const opened = await root.open(filePath);
+  await using handle = opened.handle;
+  assertCurrent?.();
+  const buffer = Buffer.alloc(
+    Math.min(window.length, Math.max(0, opened.stat.size - window.position)),
+  );
+  const bytesRead = await readFileWindowFully(handle, buffer, window.position);
+  return { buffer: buffer.subarray(0, bytesRead), realPath: opened.realPath, stat: opened.stat };
 }
 
 function remoteFilePath(root: WorkspaceRoot, browserPath: string): string {
@@ -197,15 +243,17 @@ export async function readWorkspaceFile(
     };
   }
   try {
-    const read = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
-      maxBytes: opts?.maxBytes,
-    });
+    const read = await readLocalWorkspaceFile(
+      workspaceRoot,
+      literalHomeRelativePath(browserPath),
+      opts?.maxBytes,
+    );
     return {
       ...read,
       canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, read.realPath),
     };
   } catch (err) {
-    if (err instanceof FsSafeError && err.code === "too-large") {
+    if (extractErrorCode(err) === "too-large") {
       return "too-large";
     }
     return undefined;
@@ -228,14 +276,15 @@ export async function readWorkspaceFilePrefix(
     return "unsupported";
   }
   try {
-    const opened = await workspaceRoot.open(literalHomeRelativePath(browserPath));
-    await using handle = opened.handle;
-    const buffer = Buffer.allocUnsafe(Math.min(maxBytes, opened.stat.size));
-    const bytesRead = await readFileWindowFully(handle, buffer, 0);
+    const { buffer, realPath, stat } = await readLocalWorkspaceFileWindow(
+      workspaceRoot,
+      literalHomeRelativePath(browserPath),
+      { position: 0, length: maxBytes },
+    );
     return {
-      buffer: buffer.subarray(0, bytesRead),
-      canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, opened.realPath),
-      stat: opened.stat,
+      buffer,
+      canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, realPath),
+      stat,
     };
   } catch {
     return undefined;
@@ -263,11 +312,13 @@ export async function updateWorkspaceFile(
     throw new Error("This workspace host supports file previews but not conflict-safe editing");
   }
   return await enqueueWorkspaceFileUpdate<WorkspaceFileUpdateResult>(async () => {
-    let current: ReadResult;
+    let current: Awaited<ReturnType<typeof readLocalWorkspaceFile>>;
     try {
-      current = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
-        maxBytes: options?.maxBytes,
-      });
+      current = await readLocalWorkspaceFile(
+        workspaceRoot,
+        literalHomeRelativePath(browserPath),
+        options?.maxBytes,
+      );
     } catch {
       return { status: "unsafe" };
     }

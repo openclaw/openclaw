@@ -19,7 +19,7 @@ import {
   type ReadFilePage,
   type ReadFilePageParams,
 } from "./read-file-page.js";
-import type { FileReadResult } from "./read-file.worker.js";
+import type { FileReadResult, RootFileRead, RootFileReadParams } from "./read-file.worker.js";
 
 async function requiresIsolatedRead(filePath: string): Promise<boolean> {
   const stateDir = resolveStateDir();
@@ -73,19 +73,32 @@ export async function captureLocalReadFile(
     : first;
 }
 
+export async function readRootFileInWorker(params: RootFileReadParams): Promise<RootFileRead> {
+  return runFileReadWorker<RootFileRead>([params.path, "root", JSON.stringify(params)]);
+}
+
 async function readFileInWorker(
   filePath: string,
   signal: AbortSignal | undefined,
   page?: ReadFilePageParams,
 ): Promise<ReadFilePage> {
+  return runFileReadWorker<ReadFilePage>(
+    [filePath, ...(page ? ["page", JSON.stringify(page)] : [])],
+    signal,
+  );
+}
+
+async function runFileReadWorker<T extends ReadFilePage | RootFileRead>(
+  args: string[],
+  signal?: AbortSignal,
+): Promise<T> {
   return withCommandProcessScope(async () => {
     const result = await withChildProcessOperation("agent.file-read", () =>
       runCommandBuffered(
         [
           process.execPath,
           ...resolveRuntimeWorkerArgv(resolveRuntimeProcessEntrypointUrl("fileToolRead")),
-          filePath,
-          ...(page ? ["page", JSON.stringify(page)] : []),
+          ...args,
         ],
         {
           input: "",
@@ -98,7 +111,7 @@ async function readFileInWorker(
       throw result.error ?? new Error(`File read failed: ${result.termination}`);
     }
     // SAFETY: The private child serializes only its read result after closing its descriptor.
-    const reply = deserialize(result.stdout) as FileReadResult;
+    const reply = deserialize(result.stdout) as FileReadResult<T>;
     if ("error" in reply) {
       throw Object.assign(reply.error, { code: reply.code });
     }
