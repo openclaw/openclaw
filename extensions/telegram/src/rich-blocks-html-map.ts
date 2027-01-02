@@ -408,9 +408,10 @@ function elementToBlock(
         return undefined;
       }
       const credit = cite ? htmlNodesToRichText(cite.children) : "";
-      return credit !== ""
-        ? { type: "blockquote", blocks, credit }
-        : { type: "blockquote", blocks };
+      const type = parseHtmlAttrs(node.raw).has("expandable")
+        ? "expandable_blockquote"
+        : "blockquote";
+      return credit !== "" ? { type, blocks, credit } : { type, blocks };
     }
     case "aside": {
       const caption = captionFromChildren(node.children);

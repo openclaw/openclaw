@@ -142,19 +142,19 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
         : { type: "paragraph", text: piece },
     );
   }
+  const isQuote = block.type === "blockquote" || block.type === "expandable_blockquote";
   if (
-    block.type === "blockquote" ||
+    isQuote ||
     block.type === "details" ||
     block.type === "collage" ||
     block.type === "slideshow"
   ) {
-    const wrapperChars =
-      block.type === "blockquote"
-        ? countRichTextChars(block.credit ?? "")
-        : block.type === "details"
-          ? countRichTextChars(block.summary)
-          : countRichTextChars(block.caption?.text ?? "") +
-            countRichTextChars(block.caption?.credit ?? "");
+    const wrapperChars = isQuote
+      ? countRichTextChars(block.credit ?? "")
+      : block.type === "details"
+        ? countRichTextChars(block.summary)
+        : countRichTextChars(block.caption?.text ?? "") +
+          countRichTextChars(block.caption?.credit ?? "");
     const remainingText = textLimit - wrapperChars;
     if (
       block.blocks.length === 0 ||
@@ -167,11 +167,11 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
       textLimit: Math.max(1, remainingText),
       blockLimit: Math.max(1, blockLimit - 1),
     });
-    if (block.type === "blockquote") {
+    if (isQuote) {
       return pieces.map((inner, index) =>
         index === pieces.length - 1 && block.credit !== undefined
-          ? { type: "blockquote", blocks: inner, credit: block.credit }
-          : { type: "blockquote", blocks: inner },
+          ? { type: block.type, blocks: inner, credit: block.credit }
+          : { type: block.type, blocks: inner },
       );
     }
     if (block.type === "details") {

@@ -34,6 +34,7 @@ How OpenClaw formats rich Telegram messages and sends buttons, polls, approvals,
     - Long text splits automatically. Tables over 20 columns become code blocks.
     - Unsupported or unclosed HTML stays visible as text. Entities decode once: `&amp;` displays `&`, and `&amp;amp;` displays literal `&amp;`.
     - `channels.telegram.linkPreview: false` disables link previews and automatic entity detection for rich text. Use a labeled Markdown link for URLs containing `&`, which are otherwise not tappable.
+    - On Bot API 10.5 or later, use `<blockquote expandable>` for a collapsible quote. Lists, tables, and an optional `<cite>` credit stay inside the quote. Markdown quotes and plain `<blockquote>` stay expanded. Use `<details>` for a titled section.
     - `<tg-time unix="1647531900" format="wDT">22:45 tomorrow</tg-time>` shows a date in the reader's time zone and language. Formats: `r` relative, `w` weekday, `d`/`D` short/long date, `t`/`T` short/long time. `unix` is in seconds, up to 2038-01-19. Telegram rejects dates more than about three years ahead, and the message falls back to plain text. Clients that cannot format the date show the tag text.
 
   </Accordion>

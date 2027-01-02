@@ -98,6 +98,11 @@ export type InputRichBlock =
       credit?: RichText;
     }
   | {
+      type: "expandable_blockquote";
+      blocks: InputRichBlock[];
+      credit?: RichText;
+    }
+  | {
       type: "table";
       cells: RichBlockTableCell[][];
       is_bordered?: true;
@@ -228,6 +233,7 @@ export function measureInputRichBlocks(blocks: readonly InputRichBlock[]) {
           measureRichBlockCaption(block, size, depth);
           break;
         case "blockquote":
+        case "expandable_blockquote":
           pending.push({ children: block.blocks, depth: depth + 1 });
           if (block.credit) {
             measureRichBlockText(block.credit, size, depth + 1);
@@ -363,6 +369,7 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
         push(richTextWithCreditToPlainText(block));
         break;
       case "blockquote":
+      case "expandable_blockquote":
         visit(block.blocks, listDepth, (text) => {
           push(text);
           if (block.credit) {
@@ -455,6 +462,7 @@ export function normalizeInputRichBlocks(
       case "pullquote":
         return { ...block, ...normalizeRichCaption(block, textDepth) };
       case "blockquote":
+      case "expandable_blockquote":
         return {
           ...block,
           blocks: normalizeInputRichBlocks(block.blocks, depth + 1),

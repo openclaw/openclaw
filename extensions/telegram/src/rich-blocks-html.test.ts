@@ -165,18 +165,53 @@ describe("block HTML islands", () => {
     expect(block.type).toBe("pre");
   });
 
-  it("splits oversized credited blockquotes with the credit on the last piece", () => {
-    const { blocks } = markdownToTelegramRichBlocks(
-      `<blockquote>${"q".repeat(50)} ${"r".repeat(50)}<cite>Author</cite></blockquote>`,
+  it("does not interpret an attribute suffix as expandable", () => {
+    const quote = single(
+      '<blockquote data-not_expandable="1" x:expandable x.expandable>Text</blockquote>',
     );
+    expect(quote.type).toBe("blockquote");
+  });
+
+  it("keeps a marked quote's blocks, formatting and credit without changing normal quotes", () => {
+    const { blocks, plainText } = markdownToTelegramRichBlocks(
+      "<blockquote expandable><p><b>Intro</b></p><ul><li>one</li></ul><table><tr><td>A</td></tr></table><cite>Source</cite></blockquote>\n\n<blockquote>Plain</blockquote>\n\n> Normal",
+    );
+    expect(blocks).toMatchObject([
+      {
+        type: "expandable_blockquote",
+        blocks: [
+          { type: "paragraph", text: { type: "bold", text: "Intro" } },
+          { type: "list", items: [{ blocks: [{ type: "paragraph", text: "one" }] }] },
+          { type: "table", cells: [[{ text: "A" }]] },
+        ],
+        credit: "Source",
+      },
+      { type: "blockquote", blocks: [{ type: "paragraph", text: "Plain" }] },
+      { type: "blockquote", blocks: [{ type: "paragraph", text: "Normal" }] },
+    ]);
+    expect(plainText).toBe("Intro\n• one\nA\n— Source\nPlain\nNormal");
+  });
+
+  it.each([
+    ["blockquote", ""],
+    ["expandable_blockquote", " expandable"],
+  ] as const)("splits an oversized %s with the credit only on the last piece", (type, attr) => {
+    const text = `${"q".repeat(50)} ${"r".repeat(50)}`;
+    const blocks = blocksFor(`<blockquote${attr}>${text}<cite>Author</cite></blockquote>`);
     const pieces = splitTelegramRichBlocks(blocks, { textLimit: 64 });
-    const quotes = pieces.flat().filter((piece) => piece.type === "blockquote");
+    const quotes = pieces.flat();
     expect(quotes.length).toBeGreaterThan(1);
-    expect(quotes.filter((quote) => quote.credit !== undefined)).toHaveLength(1);
-    expect(quotes.at(-1)?.credit).toBe("Author");
+    const parts = quotes.map((quote, index) => {
+      expect(quote.type).toBe(type);
+      assert(quote.type === "blockquote" || quote.type === "expandable_blockquote");
+      expect(quote.credit).toBe(index === quotes.length - 1 ? "Author" : undefined);
+      const paragraph = quote.blocks[0];
+      assert(paragraph?.type === "paragraph");
+      return paragraph.text;
+    });
+    expect(parts.join("")).toBe(text);
     for (const chunk of pieces) {
-      const { chars } = measureInputRichBlocks(chunk);
-      expect(chars).toBeLessThanOrEqual(64);
+      expect(measureInputRichBlocks(chunk).chars).toBeLessThanOrEqual(64);
     }
   });
 
