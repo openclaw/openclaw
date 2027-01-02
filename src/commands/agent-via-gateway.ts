@@ -584,6 +584,27 @@ async function agentViaGatewayCommand(
   };
   const follower = createYieldFollower({ json: opts.json, timeoutSeconds, runtime });
   let followedResponse: GatewayAgentResponse | undefined;
+  const deliveryChannel = normalizeOptionalString(opts.replyChannel) ?? channel;
+  const turnParams = {
+    message: body,
+    agentId,
+    model: modelOverride,
+    to: opts.to,
+    replyTo: opts.replyTo,
+    sessionId: opts.sessionId,
+    sessionKey,
+    createSessionIfMissing: deferSessionId || undefined,
+    thinking: opts.thinking,
+    deliver: Boolean(opts.deliver),
+    channel,
+    replyChannel: opts.replyChannel,
+    replyAccountId: opts.replyAccount,
+    bestEffortDeliver: opts.bestEffortDeliver,
+    timeout: timeoutSeconds,
+    lane: opts.lane,
+    extraSystemPrompt: opts.extraSystemPrompt,
+    idempotencyKey,
+  };
   const dispatchGatewayAgentCall = async (activeCfg: OpenClawConfig) =>
     await withProgress(
       {
@@ -599,26 +620,7 @@ async function agentViaGatewayCommand(
           requiredCapabilities: deferSessionId
             ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE]
             : undefined,
-          params: {
-            message: body,
-            agentId,
-            model: modelOverride,
-            to: opts.to,
-            replyTo: opts.replyTo,
-            sessionId: opts.sessionId,
-            sessionKey,
-            createSessionIfMissing: deferSessionId || undefined,
-            thinking: opts.thinking,
-            deliver: Boolean(opts.deliver),
-            channel,
-            replyChannel: opts.replyChannel,
-            replyAccountId: opts.replyAccount,
-            bestEffortDeliver: opts.bestEffortDeliver,
-            timeout: timeoutSeconds,
-            lane: opts.lane,
-            extraSystemPrompt: opts.extraSystemPrompt,
-            idempotencyKey,
-          },
+          params: turnParams,
           expectFinal: true,
           timeoutMs: null,
           config: activeCfg,
@@ -636,7 +638,24 @@ async function agentViaGatewayCommand(
           onEvent: (event) => follower.onEvent(event, runContext.accepted?.runId),
           onResponse: async (request, connection, result) => {
             // SAFETY: the same final `agent` response this call returns as `response` below.
-            const turn = result as GatewayAgentResponse;
+            let turn = result as GatewayAgentResponse;
+            for (let asks = 0; turn.status === "in_flight"; asks += 1) {
+              if (isSessionResetCommand(body)) {
+                break;
+              }
+              if (!runContext.accepted?.sessionKey) {
+                runContext.accepted = readAcceptedRunContext(turn);
+              }
+              const sessionResolved = Boolean(runContext.accepted?.sessionKey);
+              if (asks > 0 || !sessionResolved) {
+                await sleep(1_000, connection);
+              }
+              if (sessionResolved) {
+                const params = { runId: turn.runId ?? idempotencyKey };
+                await request("agent.wait", params, { timeoutMs: null });
+              }
+              turn = await request("agent", turnParams, { expectFinal: true, timeoutMs: null });
+            }
             followedResponse = turn;
             await follower.follow({
               turn: turn.result ?? {},
@@ -645,7 +664,8 @@ async function agentViaGatewayCommand(
               sessionKey: runContext.accepted?.sessionKey,
               connection,
               readRun: async (params) => await request("agent.wait", params, { timeoutMs: null }),
-              printTurnReply: async () => await printGatewayAgentReply(turn, {}, runtime),
+              printTurnReply: async () =>
+                await printGatewayAgentReply(turn, { channel: deliveryChannel }, runtime),
               progress,
             });
           },
@@ -658,6 +678,7 @@ async function agentViaGatewayCommand(
   for (;;) {
     try {
       response = await dispatchGatewayAgentCall(cfg);
+      response = followedResponse ?? response;
       break;
     } catch (err) {
       if (follower.following) {
@@ -717,7 +738,7 @@ async function agentViaGatewayCommand(
       await printAgentReplyPayloads(payloads, runtime);
     }
   } else {
-    await printGatewayAgentReply(response, { json: opts.json }, runtime);
+    await printGatewayAgentReply(response, { json: opts.json, channel: deliveryChannel }, runtime);
   }
   return response;
 }

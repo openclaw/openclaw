@@ -24,6 +24,7 @@ import {
   enqueueSystemEvent,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -31,6 +32,7 @@ import {
 import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { shutdownProcessSupervisor } from "../process/supervisor/index.js";
+import { forgetReleasedProcesses } from "../process/supervisor/released-processes.js";
 import type { SecretEgressProxyHandle } from "../secrets/egress-proxy/proxy-server.js";
 import {
   clearSecretEgressProxy,
@@ -40,6 +42,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { readPendingOwed } from "../sessions/owed.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import {
   createAgentDatabaseInspectionRefusal,
   recordAgentDatabaseAdmissions,
@@ -59,6 +62,7 @@ import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
+  stopTaskExecProcesses,
   listServicesWithoutRequester,
   stopRestoredExecServices,
 } from "./bash-process-control.js";
@@ -74,6 +78,7 @@ import {
   readBackgroundProcesses,
   stopBackgroundProcess,
 } from "./bash-process-observation.js";
+import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import {
   getSession,
   getFinishedSession,
@@ -376,6 +381,58 @@ void it("observes durable completion outside the initiating request context", as
   });
 });
 
+for (const [name, stops, cancelled] of [
+  ["doesn't report a status check that fails because the Gateway stops", true, true],
+  ["reports a status check that fails while the Gateway runs", false, false],
+  ["reports a status check that fails by itself just as the Gateway stops", true, false],
+] as const) {
+  void it(name, async (t) => {
+    await scenario(async (state) => {
+      const connection = new GatewayConnectionWork();
+      const log = state.path("exec-warnings.log");
+      setLoggerOverride({ level: "warn", consoleLevel: "silent", file: log });
+      let now = Math.floor(performance.now());
+      t.mock.method(performance, "now", () => now);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      try {
+        await initializeDurableProcesses({ observationSignal: connection.signal });
+        const { id } = await launch(state, false);
+        const checked = createDeferredCore();
+        const held = createDeferredCore<{ state: "missing" }>();
+        t.mock.method(systemdDurableSupervisor, "read", () => {
+          checked.resolve();
+          return held.promise;
+        });
+        now += 1000;
+        t.mock.timers.tick(1000);
+        await checked.promise;
+        if (!cancelled) {
+          held.reject(new Error("status check failed"));
+        }
+        if (stops) {
+          connection.beginClose(createAgentRunRestartAbortError());
+        }
+        await assert.rejects(getSession(id)!.durable!.drain(), {
+          name: stops ? "AbortError" : "Error",
+        });
+        held.resolve({ state: "missing" });
+        await nextTurn();
+        await flushLogger();
+        const warnings = await fs.readFile(log, "utf8").catch(() => "");
+        assert.equal(
+          warnings.includes("durable process observation or persistence failed"),
+          !cancelled,
+        );
+        assert.equal(getSession(id)?.exited, false);
+      } finally {
+        t.mock.timers.reset();
+        t.mock.restoreAll();
+        setLoggerOverride(null);
+      }
+    });
+  });
+}
+
 void it("retires a chat admission with a durable service and a pending status check", async (t) => {
   await scenario(async (state) => {
     const connection = new GatewayConnectionWork();
@@ -529,7 +586,18 @@ for (const variant of ["titled", "untitled", "sensitive", "indirect", "legacy"] 
         await store.upsert(record);
       }
       await initializeDurableProcesses();
-      assert.equal(name(), variant === "legacy" ? "Durable background" : expected);
+      const restoredName = variant === "legacy" ? "Durable background" : expected;
+      assert.equal(name(), restoredName);
+      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const listed = await tool.execute("list", { action: "list" });
+      assert.partialDeepStrictEqual(listed.details, {
+        sessions: [{ sessionId: id, name: restoredName }],
+      });
+      assert.ok(JSON.stringify(listed.content).includes(restoredName));
+      assert.equal(
+        listActiveProcessSessionReferences({ scopeKey: sessionKey })[0]?.name,
+        restoredName,
+      );
     });
   });
 }
@@ -883,6 +951,190 @@ void it("keeps child output readable after clearing the finished root", async (t
   });
 });
 
+for (const [cleanup, cleared] of [
+  ["kill", false],
+  ["reset", false],
+  ["task", false],
+  ["reset", true],
+  ["kill", true],
+] as const) {
+  void it(
+    "keeps a restored durable child under " +
+      cleanup +
+      " cleanup" +
+      (cleared ? " after clearing its launcher" : ""),
+    { skip: process.platform !== "linux" },
+    async (t) => {
+      await scenario(async (state) => {
+        const task =
+          cleanup === "task"
+            ? {
+                runId: "recovered-child-task",
+                childSessionKey: "agent:main:subagent:recovered-child",
+                childSessionIdentity: { sessionId, lifecycleRevision: "revision" },
+                childAgentId: "main",
+                spawnMode: "run" as const,
+              }
+            : undefined;
+        if (task) {
+          seedSubagentRunForReadTest(task);
+          t.after(() => subagentRuns.clear());
+        }
+        const key = task?.childSessionKey ?? sessionKey;
+        if (cleared) {
+          setRuntimeConfigSnapshot({
+            tools: { exec: { cleanupMs: 60_000 } },
+            agents: { entries: { main: { tools: { exec: { cleanupMs: 120_000 } } } } },
+          });
+        }
+        await initializeDurableProcesses();
+        const { id } = await launch(state, false, undefined, undefined, "printf worker", task);
+        const session = getSession(id)!;
+        if (task) {
+          await session.durable!.setTaskRunId?.(task.runId);
+        }
+        using child = spawn("cat", { stdio: ["pipe", "ignore", "ignore"] });
+        const closed = once(child, "close");
+        await once(child, "spawn");
+        const pid = child.pid;
+        assert.ok(pid);
+        let holdRead = false;
+        const readStarted = createDeferredCore();
+        const releaseRead = createDeferredCore();
+        t.mock.method(systemdDurableSupervisor, "read", async () => {
+          if (holdRead) {
+            readStarted.resolve();
+            await releaseRead.promise;
+          }
+          return {
+            state: "exited" as const,
+            reason: "exit" as const,
+            exitCode: 7,
+            exitSignal: null,
+            result: "success",
+            survivors: [{ pid, command: "cat" }],
+          };
+        });
+        t.mock.method(
+          systemdDurableSupervisor,
+          "cleanup",
+          async () => child.exitCode !== null || child.signalCode !== null,
+        );
+        const survivors = () =>
+          readBackgroundProcesses({ scopeKeys: [key], agentId: "main" }).processes.filter(
+            (process) => process.processId !== id && process.status === "running",
+          );
+        try {
+          await session.durable!.observe();
+          await waitForExecSession(session);
+          const store = createDurableProcessStore();
+          const [record] = await store.list();
+          assert.equal(record?.result?.exitCode, 7);
+          if (task) {
+            assert.equal(record?.startedByTaskRunId, task.runId);
+          }
+          assert.equal(survivors().length, 1);
+          if (cleared) {
+            const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
+            await tool.execute("clear", { action: "clear", sessionId: id });
+            await session.durable!.drain();
+            assert.equal(getFinishedSession(id), undefined);
+            assert.equal((await store.list())[0]?.cleanupMs, 0);
+          }
+          await disposeDurableProcesses();
+          await forgetReleasedProcesses(key);
+          resetProcessRegistryForTests();
+          holdRead = cleanup === "reset";
+          await initializeDurableProcesses();
+          const restored = getSession(id);
+          if (holdRead) {
+            assert.ok(restored);
+            const observing = restored.durable!.observe();
+            await readStarted.promise;
+            const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
+            if (cleared) {
+              assert.deepEqual(
+                readBackgroundProcesses({ scopeKeys: [key], agentId: "main" }).processes,
+                [],
+                "a cleared launcher must remain hidden while survivor discovery is pending",
+              );
+              const listed = await tool.execute("list", { action: "list" });
+              assert.deepEqual(listed.details, { status: "completed", sessions: [] });
+            }
+            const polling = cleared
+              ? tool.execute("poll-cleared", { action: "poll", sessionId: id })
+              : undefined;
+            const resetStarted = createDeferredCore();
+            const resetting = stopSessionExecProcesses([key], () => resetStarted.resolve());
+            await resetStarted.promise;
+            releaseRead.resolve();
+            const [polled] = await Promise.all([polling, observing, resetting]);
+            if (cleared) {
+              assert.match(JSON.stringify(polled), /no longer tracked/);
+            }
+          } else {
+            if (restored) {
+              await restored.durable!.observe();
+              await waitForExecSession(restored);
+            }
+            const [survivor] = survivors();
+            assert.ok(survivor, "the live child must be tracked after restoring its finished root");
+            const survivorSession = getSession(survivor.processId)!;
+            assert.equal(survivorSession.pid, pid);
+            await nextTurn();
+            assert.equal(isPidDefinitelyDead(pid), false);
+            if (task) {
+              seedSubagentRunForReadTest({
+                ...task,
+                endedAt: Date.now(),
+                outcome: { status: "ok" },
+              });
+              await stopTaskExecProcesses(
+                (process) => process.startedByTaskRunId === task.runId,
+                () => {},
+              );
+            } else {
+              const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
+              await tool.execute("kill", { action: "kill", sessionId: survivor.processId });
+              await closed;
+              await waitForExecSession(survivorSession);
+              const confirmed = await tool.execute("confirm", {
+                action: "poll",
+                sessionId: survivor.processId,
+              });
+              assert.partialDeepStrictEqual(confirmed.details, {
+                status: "completed",
+                exitReason: "manual-cancel",
+              });
+              if (cleared) {
+                assert.equal(getFinishedSession(survivor.processId)?.cleanupMs, 120_000);
+              }
+            }
+          }
+          assert.ok(isPidDefinitelyDead(pid), "Recovered child survived " + cleanup + " cleanup");
+          await closed;
+          if (cleared) {
+            assert.equal(getFinishedSession(id), undefined);
+          } else {
+            const [saved] = await store.list();
+            assert.deepEqual(saved?.result, record?.result);
+            assert.equal(saved?.endedAt, record?.endedAt);
+          }
+        } finally {
+          releaseRead.resolve();
+          await Promise.all(
+            survivors().map(async (row) => {
+              await getSession(row.processId)?.adopted?.stop();
+            }),
+          );
+          child.kill();
+          await closed;
+        }
+      });
+    },
+  );
+}
+
 void it("reports a restored follow-up exit without calling a polled result unread", async () => {
   await scenario(async (state, managerFile) => {
     const task = {
@@ -1008,13 +1260,20 @@ void it("returns only output no acknowledged poll returned on the first poll aft
     acknowledgeInternalToolResult(acknowledged);
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
-    await fs.appendFile(record!.logPath, "while down\n");
-    await initializeDurableProcesses();
+    await fs.appendFile(record!.logPath, "x".repeat(19_000) + "y".repeat(988) + "\nwhile down\n");
+    await withEnvAsync({ OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS: "1000" }, () =>
+      initializeDurableProcesses(),
+    );
     const restored = await poll("restored");
-    assert.match(JSON.stringify(restored.content), /while down/);
+    assert.doesNotMatch(
+      JSON.stringify(restored.content),
+      /x{2}/,
+      "restored poll must retain only the configured pending tail",
+    );
+    assert.match(JSON.stringify(restored.content), /y{988}\\nwhile down/);
     assert.doesNotMatch(JSON.stringify(restored.content), /worker ready/);
     const log = await tool.execute("log", { action: "log", sessionId: id });
-    assert.match(JSON.stringify(log.content), /worker ready\\nwhile down/);
+    assert.match(JSON.stringify(log.content), /worker ready\\nx{19000}y{988}\\nwhile down/);
     acknowledgeInternalToolResult(restored);
     await fs.appendFile(record!.logPath, "direct only\n");
     const direct = await tool.execute("direct", { action: "poll", sessionId: id });
@@ -1030,7 +1289,7 @@ void it("returns only output no acknowledged poll returned on the first poll aft
   });
 });
 
-void it("records a downtime exit as one display-only session result", async () => {
+void it("records a downtime exit as one display-only session result", async (t) => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
     const { id } = await launch(state, true);
@@ -1068,14 +1327,25 @@ void it("records a downtime exit as one display-only session result", async () =
       assert.ok(output);
       assert.match(output, /code 7/);
       assert.match(output, /worker final output/);
-      await disposeDurableProcesses();
-      resetProcessRegistryForTests();
-      await initializeDurableProcesses();
-      const reAdopted = getSession(id)!;
-      await tool.execute("retained", { action: "poll", sessionId: id });
-      await waitForExecSession(reAdopted);
-      assert.equal(peekSystemEventEntries(sessionKey).length, 0);
-      assert.equal(await readRetiredOutput(outputKey), output);
+      for (const unavailable of [false, true]) {
+        await disposeDurableProcesses();
+        resetProcessRegistryForTests();
+        if (unavailable) {
+          const refuse = async () => {
+            throw new Error("status unavailable during retained-result recovery");
+          };
+          t.mock.method(systemdDurableSupervisor, "read", refuse);
+        }
+        await initializeDurableProcesses();
+        const reAdopted = getSession(id)!;
+        await tool.execute("retained-list", { action: "list" });
+        const retained = await tool.execute("retained", { action: "poll", sessionId: id });
+        await waitForExecSession(reAdopted);
+        assert.equal(getFinishedSession(id)?.exitCode, 7);
+        assert.match(JSON.stringify(retained), /worker final output/);
+        assert.equal(peekSystemEventEntries(sessionKey).length, 0);
+        assert.equal(await readRetiredOutput(outputKey), output);
+      }
     } finally {
       suspended!.release("fixture complete");
     }
@@ -1252,8 +1522,9 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       await stop(crashed);
       await stop(stopped);
       await disposeDurableProcesses();
+      const records = await store.list();
       assert.partialDeepStrictEqual(
-        (await store.list()).toSorted((a, b) => a.startedAt - b.startedAt),
+        records.toSorted((a, b) => a.startedAt - b.startedAt),
         [
           { id: crashed.id, kind: "ordinary", sessionKey, command: "Background exec" },
           { id: stopped.id, kind: "ordinary", sessionKey, command: "Background exec" },
@@ -1261,7 +1532,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           { id: mcpJob.id, kind: "ordinary", mcpTask: true, sessionKey },
         ],
       );
-      assert.equal((await store.list()).length, 4);
+      assert.equal(records.length, 4);
+      assert.ok(records.every((record) => !("restartTraceparent" in record)));
       resetProcessRegistryForTests();
       const suspended = tryBeginGatewaySuspendAdmission(() => {});
       assert.ok(suspended?.commit());

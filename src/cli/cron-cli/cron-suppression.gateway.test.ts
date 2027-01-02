@@ -265,13 +265,7 @@ describe("cron CLI delivery suppression readback", () => {
             const failed = phase === "execution-error" || phase === "required-delivery-error";
             const expectedStatus = failed ? "error" : "ok";
             const completionStatus = failed ? "failed" : "succeeded";
-            const deliveryStatus =
-              phase === "execution-error"
-                ? "unknown"
-                : phase === "not-requested"
-                  ? "not-requested"
-                  : "not-delivered";
-            const delivered = phase === "execution-error" ? undefined : false;
+            const deliveryStatus = phase === "not-requested" ? "not-requested" : "not-delivered";
             expect(run.exitCode).toBe(failed ? 1 : 0);
             expect(
               await withinTest(
@@ -294,7 +288,7 @@ describe("cron CLI delivery suppression readback", () => {
               lastRunStatus: expectedStatus,
               lastDeliveryStatus: deliveryStatus,
             });
-            expect(persisted.state.lastDelivered).toBe(delivered);
+            expect(persisted.state.lastDelivered).toBe(false);
             const history = readCronRunHistoryPageForTests({
               storeKey: cronStoreKey(storePath),
               jobId: job.id,
@@ -302,7 +296,7 @@ describe("cron CLI delivery suppression readback", () => {
             expect(history.entries[0]?.deliverySuppressionReason).toBe(reason);
             const outcome = { status: expectedStatus, completionStatus, deliveryStatus };
             expect(history.entries[0]).toMatchObject(outcome);
-            expect(history.entries[0]?.delivered).toBe(delivered);
+            expect(history.entries[0]?.delivered).toBe(false);
             expect(run.json).toMatchObject({
               completed: true,
               status: expectedStatus,
