@@ -19,7 +19,14 @@ const mocks = vi.hoisted(() => ({
   root: vi.fn<() => Promise<string>>(),
   resume: vi.fn(),
 }));
-vi.mock("./update-execution.runtime.js", () => ({ resumePostCoreUpdate: mocks.resume }));
+vi.mock(import("./update-command-resume.js"), async (original) => ({
+  ...(await original()),
+  resumePostCoreUpdate: mocks.resume,
+}));
+// mock-isolation: loading the real mutable runtime would defeat this import-boundary test.
+vi.mock("./update-execution.runtime.js", () => {
+  throw new Error("Post-core resume must not load mutable update execution");
+});
 vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:child_process")>();
   return {
