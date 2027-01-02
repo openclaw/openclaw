@@ -60,6 +60,7 @@ import { testing as controllerTesting } from "../../sessions/session-controller.
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { hasControlCommand } from "../command-detection.js";
+import { isHostNoticePayload } from "../reply-payload.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import { resolveAgentTurnAttachments } from "./agent-turn-attachments.js";
 import {
@@ -921,9 +922,9 @@ describe("runPreparedReply media-only handling", () => {
             }),
       });
       if (source === "explicit") {
-        expect(Array.isArray(result) ? undefined : result?.text).toContain(
-          'Thinking level "xhigh" is not supported',
-        );
+        const refusal = expectDefined(Array.isArray(result) ? undefined : result, "effort refusal");
+        expect(refusal.text).toContain('Thinking level "xhigh" is not supported');
+        expect(isHostNoticePayload(refusal)).toBe(true);
         expect(runReplyAgent).not.toHaveBeenCalled();
       } else {
         expect(requireRunReplyAgentCall().followupRun.run.thinkLevel).toBe("high");

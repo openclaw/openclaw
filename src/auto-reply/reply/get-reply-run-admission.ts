@@ -45,6 +45,7 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   isThinkingLevelSupported,
   normalizeThinkLevel,
@@ -353,7 +354,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         const active = fallback ?? { provider, model };
         const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${activePolicy.labels().join(", ")}.`;
         opts?.internalEventExecution?.onFailed?.(text);
-        return finishReplyPreparation(typing, () => ({ text }));
+        return finishReplyPreparation(typing, () =>
+          setReplyPayloadMetadata({ text }, { hostNotice: true }),
+        );
       }
     }
   }
