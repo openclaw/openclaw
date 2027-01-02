@@ -82,15 +82,12 @@ it.skipIf(!connection)(
           postgres: { connection: restricted.href, readConnection: restricted.href },
         },
       };
-      await expect(
-        run({
-          operation: "inspect",
-          sourcePath: targetPath,
-          config: split,
-          to: "sqlite",
-          dryRun: true,
-        }),
-      ).rejects.toThrow(/reader/i);
+      await expect
+        .soft(run({ operation: "inspect", sourcePath: targetPath, config: split, to: "sqlite" }))
+        .rejects.toThrow(/reader/i);
+      await expect
+        .soft(run({ operation: "preflight", config: split, probe: false }))
+        .rejects.toThrow(/reader/i);
       expect(await hash(targetPath)).toBe(anchor);
       await expect(run({ ...stage, resume: true, config: split })).resolves.toMatchObject({
         verification: copied.verification,

@@ -192,7 +192,7 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
         sourcePath: file,
         config: postgresConfig(config),
         to,
-        dryRun: options.dryRun,
+        maintenance: !options.dryRun,
       },
       ctx,
     );
@@ -222,7 +222,7 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
         operation: "preflight",
         config: postgresConfig(config),
         probe: false,
-        dryRun: options.dryRun,
+        maintenance: !options.dryRun,
       },
       ctx,
     );

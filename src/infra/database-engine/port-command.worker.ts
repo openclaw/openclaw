@@ -44,13 +44,13 @@ type Common = { sourcePath: string; config: OpenClawConfig };
 type Identity = { storeId: string; namespace: string };
 export type DatabasePortTask =
   | ({ operation: "analyze" } & Common)
-  | ({ operation: "inspect"; to: "sqlite" | "postgres"; dryRun?: boolean } & Common)
+  | ({ operation: "inspect"; to: "sqlite" | "postgres"; maintenance?: boolean } & Common)
   | {
       operation: "preflight";
       config: OpenClawConfig;
       probe: boolean;
       namespace?: string;
-      dryRun?: boolean;
+      maintenance?: boolean;
     }
   | { operation: "migrate"; sourcePath: string; originalPath?: string; config?: OpenClawConfig }
   | ({
@@ -207,7 +207,7 @@ async function preflight(
       }
     },
     undefined,
-    { readOnly: !task.probe && task.dryRun === true },
+    { readOnly: !task.probe && !task.maintenance },
   );
 }
 function incompletePostgresStage(pathname: string) {
@@ -451,7 +451,7 @@ export async function executeDatabasePortTask(
           engine,
           async (_db, family) => family,
           undefined,
-          { readOnly: task.operation === "inspect" && task.dryRun === true },
+          { readOnly: task.operation === "inspect" && !task.maintenance },
         );
         return { engine, descriptor, admitted: descriptor, facts: undefined };
       }
@@ -484,7 +484,7 @@ export async function executeDatabasePortTask(
               verification: await inspectPostgres(db, descriptor, engine, false),
             }),
             undefined,
-            { readOnly: task.dryRun === true },
+            { readOnly: !task.maintenance },
           )
         : source.facts!;
     return {
