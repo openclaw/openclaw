@@ -220,6 +220,7 @@ export type {
 } from "../plugins/types.js";
 
 export {
+  CONTEXT_WINDOW_HARD_MIN_TOKENS,
   DEFAULT_CONTEXT_TOKENS,
   DEFAULT_MODEL_MAX_TOKENS,
   resolveDefaultModelMaxTokens,
@@ -231,7 +232,7 @@ export {
   resolveGpt5PromptOverlayMode,
   resolveGpt5SystemPromptContribution,
   type Gpt5PromptOverlayMode,
-} from "../agents/gpt5-prompt-overlay.js";
+} from "../agents/model-profiles/openai-personality.js";
 export { isGpt5ModelId } from "../agents/model-selection-profile-classes.js";
 export { resolveProviderEndpoint } from "../agents/provider-attribution.js";
 export {

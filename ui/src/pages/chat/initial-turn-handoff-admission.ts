@@ -58,7 +58,7 @@ export function admitInitialTurnHandoff(host: ChatHost, sessionKey: string): boo
           return;
         }
         const history = waitForQueuedChatHistory(host, current, sessionKey);
-        if (history && !(await history)) {
+        if ((await history) === "pending") {
           return;
         }
         const retained = readQueuedMessageById(host, item.id);

@@ -162,8 +162,7 @@ async function processGoogleChatEvent(
   if (!access.ok) {
     return;
   }
-  const { commandAuthorized, effectiveWasMentioned, groupBotLoopProtection, groupSystemPrompt } =
-    access;
+  const { commandAuthorized, effectiveWasMentioned, groupBotLoopProtection } = access;
   if (allowBots && isBotSender && senderId && senderId !== appUserId) {
     const botLoopResult = recordChannelBotPairLoopAndCheckSuppression({
       scopeId: account.accountId,
@@ -281,14 +280,12 @@ async function processGoogleChatEvent(
       commandBody: rawBody,
     },
     media: media.length > 0 ? media : undefined,
-    supplemental: {
-      groupSystemPrompt: isGroup ? groupSystemPrompt : undefined,
-    },
     extra: {
       ChatType: isGroup ? "channel" : "direct",
       WasMentioned: isGroup ? effectiveWasMentioned : undefined,
       CommandAuthorized: commandAuthorized,
       GroupSubject: undefined,
+      GroupPolicyChannel: isGroup ? spaceId : undefined,
       GroupSpace: isGroup ? space.displayName : undefined,
     },
   });

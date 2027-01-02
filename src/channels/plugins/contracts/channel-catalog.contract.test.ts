@@ -129,7 +129,7 @@ it.each([
   ["work", "oc_missing", ["read"], undefined],
   ["inherited", "oc_shared", ["read", "write"], undefined],
   ["default", "oc_shared", ["read", "write"], undefined],
-  [undefined, "oc_shared", ["read", "write"], undefined],
+  [undefined, "oc_shared", ["write"], undefined],
   ["work", "oc_team", ["read", "edit"], { accounts: { Work: { groups: {} } } }],
   [
     "work",

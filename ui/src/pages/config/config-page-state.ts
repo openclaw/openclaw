@@ -28,10 +28,7 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { resolveControlUiServerQueueMode } from "../../lib/chat/follow-up-mode.ts";
 import { configRawForDisplay } from "../../lib/config/config-draft-model.ts";
-import {
-  configSecretFields,
-  type ConfigSecretFields,
-} from "../../lib/config/config-secret-fields.ts";
+import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
 import {
   currentConfigRead,
   currentDisplayRuntimeConfig,
@@ -404,6 +401,7 @@ export function createConfigPage(
     const configObject = readConfigObject();
     const runtimeConfig = context.runtimeConfig;
     const configState = runtimeConfig.state;
+    const gateway = context.gateway.snapshot;
     const includeSections = configSectionKeysForPage(renderPageId);
     const selection =
       presentation.selections[renderPageId] ??
@@ -440,9 +438,11 @@ export function createConfigPage(
       issues: configState.configIssues,
       loading: configState.configLoading,
       configLoaded: configState.configSnapshot !== null,
-      configReadAccess: !context.gateway.snapshot.hello
-        ? ("pending" as const)
-        : hasOperatorAdminAccess(context.gateway.snapshot.hello.auth)
+      configReadAccess: !gateway.hello
+        ? gateway.phase === "connecting" && !gateway.offlineStable
+          ? ("connecting" as const)
+          : ("pending" as const)
+        : hasOperatorAdminAccess(gateway.hello.auth)
           ? ("available" as const)
           : ("denied" as const),
       appearanceDataRequested,
@@ -486,7 +486,7 @@ export function createConfigPage(
         invalidate();
       },
       onViewStateChange: () => invalidate(),
-      secretFields: configSecretFields(context) as ConfigSecretFields | undefined,
+      secretFields: configSecretFields(context),
       onFormPatch: withConfigMutation((path: Array<string | number>, value: unknown) =>
         runtimeConfig.patchForm(path, value),
       ),
@@ -584,6 +584,8 @@ export function createConfigPage(
       chatMessageMaxWidth: settings().chatMessageMaxWidth,
       chatShowTaskProgress:
         settings().chatShowTaskProgress ?? UI_APPEARANCE_DEFAULTS.chatShowTaskProgress,
+      openGitHubLinksExternally:
+        settings().openGitHubLinksExternally ?? settings().openLinksExternally === true,
       openLinksExternally: settings().openLinksExternally === true,
       openLinksInControlUiBrowser: settings().openLinksInControlUiBrowser === true,
       chatCollapseTaskProgress: settings().chatCollapseTaskProgress === true,

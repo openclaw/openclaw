@@ -35,13 +35,20 @@ import {
 } from "./state.ts";
 import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizard-runner.ts";
 
+export type ModelSetupFirstRunState = {
+  unresolved: boolean;
+  detected: boolean;
+  candidates: SystemAgentSetupDetectResult["candidates"];
+};
+
 export type ModelSetupPageProps = {
+  onSetup?: (view: () => import("./view-types.ts").ModelSetupViewProps) => () => void;
   routeData?: ModelSetupRouteData;
   discoveryOpen?: boolean;
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
-  onFirstRunState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  onFirstRunState?: (state: ModelSetupFirstRunState) => void;
   resultsBelow?: boolean;
 };
 
@@ -188,7 +195,7 @@ export function createModelSetup(
   const [detectionIdentity, setDetectionRequest] = createSignal<ModelSetupDetection>();
 
   let feedbackState: ModelSetupActivationState | undefined;
-  let reported = { unresolved: false, detected: false };
+  let reported: ModelSetupFirstRunState = { unresolved: false, detected: false, candidates: [] };
 
   function afterRender() {
     if (!connected) {
@@ -200,16 +207,33 @@ export function createModelSetup(
     }
     if (state.wizardState.phase !== "idle") {
       wizardDialog?.setReturnFocusTarget(wizardReturnFocus);
+    } else if (wizardDialog && !wizardDialog.isConnected && !wizardMutationActive) {
+      wizardDialog = undefined;
+      const target = wizardReturnFocus;
+      wizardReturnFocus = null;
+      if (target?.isConnected && target.ownerDocument.activeElement === target.ownerDocument.body) {
+        target.focus({ preventScroll: true });
+      }
     }
     iconLoader.reconcile();
     firstRun.start();
+    const { client, phase } = context.gateway.snapshot;
+    // Without admin access or on an older Gateway no search runs, so there is nothing to wait for.
+    const cannotDetect = routeData() !== undefined && phase === "connected" && !canUseSetup(client);
     const next = {
       unresolved: firstRun.unresolved,
       detected:
         reported.detected ||
+        cannotDetect ||
         (state.detectionRequest === null && state.pageState.phase !== "loading"),
+      candidates:
+        state.pageState.phase === "ready" ? state.pageState.result.candidates : reported.candidates,
     };
-    if (next.unresolved !== reported.unresolved || next.detected !== reported.detected) {
+    if (
+      next.unresolved !== reported.unresolved ||
+      next.detected !== reported.detected ||
+      next.candidates !== reported.candidates
+    ) {
       reported = next;
       props.onFirstRunState?.(next);
     }
@@ -523,6 +547,20 @@ export function createModelSetup(
     }
   }
 
+  function dismissSuccess() {
+    if (props.onSetup || props.discoveryOpen) {
+      state.activationState = { phase: "idle" };
+      selectManualProvider("");
+      void detect();
+      return;
+    }
+    if (routeData()?.firstRun === true) {
+      state.activationState = { phase: "idle" };
+      void detect();
+    }
+    props.onClose?.();
+  }
+
   const view = () => {
     i18nRevision();
     projection.read();
@@ -537,6 +575,9 @@ export function createModelSetup(
       },
       onWizardDialog: (element: NonNullable<typeof wizardDialog>) => {
         wizardDialog = element;
+        if (wizardReturnFocus) {
+          element.setReturnFocusTarget(wizardReturnFocus);
+        }
       },
       detecting: state.detectionRequest !== null,
       detectionIdentity,
@@ -625,19 +666,28 @@ export function createModelSetup(
       onOpenChat: () =>
         routeData()?.firstRun === true ? firstRun.continueSetup() : props.onClose?.(),
       onOpenSetupAssistant: () => firstRun.continueSetup("utility"),
-      onSuccessClose: () => {
-        if (routeData()?.firstRun === true) {
-          state.activationState = { phase: "idle" };
-          void detect();
-        }
-        props.onClose?.();
-      },
+      onSuccessClose: dismissSuccess,
       onWizardValueChange: (value: unknown) => {
         state.wizardDraft = { ...state.wizardDraft, value };
       },
       onWizardAnswer: (value: unknown, includeValue?: boolean): void =>
         void runWizardMutation(() => wizard.answer(value, includeValue)),
       onWizardCancel: (): void => void cancelWizard(),
+      onWizardBack: (): void => {
+        if (state.wizardState.phase === "starting" || state.wizardState.phase === "step") {
+          const target = observedConnection;
+          void cancelWizard().then(() => {
+            if (target === observedConnection && state.wizardState.phase === "idle") {
+              selectManualProvider("");
+              notify();
+            }
+          });
+        } else {
+          closeWizard();
+          selectManualProvider("");
+          notify();
+        }
+      },
       onWizardClose: closeWizard,
     };
   };

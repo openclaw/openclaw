@@ -210,7 +210,7 @@ const UNCOUNTED_FRAME_MAX_UNCHARGED_CHARS = 1024;
 export function chargeClaudeStreamJsonLine(
   record: Record<string, unknown> | undefined,
   rawLine: string,
-): { chars: number; countsFrame: boolean } {
+): { chars: number; countsFrame: boolean; normalizedLine?: string } {
   let discountedChars: number | undefined;
   try {
     discountedChars = record
@@ -228,7 +228,11 @@ export function chargeClaudeStreamJsonLine(
     (normalized
       ? Math.max(normalized.line.length, rawLine.length - normalized.omittedRawChars)
       : rawLine.length);
-  return { chars, countsFrame: rawLine.length - chars > UNCOUNTED_FRAME_MAX_UNCHARGED_CHARS };
+  return {
+    chars,
+    countsFrame: rawLine.length - chars > UNCOUNTED_FRAME_MAX_UNCHARGED_CHARS,
+    normalizedLine: normalized?.line,
+  };
 }
 
 export function frameBoundedCliJsonlChunk(

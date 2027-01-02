@@ -9,17 +9,17 @@ import type {
   ProviderResolveModelRoutesContext,
   ProviderRouteOverridePresence,
 } from "../plugin-sdk/provider-model-types.js";
-import {
-  createProviderModelRoutesResolver,
-  resolveProviderModelCatalogId,
-  resolveProviderModelPolicySurface,
-} from "../plugins/provider-model-routes.js";
-import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { createProviderModelRoutesResolver } from "../plugins/provider-model-routes.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRouteIntent } from "./model-runtime-policy.js";
 import type { ProviderModelAuthSourcePlan } from "./provider-model-auth-source-plan.js";
 import { selectProviderModelRouteAuth } from "./provider-model-route-auth.js";
 import { createProviderModelCatalogRoutePolicy } from "./provider-model-route.js";
+
+export {
+  createModelCatalogIdentityKeyResolver,
+  resolveModelCatalogIdentityKey,
+} from "./model-catalog-lookup.js";
 
 const OPENAI_PROVIDER_ID = "openai";
 
@@ -95,38 +95,6 @@ export function selectOpenAIModelRouteAuth(params: {
 
 export const openAIModelCatalogRoutePolicy =
   createProviderModelCatalogRoutePolicy(OPENAI_PROVIDER_ID);
-
-export function resolveModelCatalogIdentityKey(
-  entry: Pick<ModelCatalogEntry, "provider" | "id">,
-): string {
-  return resolveModelCatalogIdentityKeyWithPolicies(entry);
-}
-
-export function createModelCatalogIdentityKeyResolver() {
-  const policies = new Map<string, ReturnType<typeof resolveProviderModelPolicySurface>>();
-  return (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-    resolveModelCatalogIdentityKeyWithPolicies(entry, policies);
-}
-
-function resolveModelCatalogIdentityKeyWithPolicies(
-  entry: Pick<ModelCatalogEntry, "provider" | "id">,
-  policies?: Map<string, ReturnType<typeof resolveProviderModelPolicySurface>>,
-): string {
-  const provider = normalizeProviderId(entry.provider);
-  const modelId = splitTrailingAuthProfile(entry.id).model;
-  let surface = policies?.get(provider);
-  if (policies && surface === undefined) {
-    surface = resolveProviderModelPolicySurface(provider);
-    policies.set(provider, surface);
-  }
-  const id =
-    resolveProviderModelCatalogId({
-      provider,
-      modelId,
-      surface,
-    }) ?? entry.id;
-  return JSON.stringify([provider, id]);
-}
 
 export function resolveOpenAIModelRoutes(
   params: {

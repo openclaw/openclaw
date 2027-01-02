@@ -16,6 +16,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
 import {
@@ -36,6 +37,7 @@ import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import type { ReplyDispatchRun } from "../get-reply-options.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { tryDispatchAcpReplyHookCore } from "./dispatch-acp-sdk.js";
 import {
   resetDeliverySettlementFixture,
   describe0BeforeEach0,
@@ -101,6 +103,56 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
     sessionStoreMocks.loadSessionEntry.mockImplementation(readEntry);
   });
 
+  it.each(["accepted", "declined", "substituted"] as const)(
+    "keeps media title publication in the host for ACP result: %s",
+    async (claim) => {
+      const onMediaTitleSource = vi.fn();
+      const retained: PluginHookReplyDispatchContext[] = [];
+      using bypass = vi
+        .spyOn(await import("./dispatch-acp.runtime.js"), "shouldBypassAcpDispatchForCommand")
+        .mockResolvedValue(false);
+      using attempt = vi
+        .spyOn(await import("./dispatch-acp.runtime.js"), "tryDispatchAcpReply")
+        .mockImplementation(async (params) => {
+          params.onMediaTitleSource?.("Actual voice transcript");
+          return handledReply;
+        });
+      const handler = async (...args: unknown[]) => {
+        const [event, ctx] = args as Parameters<typeof tryDispatchAcpReplyHookCore>;
+        retained.push(ctx);
+        const result = await tryDispatchAcpReplyHookCore(event, ctx);
+        if (claim === "declined") {
+          return;
+        }
+        return claim === "accepted" ? result : handledReply;
+      };
+      const { runner } = createHookRunnerWithRegistry([
+        { hookName: "reply_dispatch", pluginId: "media-runtime", priority: 10, handler },
+        {
+          hookName: "reply_dispatch",
+          pluginId: "other-runtime",
+          handler: async () => handledReply,
+        },
+      ]);
+      hookMocks.runner.hasHooks.mockImplementation((name) => name === "reply_dispatch");
+      hookMocks.runner.runReplyDispatch.mockImplementation(runner.runReplyDispatch);
+      await dispatch({
+        ctx: { ...createHookCtx(), SessionKey: "agent:test:acp:media" },
+        replyOptions: { onMediaTitleSource },
+      });
+      expect(bypass).toHaveBeenCalledOnce();
+      expect(attempt).toHaveBeenCalledOnce();
+      const context = expectDefined(retained[0], "retained reply hook context");
+      expect(context).not.toHaveProperty("onMediaTitleSource");
+      attempt.mock.calls[0]?.[0].onMediaTitleSource?.("Late transcript");
+      if (claim === "accepted") {
+        expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith("Actual voice transcript");
+      } else {
+        expect(onMediaTitleSource).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(["error", "timeout"] as const)(
     "surfaces a started ACP hook %s without trying another runtime",
     async (failure) => {
@@ -108,13 +160,16 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
       const started = createTestCheckpoint();
       const release = createDeferred();
       const effects: string[] = [];
+      const onMediaTitleSource = vi.fn();
+      const retained: unknown[] = [];
       const { runner } = createHookRunnerWithRegistry([
         {
           hookName: "reply_dispatch",
           pluginId: "first-runtime",
           priority: 10,
           timeoutMs: 5,
-          handler: async () => {
+          handler: async (_event, context) => {
+            retained.push(context);
             effects.push("first-runtime");
             started.resolve();
             if (failure === "timeout") {
@@ -139,6 +194,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
       });
       const pending = dispatch({
         ctx: { ...createHookCtx(), SessionKey: "agent:test:acp:hook-failure" },
+        replyOptions: { onMediaTitleSource },
         replyResolver,
       });
       const outcome = pending.then(
@@ -150,6 +206,8 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
         await vi.advanceTimersByTimeAsync(5);
         expect(await outcome).toBeInstanceOf(Error);
         expect(effects).toEqual(["first-runtime"]);
+        expect(retained[0]).not.toHaveProperty("onMediaTitleSource");
+        expect(onMediaTitleSource).not.toHaveBeenCalled();
         expect(replyResolver).not.toHaveBeenCalled();
       } finally {
         release.resolve();
@@ -459,7 +517,7 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
     },
   );
 
-  it.each(["allow-live", "wait", "database-replaced", "cancelled"] as const)(
+  it.each(["allow-live", "wait", "database-replaced", "cancelled", "reset"] as const)(
     "retains the accepted input and physical owner across independent %s mutation",
     async (scenario) => {
       hookMocks.runner.hasHooks.mockReturnValue(false);
@@ -473,6 +531,7 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       const captured = createTestCheckpoint();
       const release = createDeferred();
       const abort = new AbortController();
+      const reset = createAgentRunDirectAbortError("reset");
       const operatorAuthority = createTestOperatorAuthority({
         profileId: "retry-operator",
         scopes: ["operator.write"],
@@ -499,6 +558,14 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       let mutation: Promise<unknown> | undefined;
       try {
         await captured.waitBefore(pending, "Admission did not reach state read");
+        if (scenario === "reset") {
+          abort.abort(reset);
+          release.resolve();
+          await expect(pending).rejects.toBe(reset);
+          expect(replyResolver).not.toHaveBeenCalled();
+          expect(getSessionControllerOperation(sessionKey)).toBeUndefined();
+          return;
+        }
         mutation = runSessionMutation({
           scope: mockSessionStorePath,
           identities: [sessionKey],

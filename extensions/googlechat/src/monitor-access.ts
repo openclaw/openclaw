@@ -13,7 +13,6 @@ import {
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import {
   normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
   normalizeStringEntries,
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -371,6 +370,5 @@ export async function applyGoogleChatInboundAccessPolicy(params: {
     commandAuthorized,
     effectiveWasMentioned,
     groupBotLoopProtection: groupEntry?.botLoopProtection,
-    groupSystemPrompt: normalizeOptionalString(groupEntry?.systemPrompt),
   };
 }

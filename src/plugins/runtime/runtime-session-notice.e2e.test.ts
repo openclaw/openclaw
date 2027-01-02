@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   clearRuntimeConfigSnapshot,
+  readRuntimeConfig,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as deliveryInfo from "../../config/sessions/delivery-info.js";
@@ -23,6 +24,7 @@ import {
   captureSessionTarget,
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
+import { postSessionNotice } from "../../sessions/session-notice.js";
 import { readPluginNoticeData } from "../../shared/plugin-notice.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import {
@@ -404,6 +406,26 @@ it("records a transcript-only notice for a channel the caller skips", async () =
   expect(proof.sent).toEqual([]);
   expect(await notices(sessionKey)).toEqual([{ id: "g" }]);
   expect(peekSystemEvents(sessionKey)).toEqual(["Job g context."]);
+});
+
+it("sends a notice only to the conversation the caller names", async () => {
+  const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-10`;
+  await seedSession(sessionKey, PLUGIN_ID);
+  const generation = await capture(sessionKey);
+  const send = (to: string) =>
+    postSessionNotice({
+      config: readRuntimeConfig(),
+      pluginId: PLUGIN_ID,
+      generation: generation!,
+      notice: { type: "done", text: `Job ${to} finished.`, data: { id: to } },
+      idempotencyKey: `${PLUGIN_ID}:only-${to}`,
+      deliver: {},
+      onlyTo: { channel: PLUGIN_ID, to },
+    });
+
+  await expect(send("someone-else")).resolves.toEqual({ status: "posted", delivered: false });
+  await expect(send("user-1")).resolves.toEqual({ status: "posted", delivered: true });
+  expect(proof.sent).toMatchObject([{ to: "user-1", payload: { text: "Job user-1 finished." } }]);
 });
 
 it("keeps a notice in the transcript when the conversation denies automatic sends", async () => {

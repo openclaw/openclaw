@@ -6,6 +6,7 @@ import { throwExpectedCliError } from "../expected-cli-error.js";
 import { addGatewayClientOptions } from "../gateway-rpc.js";
 import { formatDocsHelp, formatHelpExamples } from "../help-format.js";
 import { collectOption, parseStrictPositiveIntOption } from "./helpers.js";
+import { applyParentDefaultHelpAction } from "./parent-default-help.js";
 
 function backupAction<Options>(
   load: () => Promise<(runtime: RuntimeEnv, options: Options) => Promise<unknown>>,
@@ -22,6 +23,7 @@ export function registerBackupCommand(program: Command) {
     .command("backup")
     .description("Create, verify, and restore backup archives and SQLite snapshots")
     .addHelpText("after", () => formatDocsHelp("/cli/backup"));
+  applyParentDefaultHelpAction(backup.helpCommand(true));
 
   backup
     .command("create")
@@ -82,6 +84,30 @@ export function registerBackupCommand(program: Command) {
           ],
           ["openclaw backup create --only-config", "Back up only the active JSON config file."],
         ])}`,
+    );
+
+  backup
+    .command("cleanup-postgres")
+    .description(
+      "Review historical Doctor server copies and remove only explicitly selected copies",
+    )
+    .option(
+      "--dry-run",
+      "Preview copies and estimated reclaimable space without deleting (default)",
+    )
+    .option(
+      "--remove <capture-id>",
+      "Select one legacy capture by ID (repeatable)",
+      collectOption,
+      [],
+    )
+    .option("--yes", "Confirm permanent removal of the selected copies", false)
+    .option("--json", "Output JSON", false)
+    .action(
+      backupAction(
+        async () =>
+          (await import("../../commands/backup-postgres-cleanup.js")).backupPostgresCleanupCommand,
+      ),
     );
 
   for (const operation of ["verify", "restore"] as const) {
@@ -153,7 +179,7 @@ export function registerBackupCommand(program: Command) {
             await run(defaultRuntime, { ...opts, archive });
             return;
           }
-          if (opts.namespace) {
+          if (opts.namespace !== undefined) {
             throwExpectedCliError("--namespace requires --from <location>.");
           }
           const run = restore

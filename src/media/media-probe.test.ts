@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { readImageMetadataFromPrefix } from "./image-header-metadata.js";
 import type { MediaProbeKind, MediaProbeResult } from "./media-probe.js";
 
 const { runFfprobe } = vi.hoisted(() => ({
@@ -87,6 +88,27 @@ describe("probeMediaFile", () => {
     );
     await expect(probeMediaFile(incomplete, "image")).resolves.toEqual({});
     expect(runFfprobe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["SOS at end", "ffda", { width: 296, height: 640 }],
+    ["SOS with 2 trailing bytes", "ffda000c", { width: 296, height: 640 }],
+    ["fill 0xFF before SOS at end", "ffffda", { width: 296, height: 640 }],
+    ["EOI at end", "ffd9", { width: 296, height: 640 }],
+  ] as const)("reads JPEG dimensions cleanly for %s", async (label, tailHex, expected) => {
+    const file = path.join(testDir, `${label.replaceAll(" ", "-")}.jpg`);
+    await fs.writeFile(
+      file,
+      Buffer.from(`ffd8ffc00011080280012803011100021100031100${tailHex}`, "hex"),
+    );
+    await expect(probeMediaFile(file, "image")).resolves.toEqual(expected);
+    expect(runFfprobe).not.toHaveBeenCalled();
+  });
+
+  it("returns null without throwing when a JPEG segment header is truncated at prefix end", () => {
+    const base = "ffd8ffc00011080280012803011100021100031100";
+    expect(readImageMetadataFromPrefix(Buffer.from(`${base}ffe1`, "hex"))).toBeNull();
+    expect(readImageMetadataFromPrefix(Buffer.from(`${base}ffe100`, "hex"))).toBeNull();
   });
 
   it.each([

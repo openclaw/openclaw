@@ -4,6 +4,7 @@ import type {
 } from "../../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveStoredSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
@@ -70,6 +71,7 @@ export async function withRequesterNativeSubagents<T>(
     entry: SessionEntry | undefined;
     runId?: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
+    requesterOrigin?: RequesterOrigin;
     authorizeRequester: () => Promise<RequesterAuthorization>;
     resolveToolAuthority: (authorization: RequesterAuthorization) => ReplyToolAuthorityOverlay;
     messageChannel?: string;
@@ -134,6 +136,7 @@ export async function withRequesterNativeSubagents<T>(
         }
         const options = {
           ...overlay,
+          requesterOrigin: state.requesterOrigin,
           config: cfg,
           agentId: sessionAgentId,
           sessionKey,

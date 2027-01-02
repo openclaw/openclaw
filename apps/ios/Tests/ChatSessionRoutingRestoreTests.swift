@@ -277,6 +277,17 @@ struct ChatSessionRoutingRestoreTests {
             #expect(chat.attachments.map(\.data) == files.map { Data($0.utf8) })
             #expect(chat.replyTarget == excerpt)
         }
+        draft.chooseProject(.init(id: "atlas", name: "Atlas", worktree: false, branch: "main"))
+        draft.chooseProject(.init(id: "docs", name: "Docs", worktree: true, branch: "develop"))
+        #expect(draft.selectedProject?.id == "docs")
+        #expect(draft.sessionKey == originalKey)
+        checkComposer(draft)
+        draft.newChatDraft?.projectBinding = .attempted
+        draft.chooseProject(draft.selectedProject)
+        #expect(draft.sessionKey == originalKey)
+        draft.chooseProject(nil)
+        #expect(draft.sessionKey != originalKey)
+        checkComposer(draft)
         try #require(draft.startNewChatDraft(agentID: "reviewer"))
         checkComposer(draft)
         owner.sync(appModel: app)

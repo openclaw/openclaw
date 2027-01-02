@@ -8,9 +8,11 @@ import {
 } from "../config/runtime-write-application.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import * as sqliteRuntime from "../plugin-sdk/sqlite-runtime.js";
+import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
 import { getPluginRuntimeGeneration, PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
-import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
+import { PluginInstance } from "../plugins/plugin-instance.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import {
@@ -42,7 +44,12 @@ import {
   makeWrite,
   makeZeroDebounceHookWrite,
 } from "./config-reload.test-support.js";
-import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
+import {
+  PluginAdmittedWorkDeferredError,
+  PluginAdmittedWorkTimeoutError,
+  PluginSelfTurnReloadDeferredError,
+  pluginRetryTimeouts,
+} from "./server-plugin-reload-cleanup.js";
 
 const loadedPlugins = await Promise.all(
   ["browser", "workboard", "file-transfer"].map(async (pluginId) => {
@@ -389,13 +396,17 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         },
       );
 
-      const createDrainBudgetHarness = async (mode: "hybrid" | "off") => {
+      const createDrainBudgetHarness = async (mode: "hybrid" | "off", turnHandover = false) => {
         let config: OpenClawConfig = {
           ...codexConfig("read-only"),
           gateway: { reload: { mode } },
         };
         const builder = createTestPluginRegistry();
-        const record = createPluginRecord({ id: "codex", source: "/synthetic/codex.ts" });
+        const record = createPluginRecord({
+          id: "codex",
+          source: "/synthetic/codex.ts",
+          turnHandover,
+        });
         builder.registry.plugins.push(record);
         builder.createApi(record, { config: {} });
         setActivePluginRegistry(builder.registry);
@@ -404,6 +415,9 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         assert(instance);
         const original = { source: "npm" as const, version: "1.0.0" };
         let installed = original;
+        let outlastBudget = false;
+        let selfTurnRefusal: PluginInstanceHandle | undefined;
+        let holds = 0;
         const harness = await createReadyReloader(async () => snapshotOf(config), {
           initialConfig: config,
           initialPluginInstallRecords: { codex: original },
@@ -417,7 +431,37 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
                 { cause: drainSignal.reason },
               );
             }
-            if (instance.retainedWorkCount) {
+            const handsOver = turnHandover && plan.drainedPluginInstances?.has(instance);
+            if (plan.pluginLifecycle && selfTurnRefusal?.retainedWorkCount) {
+              const cause = new PluginSelfTurnReloadDeferredError(selfTurnRefusal);
+              throw new PluginRuntimeApplicationError(
+                cause.message,
+                {
+                  ...codexRuntime("held"),
+                  pluginIds: [...plan.pluginLifecycle.pluginIds],
+                  phase: "prepare",
+                  committed: false,
+                },
+                { cause, retryAfterDrain: true },
+              );
+            }
+            if (handsOver && !instance.pinnedWorkCount && outlastBudget) {
+              holds += 1;
+              throw new PluginRuntimeApplicationError(
+                "admitted work did not settle",
+                { ...codexRuntime("held"), phase: "drain", committed: false },
+                {
+                  cause: new PluginAdmittedWorkTimeoutError(
+                    new Set(["codex"]),
+                    [instance],
+                    new PluginHostCleanupTimeoutError("drain"),
+                    20_000,
+                  ),
+                  retryAfterDrain: true,
+                },
+              );
+            }
+            if (handsOver ? instance.pinnedWorkCount : instance.retainedWorkCount) {
               throw new PluginRuntimeApplicationError(
                 "admitted work did not settle",
                 { ...codexRuntime("held"), phase: "drain", committed: false },
@@ -441,7 +485,19 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           set config(next) {
             config = next;
           },
+          get instance() {
+            return instance;
+          },
+          holds: () => holds,
+          set outlastBudget(next: boolean) {
+            outlastBudget = next;
+          },
+          set selfTurnRefusal(next: PluginInstanceHandle) {
+            selfTurnRefusal = next;
+          },
           releaseTurn,
+          startTurn: (canHandOver = turnHandover) =>
+            instance.retainWork("prepared-generation-lease", () => canHandOver),
           close: async () => {
             releaseTurn();
             await harness.reloader.stop();
@@ -449,6 +505,78 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           },
         };
       };
+
+      it.each(["hybrid", "off"] as const)(
+        "handles an own-turn reload refusal in %s mode without bumping timeout retries",
+        async (mode) => {
+          const test = await createDrainBudgetHarness(mode);
+          const { harness } = test;
+          test.selfTurnRefusal = test.instance;
+          try {
+            const refusal = await applyPluginChange(harness, test.config, {
+              pluginIds: mode === "off" ? ["notes", "codex"] : ["codex"],
+              reason: "install",
+            }).catch((error: unknown) => error);
+            expect(refusal).toBeInstanceOf(PluginRuntimeApplicationError);
+            assert(refusal instanceof PluginRuntimeApplicationError);
+            expect(refusal.details.committed).toBe(false);
+            expect(refusal.retryAfterDrain).toBe(mode !== "off");
+            expect(pluginRetryTimeouts.get(test.instance)).toBeUndefined();
+            if (mode === "off") {
+              expect(refusal.message).toContain(
+                "Plugin codex cannot replace itself from its own active turn, and gateway.reload.mode is off",
+              );
+              expect(refusal.message).toContain("openclaw plugins reload notes codex");
+              expect(refusal.message).not.toContain("drain budget");
+            }
+            expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+            test.releaseTurn();
+            await flushReload(harness.reloader, 1_000);
+            if (mode === "off") {
+              expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+              return;
+            }
+            expect(harness.onHotReload).toHaveBeenCalledTimes(3);
+            expect(harness.onHotReload.mock.lastCall?.[0].pluginLifecycle).toBeUndefined();
+            await expect(harness.onHotReload.mock.results[2]?.value).resolves.toMatchObject({
+              status: "applied",
+            });
+            expect(pluginRetryTimeouts.get(test.instance)).toBeUndefined();
+          } finally {
+            await test.close();
+          }
+        },
+      );
+
+      it("applies a queued update while an unchanged plugin still holds its own turn", async () => {
+        const test = await createDrainBudgetHarness("hybrid");
+        const { harness } = test;
+        const notes = new PluginInstance("notes");
+        const releaseNotes = notes.retainWork("prepared-generation-lease");
+        try {
+          await expect(
+            applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+          ).rejects.toMatchObject({ retryAfterDrain: true });
+          test.selfTurnRefusal = notes;
+          await expect(applyPluginChange(harness, test.config)).rejects.toMatchObject({
+            cause: expect.any(PluginSelfTurnReloadDeferredError),
+            retryAfterDrain: true,
+          });
+          await flushReload(harness.reloader, 1_000);
+          test.releaseTurn();
+          await flushReload(harness.reloader, 1_000);
+          expect(notes.retainedWorkCount).toBe(1);
+          const plan = harness.onHotReload.mock.lastCall?.[0];
+          expect(plan?.pluginLifecycle).toBeUndefined();
+          expect(plan?.changedPaths).toEqual(["plugins.installs.codex.version"]);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+            status: "applied",
+          });
+        } finally {
+          releaseNotes();
+          await test.close();
+        }
+      });
 
       it.each([
         ["applies", "hybrid", "hybrid"],
@@ -485,8 +613,149 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         },
       );
 
+      it.each([true, false])(
+        "retries an installed update under overlapping turns only when the plugin hands them over: %s",
+        async (turnHandover) => {
+          const test = await createDrainBudgetHarness("hybrid", turnHandover);
+          const { harness } = test;
+          let releaseCurrent = test.releaseTurn;
+          try {
+            await expect(
+              applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+            ).rejects.toMatchObject({ retryAfterDrain: true });
+            const attempts = harness.onHotReload.mock.calls.length;
+            const releaseNext = test.startTurn();
+            await flushReload(harness.reloader, 1_000);
+            expect(harness.onHotReload).toHaveBeenCalledTimes(attempts);
+            releaseCurrent();
+            releaseCurrent = releaseNext;
+            await flushReload(harness.reloader, 1_000);
+            expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + (turnHandover ? 1 : 0));
+            releaseCurrent();
+            await flushReload(harness.reloader, 1_000);
+            expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);
+            await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+              status: "applied",
+            });
+          } finally {
+            releaseCurrent();
+            await test.close();
+          }
+        },
+      );
+
+      it("does not hold new runs again while the turn that outlasted the drain budget still runs", async () => {
+        const test = await createDrainBudgetHarness("hybrid", true);
+        const { harness } = test;
+        const releases: Array<() => void> = [];
+        try {
+          await expect(
+            applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+          ).rejects.toMatchObject({ retryAfterDrain: true });
+          const releaseLongTurn = test.startTurn();
+          releases.push(releaseLongTurn);
+          test.outlastBudget = true;
+          test.releaseTurn();
+          await flushReload(harness.reloader, 1_000);
+          expect(test.holds()).toBe(1);
+          await flushReload(harness.reloader, 60_000);
+          expect(test.holds()).toBe(1);
+          test.outlastBudget = false;
+          releases.push(test.startTurn());
+          releaseLongTurn();
+          await flushReload(harness.reloader, 1_000);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+            status: "applied",
+          });
+        } finally {
+          releases.forEach((release) => release());
+          await test.close();
+        }
+      });
+
+      it("stops holding new runs after three failed retries and applies the update once idle", async () => {
+        const test = await createDrainBudgetHarness("hybrid", true);
+        const { harness } = test;
+        let releaseCurrent = test.releaseTurn;
+        const passTurnOn = async () => {
+          const releaseNext = test.startTurn();
+          releaseCurrent();
+          releaseCurrent = releaseNext;
+          await flushReload(harness.reloader, 1_000);
+        };
+        const warnings = () =>
+          harness.log.warn.mock.calls.filter(([message]) => message.includes("waited three times"));
+        try {
+          await expect(
+            applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+          ).rejects.toMatchObject({ retryAfterDrain: true });
+          test.outlastBudget = true;
+          for (const holds of [1, 2, 3]) {
+            expect(warnings()).toHaveLength(0);
+            await passTurnOn();
+            expect(test.holds()).toBe(holds);
+          }
+          expect(warnings()).toHaveLength(1);
+          const attempts = harness.onHotReload.mock.calls.length;
+          for (let turn = 0; turn < 5; turn += 1) {
+            await passTurnOn();
+          }
+          expect(harness.onHotReload).toHaveBeenCalledTimes(attempts);
+          releaseCurrent();
+          await flushReload(harness.reloader, 1_000);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+            status: "applied",
+          });
+          expect(warnings()).toHaveLength(1);
+        } finally {
+          releaseCurrent();
+          await test.close();
+        }
+      });
+
+      it("adds no holds for a second saved change and applies the newest one", async () => {
+        const test = await createDrainBudgetHarness("hybrid", true);
+        const { harness } = test;
+        let releaseCurrent = test.releaseTurn;
+        const passTurnOn = async () => {
+          const releaseNext = test.startTurn();
+          releaseCurrent();
+          releaseCurrent = releaseNext;
+          await flushReload(harness.reloader, 1_000);
+        };
+        try {
+          await expect(
+            applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+          ).rejects.toMatchObject({ retryAfterDrain: true });
+          test.outlastBudget = true;
+          await passTurnOn();
+          await passTurnOn();
+          expect(test.holds()).toBe(2);
+          const newest = { ...codexConfig("workspace-write"), gateway: test.config.gateway };
+          test.config = newest;
+          await flushWatcherChange(harness);
+          expect(test.holds()).toBe(2);
+          for (let turn = 0; turn < 4; turn += 1) {
+            await passTurnOn();
+          }
+          expect(test.holds()).toBe(3);
+          releaseCurrent();
+          await flushReload(harness.reloader, 1_000);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+            status: "applied",
+          });
+          expect(harness.onHotReload.mock.lastCall?.[1].plugins?.entries?.codex).toEqual(
+            newest.plugins?.entries?.codex,
+          );
+        } finally {
+          releaseCurrent();
+          await test.close();
+        }
+      });
+
       it("keeps a queued installed update after a later explicit wait is cancelled", async () => {
-        const test = await createDrainBudgetHarness("hybrid");
+        const test = await createDrainBudgetHarness("hybrid", true);
         const { harness } = test;
         try {
           await expect(
@@ -500,15 +769,75 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             }),
           ).rejects.toMatchObject({ retryAfterDrain: false });
           const attempts = harness.onHotReload.mock.calls.length;
-          test.releaseTurn();
           await flushReload(harness.reloader, 1_000);
           expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).rejects.toMatchObject({
+            retryAfterDrain: true,
+          });
+          test.releaseTurn();
+          await flushReload(harness.reloader, 1_000);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 2);
           expect(harness.onHotReload.mock.lastCall?.[0].pluginLifecycle).toBeUndefined();
           await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
             status: "applied",
           });
         } finally {
           await test.close();
+        }
+      });
+
+      it("hands over only the plugins that were busy when a shared change was deferred", async () => {
+        const settings = (first: string, second: string) =>
+          pluginConfig({
+            first: { enabled: true, config: { mode: first } },
+            second: { enabled: true, config: { mode: second } },
+          });
+        const config = settings("new", "new");
+        const builder = createTestPluginRegistry();
+        const instances = ["first", "second"].map((id) => {
+          const record = createPluginRecord({
+            id,
+            source: `/synthetic/${id}.ts`,
+            turnHandover: true,
+          });
+          builder.registry.plugins.push(record);
+          builder.createApi(record, { config: {} });
+          const instance = getPluginInstance(record);
+          assert(instance);
+          return instance;
+        });
+        setActivePluginRegistry(builder.registry);
+        const owner = createPluginRegistryOwner(builder.registry);
+        const [first, second] = instances;
+        assert(first && second);
+        const release = first.retainWork("prepared-generation-lease");
+        let releaseSecond = () => {};
+        const harness = await createReadyReloader(async () => snapshotOf(config), {
+          initialConfig: settings("old", "old"),
+          onHotReload: async () => {
+            if (first.retainedWorkCount) {
+              throw new PluginRuntimeApplicationError(
+                "busy",
+                { ...codexRuntime("settled"), phase: "prepare", committed: false },
+                { cause: new PluginAdmittedWorkDeferredError("busy", instances) },
+              );
+            }
+            return "applied";
+          },
+        });
+        try {
+          await flushWatcherChange(harness);
+          releaseSecond = second.retainWork("prepared-generation-lease");
+          release();
+          await flushReload(harness.reloader, 1_000);
+          const plan = harness.onHotReload.mock.lastCall?.[0];
+          expect(plan?.drainedPluginInstances?.has(first)).toBe(true);
+          expect(plan?.drainedPluginInstances?.has(second)).toBe(false);
+        } finally {
+          release();
+          releaseSecond();
+          await harness.reloader.stop();
+          await owner.close();
         }
       });
 

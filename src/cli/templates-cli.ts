@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { type Command, InvalidArgumentError } from "commander";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 export type TemplatesInspectOptions = {
@@ -21,13 +21,20 @@ export type TemplatesAddOptions = TemplatesDevOptions & {
 };
 export type TemplatesReleaseOptions = { yes?: boolean };
 
+function parseTemplatePath(value: string): string {
+  if (!value.trim()) {
+    throw new InvalidArgumentError("Template path must not be blank.");
+  }
+  return value;
+}
+
 export function registerTemplatesCli(program: Command) {
   const templates = program.command("templates").description("Author and add OpenClaw Templates");
 
   templates
     .command("create")
     .description("Create a minimal local Template project")
-    .argument("[path]", "New project directory", ".")
+    .argument("[path]", "New project directory", parseTemplatePath, ".")
     .option("--name <name>", "Set the package name")
     .option("--agent-id <id>", "Set the portable agent id")
     .option("--json", "Print JSON", false)
@@ -39,7 +46,7 @@ export function registerTemplatesCli(program: Command) {
   templates
     .command("draft")
     .description("Prepare a private Template draft without publishing")
-    .argument("<workspace>", "Agent workspace for the private draft")
+    .argument("<workspace>", "Agent workspace for the private draft", parseTemplatePath)
     .option("--json", "Print JSON", false)
     .action(async (workspace: string, opts: TemplatesDraftOptions) => {
       const { runTemplatesDraftCommand } = await import("./templates-cli.project.js");
@@ -49,7 +56,7 @@ export function registerTemplatesCli(program: Command) {
   templates
     .command("validate")
     .description("Validate a local Template project")
-    .argument("[path]", "Project directory", ".")
+    .argument("[path]", "Project directory", parseTemplatePath, ".")
     .option("--json", "Print JSON", false)
     .action(async (path: string, opts: TemplatesValidateOptions) => {
       const { runTemplatesValidateCommand } = await import("./templates-cli.project.js");
@@ -59,9 +66,9 @@ export function registerTemplatesCli(program: Command) {
   templates
     .command("dev")
     .description("Build and preview a local Template without network or mutation")
-    .argument("[path]", "Project directory", ".")
+    .argument("[path]", "Project directory", parseTemplatePath, ".")
     .option("--agent-id <id>", "Preview with an unused local agent id")
-    .option("--workspace <path>", "Preview with a new workspace path")
+    .option("--workspace <path>", "Preview with a new workspace path", parseTemplatePath)
     .option("--json", "Print JSON", false)
     .action(async (path: string, opts: TemplatesDevOptions) => {
       const { runTemplatesDevCommand } = await import("./templates-cli.project.js");
@@ -71,7 +78,7 @@ export function registerTemplatesCli(program: Command) {
   templates
     .command("build")
     .description("Build a reproducible Template package artifact")
-    .argument("[path]", "Project directory", ".")
+    .argument("[path]", "Project directory", parseTemplatePath, ".")
     .requiredOption("--out <artifact>", "New .tgz artifact to create")
     .option("--json", "Print JSON", false)
     .action(async (path: string, opts: TemplatesBuildOptions) => {
@@ -82,7 +89,11 @@ export function registerTemplatesCli(program: Command) {
   templates
     .command("inspect")
     .description("Validate a Template package or local development manifest")
-    .argument("<source>", "Path to a canonical Template package directory or CLAW.md")
+    .argument(
+      "<source>",
+      "Path to a canonical Template package directory or CLAW.md",
+      parseTemplatePath,
+    )
     .option("--json", "Print JSON", false)
     .action(async (source: string, opts: TemplatesInspectOptions) => {
       const { runTemplatesInspectCommand } = await import("./templates-cli.runtime.js");
@@ -92,12 +103,16 @@ export function registerTemplatesCli(program: Command) {
   templates
     .command("add")
     .description("Add a new agent and its requirements from a Template")
-    .argument("<source>", "ClawHub Template (@publisher/slug), local package directory, or CLAW.md")
+    .argument(
+      "<source>",
+      "ClawHub Template (@publisher/slug), local package directory, or CLAW.md",
+      parseTemplatePath,
+    )
     .option("--dry-run", "Preview all actions without mutating state", false)
     .option("--accept-capabilities", "Accept required plugin capabilities", false)
     .option("--acknowledge-clawhub-risk", "Acknowledge ClawHub trust warnings", false)
     .option("--agent-id <id>", "Override the requested id with an unused local agent id")
-    .option("--workspace <path>", "Override the derived new workspace path")
+    .option("--workspace <path>", "Override the derived new workspace path", parseTemplatePath)
     .option("--json", "Print JSON", false)
     .action(async (source: string, opts: TemplatesAddOptions) => {
       const { runTemplatesAddCommand } = await import("./templates-cli.runtime.js");

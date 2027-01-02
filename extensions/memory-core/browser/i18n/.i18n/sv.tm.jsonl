@@ -34,6 +34,7 @@
 ["memoryPage.overview.hero.disabledDescription","The selected memory engine is disabled. Re-enable it in Settings.","Den valda minnesmotorn är inaktiverad. Aktivera den igen i Inställningar.","2026-10-20T00:45:18.018Z"]
 ["memoryPage.overview.hero.hibernating","Memory is hibernating","Minnet är i viloläge","2026-10-20T00:45:18.018Z"]
 ["memoryPage.overview.hero.keywordSearch","keyword search (no embeddings)","nyckelordssökning (utan inbäddningar)","2026-10-20T00:45:18.018Z"]
+["memoryPage.overview.hero.loadingDescription","Checking this agent’s memory engine.","Kontrollerar den här agentens minnesmotor.","2026-12-21T04:40:56.158Z"]
 ["memoryPage.overview.hero.needsAttention","Memory needs attention","Minnet behöver uppmärksamhet","2026-10-20T00:45:18.018Z"]
 ["memoryPage.overview.hero.offDescription","Choose a memory engine in Settings to wake it up.","Välj en minnesmotor i Inställningar för att väcka minnet.","2026-10-20T00:45:18.018Z"]
 ["memoryPage.overview.hero.refresh","Refresh status","Uppdatera status","2026-10-20T00:45:18.018Z"]

@@ -126,6 +126,10 @@ it("summarizes at most two statuses and never shows Stopped", () => {
     working("f"),
   ]);
   expect(summary()).toEqual(["3 Working", "1 Queued"]);
+  const light = view.container.querySelectorAll<HTMLElement>(
+    ".chat-details-subagents__count [data-text]",
+  );
+  expect([...light].map((piece) => piece.dataset.text)).toEqual(["3 ", "Working"]);
   setRows([working("a"), waiting("b"), done("d"), stopped("e"), done("f"), working("g")]);
   flush();
   expect(summary()).toEqual(["3 Working", "3 Done"]);

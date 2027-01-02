@@ -59,6 +59,7 @@ DOCKER_COMMAND_TIMEOUT="$DOCKER_RUN_TIMEOUT" docker_e2e_docker_run_cmd run -d \
   bash -lc '
     set -euo pipefail
     npm install -g /tmp/openclaw-current.tgz --no-fund --no-audit
+    npm ls --global --all >/dev/null
     node /tmp/verify-fs-safe-native.mjs --package-root /usr/local/lib/node_modules/openclaw --mode require
     test "$(command -v openclaw)" = "/usr/local/bin/openclaw"
     # Root installed the global package; a non-root user must still be able to
@@ -140,7 +141,7 @@ DOCKER_COMMAND_TIMEOUT="$DOCKER_RUN_TIMEOUT" docker_e2e_docker_run_cmd run -d \
   "$IMAGE_NAME" \
   bash -lc '
     set -euo pipefail
-    npm install -g --prefix /tmp/bun-runtime bun@1.4.4 --no-fund --no-audit
+    npm install -g --prefix /tmp/bun-runtime bun@1.5.0 --no-fund --no-audit
     cd /repo
     BUN_BIN=/tmp/bun-runtime/bin/bun \
       OPENCLAW_BUN_GLOBAL_SMOKE_HOST_BUILD=0 \

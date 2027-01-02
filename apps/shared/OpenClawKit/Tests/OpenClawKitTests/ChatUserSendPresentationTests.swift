@@ -7,13 +7,13 @@ import Testing
 @MainActor
 struct ChatUserSendPresentationTests {
     @Test(arguments: [
-        (OpenClawChatQueueMode?.some(.followup), "steer", true),
-        (.steer, "followup", false),
-        (nil, "followup", true),
-        (nil, "steer", false),
+        (OpenClawChatQueueMode?.some(.followup), "steer", false),
+        (.steer, "followup", true),
+        (nil, "followup", false),
+        (nil, "steer", true),
     ])
     func `busy message keeps its send phase until history confirms`(
-        mode: OpenClawChatQueueMode?, sessionMode: String, waitsForReply: Bool) async throws
+        mode: OpenClawChatQueueMode?, sessionMode: String, steers: Bool) async throws
     {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
@@ -38,16 +38,17 @@ struct ChatUserSendPresentationTests {
         try await #require(model.send(queueMode: mode)).value
         await gate.waitUntilStarted()
         let message = try #require(model.messages.last { $0.role == "user" })
-        let expected: ChatUserSendPresentation.Phase = waitsForReply ? .queued : .sending
         #expect(model.outboxState(for: message.id) == .sending)
-        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == expected)
+        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .queued)
 
         try await finishOutboxFlush(model, at: gate)
         #expect(model.outboxState(for: message.id) == .confirming)
-        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == expected)
+        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .queued)
+        #expect(model.isSteering(message) == steers)
         // The run ending and the canonical transcript arriving are separate events.
         model.updateActiveSessionRunWithoutChatSnapshot(false)
-        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == expected)
+        #expect(!model.isSteering(message))
+        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .sending)
         await transport.state.update { $0.staleHistoryRows = nil }
         model.refresh()
         await model.bootstrapTask?.value

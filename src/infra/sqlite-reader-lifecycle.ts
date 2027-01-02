@@ -5,6 +5,8 @@ import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
 import type { SubsystemLogger } from "../logging/subsystem.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { PostgresStatementBatch, PostgresWorkerTiming } from "./diagnostic-process-types.js";
+import type { PostgresTrace } from "./diagnostic-trace-propagation.js";
 import { sqliteReaderCounter } from "./sqlite-reader-metrics.js";
 import { readThreadDiskReadBytes } from "./thread-disk-io.js";
 import { currentWorkerDiagnosticIdentity } from "./worker-diagnostic-script.js";
@@ -63,8 +65,17 @@ export type SqliteReaderDiagnostics = {
   activeReaders: SqliteReaderDiagnostic[];
 };
 
+export type PostgresOperationTrace = {
+  trace: PostgresTrace;
+  batch: PostgresStatementBatch;
+  used?: true;
+};
+
 type SqliteOperationTransactions = {
   count: number;
+  postgres?: PostgresOperationTrace;
+  postgresPhase?: "lockWaitMs" | "commitMs";
+  postgresTiming?: PostgresWorkerTiming;
   admissionWaitMs?: number;
   lockWaitMs?: number;
   commitMs?: number;

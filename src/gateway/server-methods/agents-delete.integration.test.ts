@@ -50,7 +50,10 @@ import * as agentDatabases from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import * as agentExecutions from "../../state/openclaw-agent-execution.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { readAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
+import {
+  beginAgentDeletionJournal,
+  readAgentDeletionJournal,
+} from "../../test-utils/agent-deletion-journal.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { captureEnv } from "../../test-utils/env.js";
 import {
@@ -65,6 +68,7 @@ import { startGatewayServer } from "../server.js";
 import { connectGatewayClient, disconnectGatewayClient } from "../test-helpers.e2e.js";
 import * as agentConfig from "./agents-config-mutations.js";
 import {
+  configureDeletionAgents,
   createDeletionCron,
   deletionGatewayEnv,
   expectDeletedStorage,
@@ -436,8 +440,13 @@ it.for(["active", "restart-draining"] as const)(
                     }
                     return readSummaries(scope);
                   });
-                await expect(operations.delete()).rejects.toThrow("synthetic inventory failure");
-                inventory.mockRestore();
+                try {
+                  await expect(operations.delete({ signal })).rejects.toThrow(
+                    "synthetic inventory failure",
+                  );
+                } finally {
+                  inventory.mockRestore();
+                }
                 expect(readAgentDeletionJournal(agentId)).toMatchObject({
                   phase: "draining",
                   cleanupCompleted: false,
@@ -595,6 +604,11 @@ it.for(["active", "restart-draining"] as const)(
                   });
                   expect(opened.manager, opened.error).not.toBeNull();
                   await withinTest(scanStarted.promise, signal);
+                  // The worker is running. Do not expose the bundled catalog to Gateway reloads.
+                  memoryEnv.dispose();
+                  expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBe(
+                    deletionGatewayEnv.OPENCLAW_DISABLE_BUNDLED_PLUGINS,
+                  );
                   const readMemoryLeases = () => {
                     using shared = new DatabaseSync(sharedDatabasePath, { readOnly: true });
                     return shared
@@ -605,7 +619,7 @@ it.for(["active", "restart-draining"] as const)(
                   };
                   const memoryLeases = readMemoryLeases();
                   expect(memoryLeases.length).toBeGreaterThan(0);
-                  deletingRecreated = operations.delete();
+                  deletingRecreated = operations.delete({ signal });
                   void deletingRecreated.catch(() => {});
                   await withinTest(
                     awaitGateBeforeSettlement(
@@ -635,7 +649,6 @@ it.for(["active", "restart-draining"] as const)(
                   await memory.runtime.closeAllMemorySearchManagers?.();
                   await disposePluginRegistryInstances(memory.registry);
                 }
-                memoryEnv.dispose();
                 await operations.recreate();
                 await exerciseLateSessionWritesDuringDeletion({
                   state,
@@ -759,3 +772,54 @@ it.for(["active", "restart-draining"] as const)(
     ));
   },
 );
+
+it("starts and finishes a deletion that a stopped Gateway left retiring", async ({ signal }) => {
+  await (scenarioWork = withOpenClawTestState(
+    { label: "agent-delete-cold-start", env: deletionGatewayEnv },
+    async (state) => {
+      const agentId = "doomed";
+      const workspace = state.path("workspace-doomed");
+      const databasePath = path.join(state.agentDir(agentId), "openclaw-agent.sqlite");
+      await configureDeletionAgents(state, workspace, { skipBootstrap: true });
+      await fs.mkdir(workspace, { recursive: true });
+      await replaceSessionEntry(
+        { agentId, env: state.env, sessionKey: `agent:${agentId}:main` },
+        { sessionId: "before-interruption", updatedAt: 1 },
+      );
+      await fs.access(databasePath);
+      beginAgentDeletionJournal({
+        agentId,
+        operationId: "interrupted-deletion",
+        agentDir: state.agentDir(agentId),
+        workspaceDir: workspace,
+        sessionsDir: state.sessionsDir(agentId),
+        deleteFiles: true,
+        phase: "retiring",
+      });
+      await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
+      resetConfigRuntimeState();
+      const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+      try {
+        const server = await startGatewayServer(claim.port, {
+          bind: "loopback",
+          auth: { mode: "token", token: "agent-delete-test-token" },
+          controlUiEnabled: false,
+        });
+        try {
+          await withinTest(server.startupSettled, signal);
+          await vi.waitFor(
+            () => expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true),
+            { timeout: 20_000 },
+          );
+        } finally {
+          await server.close();
+        }
+      } finally {
+        await claim.release();
+      }
+      await expectDeletedStorage(state, agentId, workspace, databasePath);
+      await captureRuntimeConfigAsyncReader()();
+      expect(getRuntimeConfig().agents?.entries).not.toHaveProperty(agentId);
+    },
+  ));
+});

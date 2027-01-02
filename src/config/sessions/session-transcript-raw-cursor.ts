@@ -11,6 +11,7 @@ export type RawTranscriptCursor = {
   agentId: string;
   generation: string;
   lastSeq: number;
+  previewPending?: boolean;
   sessionId: string;
   version: typeof RAW_TRANSCRIPT_CURSOR_VERSION;
 };
@@ -51,6 +52,14 @@ export function parseRawTranscriptCursor(value: string): RawTranscriptCursor | u
   } catch {
     return undefined;
   }
+}
+
+export function withRawTranscriptPreviewPending(value: string, previewPending: boolean): string {
+  const cursor = parseRawTranscriptCursor(value);
+  if (!cursor || (cursor.previewPending === true) === previewPending) {
+    return value;
+  }
+  return encodeRawTranscriptCursor({ ...cursor, previewPending: previewPending || undefined });
 }
 
 export function bootstrapRawTranscriptCursor(

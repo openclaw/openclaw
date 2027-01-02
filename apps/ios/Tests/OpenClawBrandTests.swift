@@ -48,6 +48,20 @@ struct OpenClawBrandTests {
         }
     }
 
+    @Test @MainActor func `pageRow observes theme changes and updates its dark surface`() {
+        defer { OpenClawAppearanceStore.shared.apply(.native) }
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+        OpenClawAppearanceStore.shared.apply(.resolve(themeID: "dash", definition: nil, fontUI: nil, fontChat: nil))
+        var invalidated = false
+        let mark = { @MainActor in invalidated = true }
+        let dash = withObservationTracking { OpenClawBrand.pageRow } onChange: { MainActor.assumeIsolated { mark() } }
+        OpenClawAppearanceStore.shared.apply(.resolve(themeID: "miami", definition: nil, fontUI: nil, fontChat: nil))
+        #expect(invalidated)
+        let miami = UIColor(OpenClawBrand.pageRow).resolvedColor(with: dark)
+        #expect(UIColor(dash).resolvedColor(with: dark) != miami)
+        #expect(miami == OpenClawIOSBrand.raisedSurface.resolvedColor(with: dark))
+    }
+
     @Test(arguments: [UIUserInterfaceStyle.light, .dark])
     func `brand red is the same for tint and fill in either appearance`(style: UIUserInterfaceStyle) {
         let traits = UITraitCollection(userInterfaceStyle: style)

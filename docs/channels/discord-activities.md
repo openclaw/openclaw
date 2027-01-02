@@ -7,7 +7,7 @@ title: "Discord Activities"
 
 Discord Activities let an agent post an interactive, self-contained HTML widget to the current Discord channel. The message includes an **Open widget** button; clicking it launches the widget inside Discord.
 
-The feature is off by default. `show_widget` remains one core-owned tool. When `channels.discord.activities` is present and a client secret resolves, the Discord Activity routes, launch-button handler, and current-channel presenter become available behind that tool. Without the block, requests to the public Activity prefix remain indistinguishable from an unregistered route. No Discord-specific widget tool or alias exists.
+The feature is off by default. It turns on when `channels.discord.activities` is present and a client secret is set. The agent uses the standard [`show_widget`](/tools/show-widget) tool.
 
 ## Prerequisites
 
@@ -34,7 +34,7 @@ cloudflared tunnel route dns openclaw-discord openclaw.example.com
 cloudflared tunnel run openclaw-discord
 ```
 
-Keep normal gateway authentication enabled. Only the Activity prefix is public, and the plugin validates OAuth, Activity instance membership, channel binding, sessions, and one-time document capabilities itself.
+Keep normal gateway authentication enabled. Only the `/discord/activity` prefix is public.
 
 ## Setup
 
@@ -83,24 +83,19 @@ Keep normal gateway authentication enabled. Only the Activity prefix is public, 
 
   <Step title="Verify and test">
     <a id="restart-and-test" />
-    Config changes follow [hot reload](/gateway/configuration/hot-reload). Restart the Gateway if you changed its service environment to provide the client secret. In a Discord conversation, ask the agent to show an interactive widget. The agent calls `show_widget`; click **Open widget** on the posted message.
+    Config changes follow [hot reload](/gateway/configuration/hot-reload). Restart the Gateway if you changed its service environment to provide the client secret. In a Discord conversation, ask the agent to show an interactive widget, then click **Open widget** on the posted message.
   </Step>
 </Steps>
 
-Core validates and wraps the widget document before handing it to Discord. The presenter accepts HTML source up to 48 KiB, stores the final composed document, and always labels the Activity button **Open widget**. The standard `show_widget` pin, name, tab, size, frame, ordering, and capability fields remain available because dashboard state stays core-owned. Registered non-HTML widget kinds are not offered when Discord is the only available presentation route.
+Widget HTML can be up to 48 KiB. The button is always labeled **Open widget**.
 
 ## Security model
 
-- OAuth identifies the Discord user before widget metadata is returned.
-- Discord's Get Activity Instance API must confirm that the OAuth user is present in the current Activity instance. The instance channel must match the channel where the widget was posted.
-- Everyone who Discord permits into that channel can open its widgets. To narrow the audience, use Discord channel permissions. OpenClaw command and DM allowlists do not grant or remove access to already-posted channel content.
-- OAuth sessions expire after 15 minutes. Widget document capabilities expire after 60 seconds and work once.
-- Widgets expire after seven days, with at most 64 retained per Discord plugin instance.
-- Widget HTML is authored by your agent and should be treated as trusted content. Do not embed secrets you would not want a buggy widget to expose.
-- The widget can navigate within its own nested frame. The `sandbox="allow-scripts"` iframe blocks top-level navigation, popups, and same-origin access. Its Content Security Policy allows the shared [widget CDN scripts, stylesheets, and fonts](/tools/show-widget#libraries-and-fonts), while blocking API connections and other external resources. These controls are defense-in-depth, not a security boundary against the agent that authored the widget.
-- When Activities is disabled or its required account credentials are unavailable, the route remains registered internally but public requests under `/discord/activity` are left unhandled and return the normal 404.
-
-The public Activity shell and token-exchange route become reachable through your tunnel when enabled. They do not expose widget HTML without a valid OAuth session and one-time document capability.
+- Users sign in with Discord OAuth. Discord must confirm that the user is in the Activity, and the Activity must run in the channel where the widget was posted.
+- Everyone Discord permits into that channel can open its widgets. To narrow the audience, use Discord channel permissions. OpenClaw command and DM allowlists do not apply to posted widgets.
+- Sign-ins expire after 15 minutes. Widgets expire after seven days, and at most 64 are kept.
+- Your agent writes the widget HTML. Do not embed secrets you would not want a buggy widget to expose.
+- Widgets run in a sandboxed frame. They cannot open popups, leave the frame, or call APIs. They can load scripts, stylesheets, and fonts from the shared [widget CDN list](/tools/show-widget#libraries-and-fonts). This limits mistakes; it does not protect you from the agent that wrote the widget.
 
 ## Troubleshooting
 
@@ -109,7 +104,7 @@ The public Activity shell and token-exchange route become reachable through your
 - confirm the tunnel is running and routes to the gateway's actual bind port
 - confirm the Developer Portal target includes `/discord/activity`
 - confirm [hot reload](/gateway/configuration/hot-reload) applied the OpenClaw configuration; restart the Gateway if you changed its service environment
-- confirm the Discord bot token and Activities client secret both resolve in the running gateway; incomplete credentials keep `/discord/activity` externally hidden behind the normal 404
+- confirm the Discord bot token and Activities client secret both resolve in the running gateway; otherwise `/discord/activity` returns 404
 
 ### Discord opens a blank page or reports `blocked:csp`
 
@@ -117,15 +112,14 @@ The public Activity shell and token-exchange route become reachable through your
 - confirm the shell, `shell.js`, and SDK module all return through the Discord proxy
 - inspect gateway logs for requests under `/discord/activity/`
 
-Widget API connections are blocked. Embed the data and images needed by the
-widget. Scripts, stylesheets, and fonts may use the shared widget CDN allowlist;
-check both the widget's resource URL and Discord's proxy behavior when a CDN
-asset does not load.
+Widget API connections are blocked. Embed the data and images the widget needs. If a
+script, stylesheet, or font does not load, check that it is on the shared widget CDN
+list.
 
 ### “Widget unavailable”
 
-Launch the button from the channel where the agent posted it. OpenClaw tracks launches server-side when clicked, so a fresh launch record can resolve the exact widget even when Discord omits or mangles the button's custom ID. When neither the custom ID nor a launch record resolves, OpenClaw opens the most recently posted live widget in that channel. Older widgets remain addressable through buttons that preserve their custom ID.
+Launch the button from the channel where the agent posted it. Widgets expire after seven days; ask for a new one. If Discord loses the button's ID, OpenClaw can open the newest widget in that channel instead.
 
 ### “You cannot launch Activities in this channel”
 
-Discord does not launch Activities from forum-style channels. OpenClaw rejects the Activity component delivery there instead of posting a button that cannot work. Ask for the widget from a regular text channel instead.
+Discord does not launch Activities from forum-style channels, so OpenClaw refuses to post a widget there. Ask for it from a regular text channel instead.

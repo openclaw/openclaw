@@ -47,7 +47,7 @@ type PendingDelegation = {
 
 type InternalAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0] & {
   requesterFinal?: {
-    append: (text: string) => boolean;
+    append: (text: string, hasPendingSiblings?: boolean) => boolean;
   };
 };
 
@@ -403,20 +403,27 @@ export class OpenAIQuicksilverDelegationController {
         try {
           await steer({ prompt: delegation.prompt, signal: controller.signal });
         } catch (error) {
-          this.revokeRequesterFinal();
           if (
             this.stopped ||
             controller.signal.aborted ||
+            this.consultController !== controller ||
             readErrorName(error) === "AbortError" ||
             extractErrorCode(error) === "ABORT_ERR"
           ) {
             return;
           }
-          const fatal = toErrorObject(error, "Realtime delegation steering failed");
-          this.pendingDelegation = undefined;
-          controller.abort(fatal);
-          this.fail(fatal);
-          return;
+          this.options.logger.warn("OpenAI GPT-Live could not confirm follow-up delivery");
+          try {
+            this.sendAppend(
+              "Tell the user you could not confirm delivery of the follow-up. Check the conversation before retrying. Do not resend it automatically.",
+              "speakable",
+              delegation.id,
+            );
+          } catch (sendError) {
+            this.fail(toErrorObject(sendError, "OpenAI GPT-Live follow-up response failed"));
+            return;
+          }
+          continue;
         }
         if (this.stopped || controller.signal.aborted || this.consultController !== controller) {
           return;
@@ -472,7 +479,7 @@ export class OpenAIQuicksilverDelegationController {
         prompt: delegation.prompt,
         signal,
         requesterFinal: {
-          append: (finalText) => this.appendRequesterFinal(generation, finalText),
+          append: (...args) => this.appendRequesterFinal(generation, ...args),
         },
       });
       if (signal.aborted) {
@@ -533,12 +540,18 @@ export class OpenAIQuicksilverDelegationController {
     }
   }
 
-  private appendRequesterFinal(generation: number, text: string): boolean {
+  private appendRequesterFinal(
+    generation: number,
+    text: string,
+    hasPendingSiblings = false,
+  ): boolean {
     const owner = this.requesterFinalOwner;
     if (this.stopped || !owner || owner.generation !== generation) {
       return false;
     }
-    this.requesterFinalOwner = undefined;
+    if (!hasPendingSiblings) {
+      this.requesterFinalOwner = undefined;
+    }
     return this.sendAppend(
       boundOpenAIQuicksilverDelegationResult(text),
       "speakable",

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseAgentProfileV2Yaml, type AgentProfileV2Resource } from "agentprofiles";
 import { assert, beforeAll, describe, expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../../src/agents/model-profile.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import { BASE_MODEL_PROFILE_YAML } from "../../src/agents/model-profiles/base.generated.js";
@@ -14,6 +15,10 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const providerId = "qwen-token-plan";
@@ -111,21 +116,13 @@ function select(
 }
 
 describe("Qwen Token Plan Qwen4 Max profile", () => {
-  it("owns only the existing high default on the exact embedded chat route", () => {
-    expect(authored.metadata).toMatchObject({
-      namespace: "openclaw",
-      name: "qwen-token-plan-qwen-4-max",
+  it("selects the compiled high default and inherits base tool settings", () => {
+    const prepared = prepareCandidateModelProfile({
+      provider: providerId,
+      modelId,
+      wireModelId: modelId,
+      runtime: "openclaw",
     });
-    expect(authored.extends).toBe("openclaw/base");
-    expect(authored.appliesTo).toEqual({
-      providers: [providerId],
-      runtimes: ["embedded"],
-      tasks: ["chat"],
-    });
-    expect(authored.spec.common).toEqual({
-      behavior: { chat: { defaults: { reasoning: { level: "high" } } } },
-    });
-    const prepared = prepare();
     expect(prepared.modelProfile.resolved).toMatchObject({
       profileId,
       selection: { source: "model" },
@@ -138,23 +135,13 @@ describe("Qwen Token Plan Qwen4 Max profile", () => {
       profileId: "openclaw/base",
       inherited: true,
     });
-    expect(select(prepared)).toEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(select(prepared)).toEqual(expectedProfileThinking("high", "high", true));
   });
 
   it("honors a named prepared profile before the generated Token Plan default", () => {
     const named = prepare("off", {}, { defaults: profileId });
     expect(named.modelProfile.resolved.selection.source).toBe("defaults-explicit");
-    expect(select(named)).toEqual({
-      requestedLevel: "off",
-      level: "off",
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(select(named)).toEqual(expectedProfileThinking("off", "off", true));
   });
 
   it.each(["high", "low", "off"] as const)(
@@ -166,12 +153,7 @@ describe("Qwen Token Plan Qwen4 Max profile", () => {
       expect(
         prepared.modelProfile.resolved.origins["/behavior/chat/defaults/reasoning/level"],
       ).toMatchObject({ profileId, inherited: false });
-      expect(selection).toEqual({
-        requestedLevel: level,
-        level,
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(selection).toEqual(expectedProfileThinking(level, level, true));
       const provider = requireRegisteredProvider(providers, providerId);
       const model: Model<"openai-completions"> = {
         provider: providerId,
@@ -226,22 +208,14 @@ describe("Qwen Token Plan Qwen4 Max profile", () => {
   it("keeps catalog, explicit choices, native execution and changed facts authoritative", () => {
     const prepared = prepare("low");
     for (const api of ["anthropic-messages", "openai-responses"]) {
-      expect(select(prepared, { catalog: [{ ...row, api }] })).toEqual({
-        requestedLevel: "high",
-        level: "high",
-        supported: true,
-      });
+      expect(select(prepared, { catalog: [{ ...row, api }] })).toEqual(
+        expectedThinking("high", "high", true),
+      );
     }
-    expect(select(prepared, { level: "off" })).toEqual({
-      requestedLevel: "off",
-      level: "off",
-      supported: true,
-    });
-    expect(select(prepared, { catalog: [{ ...row, reasoning: false }] })).toEqual({
-      requestedLevel: "off",
-      level: "off",
-      supported: true,
-    });
+    expect(select(prepared, { level: "off" })).toEqual(expectedThinking("off", "off", true));
+    expect(select(prepared, { catalog: [{ ...row, reasoning: false }] })).toEqual(
+      expectedThinking("off", "off", true),
+    );
     expect(
       select(prepared, {
         catalog: [
@@ -255,19 +229,15 @@ describe("Qwen Token Plan Qwen4 Max profile", () => {
         ],
       }),
     ).toEqual({ requestedLevel: "medium", level: "medium", supported: true });
-    expect(select(prepare("low", { wireModelId: "stale" }))).toEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-    });
+    expect(select(prepare("low", { wireModelId: "stale" }))).toEqual(
+      expectedThinking("high", "high", true),
+    );
     expect(
       select(prepared, { catalog: [{ ...row, params: { canonicalModelId: "other" } }] }),
     ).toEqual({ requestedLevel: "high", level: "high", supported: true });
-    expect(select(prepare("low", { runtime: "codex" }), { agentRuntime: "codex" })).toEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-    });
+    expect(select(prepare("low", { runtime: "codex" }), { agentRuntime: "codex" })).toEqual(
+      expectedThinking("high", "high", true),
+    );
   });
 
   it.each([

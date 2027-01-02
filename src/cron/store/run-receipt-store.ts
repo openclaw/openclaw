@@ -23,7 +23,7 @@ import type {
 
 export { CronRunReceiptRevisionError } from "./run-receipt.types.js";
 
-const CRON_RUN_RECEIPT_TERMINAL_RETENTION = 64;
+export const CRON_RUN_RECEIPT_TERMINAL_RETENTION = 64;
 const CRON_RUN_RECEIPT_DELETE_BATCH_SIZE = 500;
 const ensureNativeCronRunReceiptSchema = createSqliteSchemaEnsurer(
   () =>

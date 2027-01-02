@@ -1,7 +1,9 @@
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import type { Server as HttpServer } from "node:http";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import {
   isIrohEndpointKey,
@@ -18,6 +20,8 @@ import type { BrowserChannelOwner } from "./tunnel-channel-owner.js";
 import { stagedKeyPath } from "./tunnel-child/keyfile.js";
 import {
   parseTunnelToGatewayMessage,
+  TUNNEL_CHECK_ARG,
+  TUNNEL_EXIT_UNAVAILABLE,
   TUNNEL_STAGE_ARG,
   type TunnelStageMessage,
 } from "./tunnel-ipc.js";
@@ -110,6 +114,47 @@ export async function stageEndpointKey(stateDir: string): Promise<IrohEndpointKe
 
 export async function discardStagedEndpointKey(stateDir: string, keep: string): Promise<void> {
   await askStageChild({ type: "discard", keyPath: stagedKeyPath(tunnelKeyPath(stateDir)), keep });
+}
+
+const TRANSPORT_CHECK_FAILED =
+  "The OpenClaw ID transport didn't start on the Gateway. Try again. If it keeps failing, check the Gateway log and repair the OpenClaw installation.";
+
+/** Why the native transport can't load here, if it can't. Loads it in a child, never in the Gateway. */
+export async function tunnelTransportProblem(
+  warn: (message: string) => void = () => {},
+): Promise<string | undefined> {
+  const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
+  const child = fork(fileURLToPath(entry), [TUNNEL_CHECK_ARG], {
+    env: resolveRuntimeWorkerEnv(entry, process.env),
+    execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+    timeout: STAGE_TIMEOUT_MS,
+  });
+  try {
+    let errors = "";
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      errors += chunk.slice(0, 1000 - errors.length);
+    });
+    const [output, [code, signal]] = await Promise.all([
+      child.stdout ? text(child.stdout) : "",
+      once(child, "close"),
+    ]);
+    if (code === 0) {
+      return undefined;
+    }
+    if (code === TUNNEL_EXIT_UNAVAILABLE) {
+      warn(`openclaw-id: ${output.trim()}`);
+      return output.includes("build:iroh")
+        ? "This OpenClaw build can't run remote access yet. The Gateway log says how to add it."
+        : "This OpenClaw release doesn't include remote access yet. It needs a build made from source.";
+    }
+    warn(
+      `openclaw-id: transport check exited (code ${String(code)}, signal ${String(signal)}): ${errors.trim()}`,
+    );
+  } catch (error) {
+    warn(`openclaw-id: transport check did not start: ${String(error)}`);
+  }
+  return TRANSPORT_CHECK_FAILED;
 }
 
 export async function startTunnelRuntime(params: {

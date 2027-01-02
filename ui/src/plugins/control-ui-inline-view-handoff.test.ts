@@ -131,6 +131,7 @@ it.each([false, true])(
     const result = f.tool("show_connection", 0);
     f.draw();
     f.transcript.start();
+    await settleToolBridges(f.container);
     await waitForSolid(() => expect(f.roots).toHaveLength(1));
     const input = f.roots[0]!.appendChild(document.createElement("input"));
     input.value = "Unsaved draft";
@@ -209,6 +210,7 @@ it.each([false, true])(
     ];
     f.draw();
     f.transcript.start();
+    await settleToolBridges(f.container);
     await waitForSolid(() => expect(f.roots).toHaveLength(2));
     const order = async () => {
       await settleToolBridges(f.container);

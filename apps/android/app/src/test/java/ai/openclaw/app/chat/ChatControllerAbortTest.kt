@@ -3,7 +3,6 @@ package ai.openclaw.app.chat
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -13,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,7 +87,12 @@ class ChatControllerAbortTest {
         }
         fixture.controller.abort()
         runCurrent()
-        assertEquals(key, setOf("run-first", "run-second"), stopped)
+        // A second tap while the first is pending must not reach the message waiting behind it.
+        fixture.controller.abort()
+        runCurrent()
+        assertEquals(key, setOf("run-first"), stopped)
+        assertEquals(1, fixture.aborts.size)
+        assertTrue(fixture.controller.selectedActiveRunPresentation.value.stopping)
         assertNull(fixture.controller.errorText.value)
       }
     }
@@ -118,22 +123,39 @@ class ChatControllerAbortTest {
     }
 
   @Test
+  fun stopTargetsTheRunningReplyWhileALocalMessageWaits() =
+    runTest {
+      val fixture = Fixture(this)
+      fixture.gateway.respondChatSend("queued")
+      fixture.controller.switchSession("thread-1", "research")
+      runCurrent()
+      fixture.controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","session":{"key":"thread-1","agentId":"research","hasActiveRun":true,"activeRunIds":["remote"]}}""",
+      )
+      val owner = ChatComposerOwner("gateway-test", "research", "thread-1")
+      assertTrue(fixture.controller.sendMessageAwaitAcceptance("later", "off", emptyList(), owner, idempotencyKey = "follow-up"))
+      assertEquals(1, fixture.controller.pendingRunCount.value)
+      fixture.controller.abort()
+      runCurrent()
+      assertEquals(
+        "remote",
+        fixture.aborts
+          .single()
+          .params
+          .getValue("runId")
+          .jsonPrimitive.content,
+      )
+    }
+
+  @Test
   fun stopUsesTheAdvertisedRunIdForAQueuedSwarmWorker() =
     runTest {
       val fixture = Fixture(this)
       val key = "agent:research:subagent:collector"
-      var localStopsBeforeCollector = emptySet<String>()
-      fixture.gateway.respond("sessions.abort") {
-        localStopsBeforeCollector =
-          fixture.aborts
-            .map {
-              it.params
-                .getValue("runId")
-                .jsonPrimitive.content
-            }.toSet()
-        """{"ok":true,"status":"aborted","abortedRunId":"collector"}"""
-      }
-      fixture.start(this, key)
+      fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"collector"}""")
+      fixture.controller.switchSession(key, "research")
+      runCurrent()
       for ((state, id) in listOf("active" to "collector", "historical" to "follow-up")) {
         fixture.controller.handleGatewayEvent(
           "sessions.changed",
@@ -142,7 +164,6 @@ class ChatControllerAbortTest {
         fixture.controller.abort()
         runCurrent()
       }
-      assertEquals(setOf("run-first", "run-second"), localStopsBeforeCollector)
       assertEquals(
         "follow-up",
         fixture.aborts
@@ -156,7 +177,7 @@ class ChatControllerAbortTest {
     }
 
   @Test
-  fun navigationDuringStopDoesNotRetargetRemainingRequests() =
+  fun navigationDuringStopDoesNotRetargetTheRequest() =
     runTest {
       val fixture = Fixture(this)
       fixture.start(this)
@@ -174,28 +195,18 @@ class ChatControllerAbortTest {
       runCurrent()
       firstResponse.complete(Unit)
       runCurrent()
-      assertEquals(2, fixture.aborts.size)
-      assertEquals(
-        setOf("run-first", "run-second"),
-        fixture.aborts
-          .map {
-            it.params
-              .getValue("runId")
-              .jsonPrimitive.content
-          }.toSet(),
-      )
-      assertEquals(listOf("thread-1", "thread-1"), fixture.aborts.map { it.params["sessionKey"]?.jsonPrimitive?.content })
-      for (call in fixture.aborts) {
-        assertEquals("gateway-test", call.gatewayId)
-        assertEquals("research", call.params["agentId"]?.jsonPrimitive?.content)
-      }
+      val call = fixture.aborts.single()
+      assertEquals("run-first", call.params["runId"]?.jsonPrimitive?.content)
+      assertEquals("thread-1", call.params["sessionKey"]?.jsonPrimitive?.content)
+      assertEquals("gateway-test", call.gatewayId)
+      assertEquals("research", call.params["agentId"]?.jsonPrimitive?.content)
     }
 
   @Test
-  fun rejectedStopIsVisibleAndDoesNotDiscardRunsOrSkipRemainingRequests() = assertStopFailure(GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "unauthorized")))
+  fun rejectedStopIsVisibleKeepsTheRunsAndCanBeRetried() = assertStopFailure(GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "unauthorized")))
 
   @Test
-  fun unknownStopOutcomeIsVisibleAndDoesNotDiscardRunsOrSkipRemainingRequests() = assertStopFailure(GatewayRequestOutcomeUnknown("Gateway disconnected before response"))
+  fun unknownStopOutcomeIsVisibleKeepsTheRunsAndCanBeRetried() = assertStopFailure(GatewayRequestOutcomeUnknown("Gateway disconnected before response"))
 
   private fun assertStopFailure(failure: Throwable) =
     runTest {
@@ -207,13 +218,17 @@ class ChatControllerAbortTest {
       }
       fixture.controller.abort()
       runCurrent()
-      assertEquals(2, fixture.aborts.size)
+      assertEquals(1, fixture.aborts.size)
       assertEquals(2, fixture.controller.pendingRunCount.value)
+      assertFalse(fixture.controller.selectedActiveRunPresentation.value.stopping)
       assertTrue(
         fixture.controller.errorText.value
           .orEmpty()
           .contains(requireNotNull(failure.message)),
       )
+      fixture.controller.abort()
+      runCurrent()
+      assertEquals(2, fixture.aborts.size)
     }
 
   @Test
@@ -254,20 +269,8 @@ class ChatControllerAbortTest {
         assertNull(fixture.controller.errorText.value)
         response.complete(Unit)
         runCurrent()
-        assertEquals(2, fixture.aborts.size)
+        assertEquals(1, fixture.aborts.size)
         assertNull(change, fixture.controller.errorText.value)
       }
-    }
-
-  @Test
-  fun cancelledStopDoesNotContinueTheBatch() =
-    runTest {
-      val fixture = Fixture(this)
-      fixture.start(this)
-      fixture.abortResponse = { throw CancellationException("controller stopped") }
-      fixture.controller.abort()
-      runCurrent()
-      assertEquals(1, fixture.aborts.size)
-      assertNull(fixture.controller.errorText.value)
     }
 }

@@ -796,6 +796,7 @@ describe("Gateway state ownership", () => {
             expect(() => assertStateDatabaseAccessAllowed(databasePath)).toThrow(
               `offline maintenance by ${role} process ${record.pid}, started ${record.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\``,
             );
+            expect(() => assertStateDatabaseAccessAllowed(databasePath)).toThrow("let it finish");
           }
           for (const raw of ["{", JSON.stringify({ ...record, role: "unknown" })]) {
             fs.writeFileSync(pathname, raw);
