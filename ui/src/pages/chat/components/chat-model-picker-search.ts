@@ -1,10 +1,4 @@
-import {
-  createContext,
-  createSignal,
-  onCleanup,
-  onSettled,
-  type Element as SolidElement,
-} from "solid-js";
+import { createSignal, onCleanup, onSettled, type Element as SolidElement } from "solid-js";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 
 export type ChatModelSearchRow = {
@@ -34,6 +28,7 @@ export type ChatModelSearchCatalog = {
 
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 export type ChatModelSearchView = {
+  open(): boolean;
   listId(key: string): string;
   optionId(key: string): string;
   activeDescendant(): string | undefined;
@@ -95,8 +90,7 @@ export function createChatModelSearch() {
       state.input.focus({ preventScroll: true });
     }
   }
-  function reset() {
-    const closed = !state.details?.open;
+  function reset(closed: boolean) {
     if (closed) {
       state.pendingSearchFocus = undefined;
     }
@@ -106,19 +100,15 @@ export function createChatModelSearch() {
   }
   return {
     inputView,
-    reset,
     onEscape(this: void, event: KeyboardEvent) {
       if (!state.input?.value || !event.composedPath().includes(state.input)) {
         return false;
       }
-      reset();
+      reset(false);
       return true;
     },
     focusInput() {
       state.input?.focus({ preventScroll: true });
-    },
-    get view() {
-      return state.view;
     },
     onSearchKeydown(this: void, event: KeyboardEvent) {
       if (
@@ -130,10 +120,11 @@ export function createChatModelSearch() {
       ) {
         return;
       }
-      if (!state.view) {
+      const view = state.view;
+      if (!view) {
         (state.pendingKeys ??= []).push(event.key);
-      } else if (state.view.selectable().length) {
-        state.view.navigate([event.key]);
+      } else if (view.selectable().length) {
+        view.navigate([event.key]);
       } else {
         return;
       }
@@ -157,20 +148,19 @@ export function createChatModelSearch() {
     },
     query,
     open,
-    setOpen,
-    detailsRef(this: void, element: HTMLDetailsElement) {
-      state.details = element;
-    },
-    summaryRef(this: void, element: HTMLElement) {
-      state.summary = element;
-    },
-    focusOnOpen() {
-      state.pendingSearchFocus = state.details?.ownerDocument.activeElement;
+    setOpen(details: HTMLDetailsElement, summary: HTMLElement) {
+      setOpen(details.open);
+      if (!details.open) {
+        reset(true);
+        return;
+      }
+      state.details = details;
+      state.summary = summary;
+      state.pendingSearchFocus = details.ownerDocument.activeElement;
       if (state.input) {
         queueMicrotask(focusSearch);
       }
     },
-    isHighlighted: (key: string) => state.view?.isHighlighted(key) ?? false,
     bindView(view: ChatModelSearchView) {
       state.view = view;
       onSettled(() => {
@@ -186,7 +176,3 @@ export function createChatModelSearch() {
     },
   };
 }
-
-export const ChatModelSearchContext = createContext<ReturnType<
-  typeof createChatModelSearch
-> | null>(null);

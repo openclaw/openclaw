@@ -24,7 +24,8 @@ import {
   type ChatModelPickerTargetGroup,
   modelProviderId,
 } from "./chat-model-picker-options.ts";
-import { ChatModelSearchContext, type ChatModelSearchRow } from "./chat-model-picker-search.ts";
+import { ChatModelSearchContext } from "./chat-model-picker-search-view.ts";
+import type { ChatModelSearchRow } from "./chat-model-picker-search.ts";
 import type { createModelPickerWindow } from "./chat-model-picker-window.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
 
@@ -77,7 +78,7 @@ export function ModelList(props: {
   more?: boolean;
   children: JSX.Element;
 }) {
-  const search = useContext(ChatModelSearchContext)?.view;
+  const search = useContext(ChatModelSearchContext);
   return (
     <div
       id={search?.listId(props.id)}
@@ -96,7 +97,7 @@ export function ChatModelCooldown(props: { until: number }) {
   const search = useContext(ChatModelSearchContext);
   const label = createMemo(() => {
     const remaining =
-      props.until - (search?.open() !== false ? readVisibleTime(30_000) : Date.now());
+      props.until - (search && !search.open() ? Date.now() : readVisibleTime(30_000));
     return remaining > 0
       ? t("chat.modelControls.cooldown", {
           time: formatDurationHuman(Math.ceil(remaining / 60_000) * 60_000),
@@ -299,7 +300,7 @@ function ModelOptionButton(
 ) {
   const providerDisplayLabel = (provider: string) =>
     defaultProviderLabel(provider, props.entry.presentation);
-  const search = useContext(ChatModelSearchContext)?.view;
+  const search = useContext(ChatModelSearchContext);
   const defaultLabel = createMemo(() =>
     props.entry.isDefault ? t("chat.modelControls.default") : "",
   );
@@ -537,7 +538,7 @@ export function ChatModelPickerOption(props: ChatModelPickerOptionProps) {
 }
 
 function ChatModelPickerTargetOption(props: ChatModelPickerTargetOptionProps) {
-  const search = useContext(ChatModelSearchContext)?.view;
+  const search = useContext(ChatModelSearchContext);
   const key = createMemo(() => `target:${props.groupId}:${props.entry.value}`);
   const rank = createMemo(() => search?.row(key())?.rank);
   const hidden = createMemo(() => search?.row(key())?.hidden ?? false);

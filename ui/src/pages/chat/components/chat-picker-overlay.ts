@@ -20,11 +20,13 @@ type InvocationMenu = { element: HTMLElement; getTextarea: () => HTMLTextAreaEle
 const invocationMenus = new WeakMap<Document, Set<InvocationMenu>>();
 let nextPickerId = 0;
 
+type PickerChange = (details: HTMLDetailsElement, trigger: HTMLElement) => void;
+
 function bindChatPickerOverlay(
   details: HTMLDetailsElement,
   trigger: HTMLElement,
   surface: HTMLElement,
-  onOpenChange: ((details: HTMLDetailsElement) => void) | undefined,
+  onOpenChange: PickerChange | undefined,
   placement: OverlayPlacement,
   onEscape?: (event: KeyboardEvent) => boolean,
 ) {
@@ -66,7 +68,7 @@ function bindChatPickerOverlay(
     details.open = open;
     if (open !== lastOpen) {
       lastOpen = open;
-      onOpenChange?.(details);
+      onOpenChange?.(details, trigger);
     }
   });
   const toggle = (returnFocus = false) => {
@@ -101,7 +103,7 @@ function bindChatPickerOverlay(
 }
 
 export function createChatPickerOverlay(
-  onOpenChange?: (details: HTMLDetailsElement) => void,
+  onOpenChange?: PickerChange,
   placement: OverlayPlacement = "top-end",
   onEscape?: (event: KeyboardEvent) => boolean,
 ) {

@@ -28,7 +28,7 @@ import {
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerTargetGroup,
 } from "./chat-model-picker-options.ts";
-import { ChatModelSearchContext, createChatModelSearch } from "./chat-model-picker-search.ts";
+import { createChatModelSearch } from "./chat-model-picker-search.ts";
 import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerModelControlsEnglish);
@@ -114,8 +114,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       Boolean(params.accountSection) ||
       isModelCatalogLoading(params.modelCatalogState));
   const pickerOverlay = createChatPickerOverlay(
-    (target) => {
-      search.setOpen(target.open);
+    (target, trigger) => {
       if (target.open && mounted() !== "panel") {
         if (
           pointerActivation &&
@@ -130,14 +129,13 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
         }
       }
       params.onOpenChange?.(target.open);
-      if (!target.open) {
+      if (target.open) {
+        void params.onOpen?.();
+      } else {
         cancelPanelMount();
         params.accountSection?.onClose();
-        search.reset();
-        return;
       }
-      void params.onOpen?.();
-      search.focusOnOpen();
+      search.setOpen(target, trigger);
     },
     "top",
     search.onEscape,
@@ -199,133 +197,127 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
     return label && model && showProviderIcon() ? compactModelOptionName(model, label) : label;
   };
   return (
-    <ChatModelSearchContext value={search}>
-      <details
-        ref={[search.detailsRef, pickerOverlay.details]}
-        onClick={(event) => {
-          pointerActivation = event.detail > 0;
-          pickerOverlay.onClick(event);
-          pointerActivation = false;
-        }}
-        onToggle={pickerOverlay.onToggle}
-        class="chat-controls__inline-select chat-controls__model-picker"
-        data-chat-autotype-shortcuts
-        prop:open={params.open === true}
-        onKeyDown={(event) => search.view?.onPickerKeydown(event)}
+    <details
+      ref={pickerOverlay.details}
+      onClick={(event) => {
+        pointerActivation = event.detail > 0;
+        pickerOverlay.onClick(event);
+        pointerActivation = false;
+      }}
+      onToggle={pickerOverlay.onToggle}
+      class="chat-controls__inline-select chat-controls__model-picker"
+      data-chat-autotype-shortcuts
+      prop:open={params.open === true}
+      onKeyDown={(event) => search.inputView()?.onPickerKeydown(event)}
+    >
+      <summary
+        ref={pickerOverlay.trigger}
+        class="chat-controls__inline-select-trigger chat-controls__model-trigger"
+        data-chat-model-select="true"
+        data-chat-model-locked={params.modelSelectionLocked ? "true" : "false"}
+        data-chat-select-value={params.selectedModelValue}
+        data-chat-model-empty={
+          params.modelCatalogState?.hasSnapshot && params.modelOptions.length === 0
+            ? "true"
+            : "false"
+        }
+        aria-label={triggerAriaLabel()}
+        aria-busy="false"
+        aria-disabled={params.disabled ? "true" : "false"}
+        aria-description={params.disabledReason}
       >
-        <summary
-          ref={[search.summaryRef, pickerOverlay.trigger]}
-          class="chat-controls__inline-select-trigger chat-controls__model-trigger"
-          data-chat-model-select="true"
-          data-chat-model-locked={params.modelSelectionLocked ? "true" : "false"}
-          data-chat-select-value={params.selectedModelValue}
-          data-chat-model-empty={
-            params.modelCatalogState?.hasSnapshot && params.modelOptions.length === 0
-              ? "true"
-              : "false"
-          }
-          aria-label={triggerAriaLabel()}
-          aria-busy="false"
-          aria-disabled={params.disabled ? "true" : "false"}
-          aria-description={params.disabledReason}
-        >
-          <Show when={showProviderIcon()}>
-            <ProviderBrandIcon
-              provider={triggerModel()!.provider}
-              presentation={triggerModel()!.presentation}
-              family={triggerModel()!.family}
-              class={[
-                "chat-controls__trigger-provider-icon",
-                { "chat-controls__trigger-provider-icon--disambiguates": Boolean(brandedLabel()) },
-              ]}
-            />
-          </Show>
-          <span class="chat-controls__inline-select-label">{visibleTriggerLabel()}</span>
-          {contextWindowBadge() ? (
-            <span
-              class="chat-controls__locked-model-badge chat-controls__model-context-badge"
-              data-chat-model-context-badge
-            >
-              {contextWindowBadge()?.label}
-            </span>
-          ) : undefined}
-          <span class="chat-controls__inline-select-chevron" aria-hidden="true">
-            <Icon name="chevronUp" />
+        <Show when={showProviderIcon()}>
+          <ProviderBrandIcon
+            provider={triggerModel()!.provider}
+            presentation={triggerModel()!.presentation}
+            family={triggerModel()!.family}
+            class={[
+              "chat-controls__trigger-provider-icon",
+              { "chat-controls__trigger-provider-icon--disambiguates": Boolean(brandedLabel()) },
+            ]}
+          />
+        </Show>
+        <span class="chat-controls__inline-select-label">{visibleTriggerLabel()}</span>
+        {contextWindowBadge() ? (
+          <span
+            class="chat-controls__locked-model-badge chat-controls__model-context-badge"
+            data-chat-model-context-badge
+          >
+            {contextWindowBadge()?.label}
           </span>
-        </summary>
-        <div
-          ref={pickerOverlay.surface}
-          class="oc-overlay chat-picker-overlay"
-          data-anchored-overlay
-          popover="manual"
-        >
-          <Show when={Boolean(mounted())}>
-            <div
-              class="chat-controls__inline-select-menu chat-controls__model-menu"
-              aria-label={search.inputView() ? t("chat.selectors.model") : undefined}
-              data-chat-model-filtering={search.query().trim() ? "" : undefined}
-              data-chat-model-compact={
-                params.modelSelectionLocked ||
-                (!hasModelPickerOptions(params) &&
-                  params.modelCatalogState?.status === "ready" &&
-                  !isModelCatalogLoading(params.modelCatalogState) &&
-                  params.modelCatalogState.modelSelectionPolicy?.restricted)
-                  ? ""
-                  : undefined
-              }
-            >
-              <Show when={showsSearchInput()}>
-                <div class="chat-controls__model-search-wrap">
-                  <Icon name="search" />
-                  <input
-                    ref={search.inputRef()}
-                    class="chat-controls__model-search"
-                    data-chat-model-search="true"
-                    type="search"
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-controls={controls()}
-                    aria-expanded={controls() ? "true" : "false"}
-                    aria-activedescendant={search.inputView()?.activeDescendant()}
-                    value={search.query()}
-                    autocomplete="off"
-                    spellcheck="false"
-                    placeholder={t("chat.modelControls.searchModels")}
-                    aria-label={t("chat.modelControls.searchModels")}
-                    disabled={params.disabled}
-                    onInput={(event) => search.updateQuery(event.currentTarget.value)}
-                    onKeyDown={search.onSearchKeydown}
-                  />
-                  {search.inputView()?.status?.()}
+        ) : undefined}
+        <span class="chat-controls__inline-select-chevron" aria-hidden="true">
+          <Icon name="chevronUp" />
+        </span>
+      </summary>
+      <div
+        ref={pickerOverlay.surface}
+        class="oc-overlay chat-picker-overlay"
+        data-anchored-overlay
+        popover="manual"
+      >
+        <Show when={Boolean(mounted())}>
+          <div
+            class="chat-controls__inline-select-menu chat-controls__model-menu"
+            aria-label={search.inputView() ? t("chat.selectors.model") : undefined}
+            data-chat-model-filtering={search.query().trim() ? "" : undefined}
+            data-chat-model-compact={
+              params.modelSelectionLocked ||
+              (!hasModelPickerOptions(params) &&
+                params.modelCatalogState?.status === "ready" &&
+                !isModelCatalogLoading(params.modelCatalogState) &&
+                params.modelCatalogState.modelSelectionPolicy?.restricted)
+                ? ""
+                : undefined
+            }
+          >
+            <Show when={showsSearchInput()}>
+              <div class="chat-controls__model-search-wrap">
+                <Icon name="search" />
+                <input
+                  ref={search.inputRef()}
+                  class="chat-controls__model-search"
+                  data-chat-model-search="true"
+                  type="search"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-controls={controls()}
+                  aria-expanded={controls() ? "true" : "false"}
+                  aria-activedescendant={search.inputView()?.activeDescendant()}
+                  value={search.query()}
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder={t("chat.modelControls.searchModels")}
+                  aria-label={t("chat.modelControls.searchModels")}
+                  disabled={params.disabled}
+                  onInput={(event) => search.updateQuery(event.currentTarget.value)}
+                  onKeyDown={search.onSearchKeydown}
+                />
+                {search.inputView()?.status?.()}
+              </div>
+            </Show>
+            <Errored
+              fallback={(_error, reset) => (
+                <div
+                  class="chat-controls__model-catalog-state chat-controls__model-catalog-state--empty"
+                  role="alert"
+                >
+                  {t("chat.modelControls.modelsUnavailable")}
+                  <button class="chat-controls__model-catalog-action" type="button" onClick={reset}>
+                    {t("common.retry")}
+                  </button>
                 </div>
+              )}
+            >
+              <Show when={mounted() === "panel"}>
+                <Loading>
+                  <ChatModelPickerPanel params={params} search={search} />
+                </Loading>
               </Show>
-              <Errored
-                fallback={(_error, reset) => (
-                  <div
-                    class="chat-controls__model-catalog-state chat-controls__model-catalog-state--empty"
-                    role="alert"
-                  >
-                    {t("chat.modelControls.modelsUnavailable")}
-                    <button
-                      class="chat-controls__model-catalog-action"
-                      type="button"
-                      onClick={reset}
-                    >
-                      {t("common.retry")}
-                    </button>
-                  </div>
-                )}
-              >
-                <Show when={mounted() === "panel"}>
-                  <Loading>
-                    <ChatModelPickerPanel params={params} />
-                  </Loading>
-                </Show>
-              </Errored>
-            </div>
-          </Show>
-        </div>
-      </details>
-    </ChatModelSearchContext>
+            </Errored>
+          </div>
+        </Show>
+      </div>
+    </details>
   );
 }

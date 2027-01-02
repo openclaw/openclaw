@@ -1,4 +1,5 @@
 import {
+  createContext,
   createMemo,
   createProjection,
   createSignal,
@@ -14,6 +15,8 @@ import type {
   ChatModelSearchRow,
   ChatModelSearchView,
 } from "./chat-model-picker-search.ts";
+
+export const ChatModelSearchContext = createContext<ChatModelSearchView>();
 
 const acpProviderTabs = new Map([
   ["acp-copilot", "github-copilot"],
@@ -189,6 +192,7 @@ export function createChatModelSearchView(
   let focusRow: string | undefined;
   let selectRow: string | undefined;
   const view = {
+    open: search.open,
     listId,
     optionId,
     activeDescendant() {
