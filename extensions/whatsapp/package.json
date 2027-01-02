@@ -91,8 +91,8 @@
     },
     "controlUi": "./browser/index.tsx",
     "assetScripts": {
-      "build": "cd ../.. && node --import ./scripts/tsx.mjs scripts/build-plugin-control-ui.mts extensions/whatsapp",
-      "copy": "cd ../.. && node --import ./scripts/tsx.mjs scripts/build-plugin-control-ui.mts extensions/whatsapp --copy",
+      "build": "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/whatsapp",
+      "copy": "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/whatsapp --copy",
       "buildOutputs": [
         "dist/openclaw.plugin.json"
       ]

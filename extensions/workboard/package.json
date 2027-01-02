@@ -35,8 +35,8 @@
     ],
     "controlUi": "./browser/index.ts",
     "assetScripts": {
-      "build": "cd ../.. && node --import ./scripts/tsx.mjs scripts/build-plugin-control-ui.mts extensions/workboard",
-      "copy": "cd ../.. && node --import ./scripts/tsx.mjs scripts/build-plugin-control-ui.mts extensions/workboard --copy",
+      "build": "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/workboard",
+      "copy": "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/workboard --copy",
       "buildOutputs": [
         "dist/openclaw.plugin.json"
       ]

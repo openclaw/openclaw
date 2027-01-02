@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
@@ -181,10 +182,37 @@ process.stdout.write("/out/openclaw.tgz\\n");`,
   expect(packaged.stderr).toContain("hook stderr");
 });
 
+it("runs UI builds uncached when private temp storage is unavailable", async () => {
+  const { rootDir, write } = pluginAssetFixture({
+    build: "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/canvas",
+  });
+  write(
+    "scripts/build-plugin-control-ui.mts",
+    `import fs from "node:fs";
+     fs.writeFileSync("result", process.env.OPENCLAW_BUNDLED_UI_BUILD_TMP ?? "uncached");`,
+  );
+  const tmp = vi.spyOn(os, "tmpdir").mockReturnValue(path.join(rootDir, "missing"));
+  try {
+    await assets.runBundledPluginAssetHooks({ phase: "build", rootDir });
+    expect(fs.readFileSync(path.join(rootDir, "result"), "utf8")).toBe("uncached");
+  } finally {
+    tmp.mockRestore();
+  }
+});
+
 it("dispatches discovered build hooks and propagates their failure", async () => {
-  const { rootDir } = pluginAssetFixture();
+  const { rootDir } = pluginAssetFixture({
+    build: "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/canvas",
+  });
   const failure = Object.assign(new Error("joined timeout"), { code: "ETIMEDOUT" });
-  const run = vi.spyOn(managedCommands, "runManagedCommand").mockRejectedValueOnce(failure);
+  let tmp: string | undefined;
+  const run = vi
+    .spyOn(managedCommands, "runManagedCommand")
+    .mockImplementationOnce(async ({ env }) => {
+      tmp = env?.OPENCLAW_BUNDLED_UI_BUILD_TMP;
+      expect(tmp && fs.existsSync(tmp)).toBe(true);
+      throw failure;
+    });
   try {
     await expect(
       assets.runBundledPluginAssetHooks({ phase: "build", rootDir }),
@@ -192,6 +220,7 @@ it("dispatches discovered build hooks and propagates their failure", async () =>
       code: "ETIMEDOUT",
       cause: failure,
     });
+    expect(tmp && fs.existsSync(tmp)).toBe(false);
   } finally {
     run.mockRestore();
   }

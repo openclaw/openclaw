@@ -93,6 +93,19 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const repoRoot = path.resolve(process.argv[3] ?? ".");
     await withDistArtifactOwnership(repoRoot, () => prepareBundledSettingsControlUi(repoRoot));
   } else {
-    await buildBundledPluginControlUi(packageDir, { copy: process.argv.includes("--copy") });
+    const copy = process.argv.includes("--copy");
+    if (!copy) {
+      if (process.env.OPENCLAW_BUNDLED_UI_BUILD_TMP) {
+        const tmp = process.env.OPENCLAW_BUNDLED_UI_BUILD_TMP;
+        delete process.env.OPENCLAW_BUNDLED_UI_BUILD_TMP;
+        process.env.TMPDIR = process.env.TMP = process.env.TEMP = tmp;
+        delete process.env.TSX_DISABLE_CACHE;
+        const { resolveTsxImport } = await import("./lib/local-check-runtime.mts");
+        await import(resolveTsxImport(resolveRepoRoot(import.meta.url)));
+      } else {
+        await import("./tsx.mjs");
+      }
+    }
+    await buildBundledPluginControlUi(packageDir, { copy });
   }
 }

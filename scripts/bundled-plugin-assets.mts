@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectSourceCheckoutPluginBuildEntries } from "./lib/bundled-plugin-build-entries.mjs";
@@ -173,6 +174,13 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
     assertRealOutputRoot(path.join(options.rootDir ?? rootDir, "dist"));
   }
 
+  const isUiBuild = (hook: (typeof hooks)[number]) =>
+    hook.command ===
+    `cd ../.. && node scripts/build-plugin-control-ui.mts extensions/${path.basename(hook.pluginDir)}`;
+  const uiBuildTmp =
+    phase === "build" && hooks.some(isUiBuild)
+      ? await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ui-")).catch(() => undefined)
+      : undefined;
   const queue = [...hooks];
   let failure = 0;
   const worker = async () => {
@@ -180,6 +188,7 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
       console.error(`[${hook.pluginId}] ${phase}: ${hook.command}`);
       const status = await runPluginAssetCommand({
         command: hook.command,
+        uiBuildTmp: uiBuildTmp && isUiBuild(hook) ? uiBuildTmp : undefined,
         cwd: hook.pluginDir,
         pluginId: hook.pluginId,
         phase: hook.phase,
@@ -193,6 +202,9 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
   const settled = await Promise.allSettled(
     Array.from({ length: phase === "build" ? 4 : 1 }, worker),
   );
+  if (uiBuildTmp) {
+    await fs.rm(uiBuildTmp, { recursive: true, force: true });
+  }
   const rejected = settled.find((result) => result.status === "rejected");
   if (rejected) {
     throw rejected.reason;
