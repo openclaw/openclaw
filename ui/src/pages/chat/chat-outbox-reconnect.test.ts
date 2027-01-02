@@ -561,6 +561,25 @@ it("keeps a rejected offline message ahead of the later ones until it is retried
   });
 });
 
+it("sends a message written offline behind its own /reset without the position before it", async () => {
+  const [follow] = await saveOffline("anchor", "After my reset");
+  const send = vi.fn(ack("ok"));
+  const host = makeAnchoredHost({ "chat.send": send });
+  host.confirmConversationReset = async () => true;
+  host.chatQueue = [
+    { ...createQueuedLocalCommand("offline-reset", "/reset"), createdAt: follow!.createdAt - 1 },
+    follow!,
+  ];
+  admitHostQueueItems(host);
+  await subscribeAndResume(host);
+  await waitForFast(() => expect(host.chatQueue).toEqual([]));
+  expect(send.mock.calls.map(([params]) => params)).toMatchObject([
+    { message: "/reset" },
+    { message: "After my reset", idempotencyKey: follow!.sendRunId },
+  ]);
+  expect(send.mock.calls[1]?.[0]).not.toHaveProperty("expectedLeafEntryId", "anchor");
+});
+
 async function restoreFromEarlierPage(handlers: Record<string, unknown>) {
   const [started, waiting] = await saveOffline("anchor", "Started before the update", "Still here");
   for (let index = 0; index < sessionStorage.length; index += 1) {

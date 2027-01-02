@@ -383,7 +383,19 @@ export async function executeQueuedChatCommand(
       }
       return "continue";
     }
-    return sendAsChatMessage(resetTarget);
+    const result = await sendAsChatMessage(resetTarget);
+    if (result === "continue") {
+      const later = readChatOutboxLane(host, outbox)?.queue ?? [];
+      for (const entry of later) {
+        if (entry.offlineTarget && chatOutboxConversationKey(host, outbox, entry) === commandKey) {
+          updateQueuedMessage(host, entry.id, (row) => ({
+            ...row,
+            expectedLeafEntryId: undefined,
+          }));
+        }
+      }
+    }
+    return result;
   }
   const target = captureChatCommandTarget(host);
   if (!target) {
