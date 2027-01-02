@@ -1,9 +1,11 @@
 import { projectAutomationCreationCards } from "./chat-automation-creation-projection.ts";
+import { loadRecordedQuestions } from "./chat-recorded-questions-loader.ts";
 import { buildCachedChatItems } from "./chat-thread.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { loadNoticeContent } from "./system-notice-kinds.ts";
 
 await loadNoticeContent.preload();
+await loadRecordedQuestions.preload();
 
 type ChatItemsProps = Parameters<typeof buildCachedChatItems>[0];
 export type CachedChatItemsProps = Omit<ChatItemsProps, "searchQuery"> & {

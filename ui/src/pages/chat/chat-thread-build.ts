@@ -41,11 +41,9 @@ import {
   resolveWorkingProgress,
   shouldRenderQueuedSendInThread,
 } from "./chat-progress.ts";
-import {
-  createRecordedQuestionProjector,
-  projectResolvedQuestionPrompts,
-} from "./chat-question-placement.ts";
+import { projectResolvedQuestionPrompts } from "./chat-question-placement.ts";
 import { activeChatReasoning } from "./chat-reasoning.ts";
+import { hasFinishedQuestion, readRecordedQuestions } from "./chat-recorded-questions-loader.ts";
 import {
   hasHandoffToolCall,
   pendingSessionsYield,
@@ -203,11 +201,13 @@ export function buildChatItems(
       ? props.projectAutomations(history, tools, facts?.firsts)
       : undefined;
   const historyItems = buildMessageItems(history);
-  const recordedQuestions = createRecordedQuestionProjector(
-    history,
-    props.questionPrompts,
-    searchFiltering ? matchesSearch : undefined,
-  );
+  const recordedQuestions = history.some(hasFinishedQuestion)
+    ? readRecordedQuestions().createRecordedQuestionProjector(
+        history,
+        props.questionPrompts,
+        searchFiltering ? matchesSearch : undefined,
+      )
+    : undefined;
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
   const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
@@ -530,7 +530,7 @@ export function buildChatItems(
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
     }
-    items.push(...recordedQuestions(i));
+    items.push(...(recordedQuestions?.(i) ?? []));
   }
   if (facts) {
     facts.end = { model: projectSubmittedModel.state(), fallback: lastModelTransition };

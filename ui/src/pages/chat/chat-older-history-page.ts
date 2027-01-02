@@ -37,6 +37,7 @@ import { reconcileNativeToolPreambles } from "./chat-history-tool-reconciliation
 import { loadChatHistory } from "./chat-history.ts";
 import { requiresChatHistoryReload } from "./chat-older-history-reload.ts";
 import { projectChatReasoning } from "./chat-reasoning.ts";
+import { hasFinishedQuestion, loadRecordedQuestions } from "./chat-recorded-questions-loader.ts";
 import { isHandoffBoundaryItem } from "./chat-sessions-yield.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -55,7 +56,7 @@ import { yieldChatTask } from "./yield-chat-task.ts";
 
 function prepareOlderHistory(messages: unknown[]) {
   const automation = messages.some(hasAutomationActivity) ? loadAutomationProjection() : undefined;
-  if (
+  const notices =
     !loadNoticeContent.peek() &&
     messages.some((message) => {
       const row = asOptionalRecord(message);
@@ -64,9 +65,14 @@ function prepareOlderHistory(messages: unknown[]) {
         row?.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
         asOptionalRecord(row?.provenance)?.kind === "internal_system"
       );
-    })
-  ) {
-    return Promise.all([automation, loadNoticeContent.preload()]).then(([projector]) => projector);
+    });
+  const questions = !loadRecordedQuestions.peek() && messages.some(hasFinishedQuestion);
+  if (notices || questions) {
+    return Promise.all([
+      automation,
+      notices ? loadNoticeContent.preload() : undefined,
+      questions ? loadRecordedQuestions.preload() : undefined,
+    ]).then(([projector]) => projector);
   }
   return automation;
 }
