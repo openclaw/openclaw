@@ -181,7 +181,11 @@ export function createChatFixture(
           try {
             await disconnectGatewayClient(gateway.client);
           } finally {
-            await gateway.server.close({ reason: `${name} test complete` });
+            const { server } = gateway;
+            await runWithProcessCleanupBudget(
+              { deadline: performance.now() + 30_000, warn: console.warn },
+              () => server.close({ reason: `${name} test complete` }),
+            );
           }
         }
       } finally {

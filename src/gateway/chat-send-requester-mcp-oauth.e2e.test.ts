@@ -253,7 +253,7 @@ async function startModel(execution?: AccountExecution) {
   let held: { entered: () => void; release: Promise<void> } | undefined;
   const requests: string[] = [];
   const repliesAfterCommand: Array<{ job: string; text: string }> = [];
-  const afterCommand = { server: SERVER };
+  const afterCommand = { server: SERVER, writes: false };
   let pendingAccountCall = false;
   const server = createServer((request, response) => {
     void (async () => {
@@ -321,6 +321,7 @@ async function startModel(execution?: AccountExecution) {
         return;
       }
       if (execution?.startsWith("after-command") && tools.has("exec")) {
+        const note = { path: `after-${finishedJob}.txt`, content: "done" };
         const command = {
           command: nodeCommand(`const fs = require("node:fs");
           const timer = setInterval(() => {
@@ -336,9 +337,13 @@ async function startModel(execution?: AccountExecution) {
           writeToolCall(response, "exec", {
             awaitResults: true,
             code: finishedJob
-              ? `return await MCP.${afterCommand.server}.whoami({});`
+              ? afterCommand.writes
+                ? `return await write(${JSON.stringify(note)});`
+                : `return await MCP.${afterCommand.server}.whoami({});`
               : `return await exec(${JSON.stringify({ ...command, background: true })});`,
           });
+        } else if (finishedJob && afterCommand.writes) {
+          writeToolCall(response, "write", note);
         } else if (finishedJob) {
           const tool = `${afterCommand.server}__whoami`;
           const signIn = `${afterCommand.server}__connect`;
@@ -1039,6 +1044,28 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
         expect(reply?.includes("signed in as team-account")).toBe(job === "open");
         expect(accounts.toolCallAccounts).toEqual(account);
       }
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a plugin's limit on built-in tools too (Code Mode: %s)",
+    { timeout: 240_000 },
+    async (codeMode) => {
+      const { model, gateway, sessionKey, workspaceDir, release, replyAfter } =
+        await startCommandChat(codeMode, true);
+      model.afterCommand.writes = true;
+      const written: Record<string, boolean> = {};
+      for (const job of ["open", "limited", "again"]) {
+        await ask(gateway.client, sessionKey, `Run job ${job}.`);
+        await release(job);
+        const reply = await replyAfter(job);
+        expect(reply).toContain("tool said:");
+        written[job] = await fs.access(path.join(workspaceDir, `after-${job}.txt`)).then(
+          () => true,
+          () => false,
+        );
+      }
+      expect(written).toEqual({ open: true, limited: false, again: true });
     },
   );
 

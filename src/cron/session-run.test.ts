@@ -582,6 +582,39 @@ describe("scheduled session execution custody", () => {
     expect(onExecutionStarted).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { reported: true, delivered: true, state: undefined },
+    { reported: false, delivered: undefined, state: { status: "unknown", error: "no receipt" } },
+  ])(
+    "keeps the job report's delivery apart from an unconfirmed answer (reported: $reported)",
+    async ({ reported, delivered, state }) => {
+      fixture.enqueue.mockReturnValue(
+        receipt(
+          Promise.resolve({
+            status: "completed",
+            executionStarted: true,
+            delivered: true,
+            deliveryAmbiguous: true,
+            deliveryError: "no receipt",
+            sourceDeliveryOutcome: {
+              visibleDeliveries: [],
+              verifiedMessageToolDelivery: reported,
+              satisfiesSourceDelivery: reported,
+              unverifiedMessageToolDelivery: false,
+            },
+          }),
+        ),
+      );
+      const run = await runCronSessionTurn(input());
+      expect(run.delivered).toBe(delivered);
+      if (state) {
+        expect(run.deliveryState).toMatchObject(state);
+      } else {
+        expect(run.deliveryState).toBeUndefined();
+      }
+    },
+  );
+
   it.each(["failed", "cancelled"] as const)("records controller %s as error", async (status) => {
     fixture.enqueue.mockReturnValue(
       receipt(Promise.resolve({ status, executionStarted: false, delivered: false })),
