@@ -196,7 +196,10 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
                       onFocus={(event) => props.onMarkerFocus(entry().marker.id, event)}
                       onBlur={() => props.onMarkerBlur()}
                       onKeyDown={(event) => {
-                        if (event.key === "Home" && props.hasEarlier && props.onStart && start) {
+                        const toStart =
+                          (event.key === "Home" && props.hasEarlier) ||
+                          (event.key === "ArrowUp" && entry().index === 0);
+                        if (toStart && props.onStart && start) {
                           event.preventDefault();
                           event.stopPropagation();
                           start.focus({ preventScroll: true });

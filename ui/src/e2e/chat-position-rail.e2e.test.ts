@@ -614,18 +614,25 @@ suite.define(() => {
         });
         await prepareRailPage(page, "dark");
         const thread = page.locator(".chat-thread");
+        const start = thread.getByRole("button", { name: "Jump to start of conversation" });
         await browserExpect(thread.getByText("Checkpoint 89", { exact: true })).toBeInViewport();
         if (input === "keyboard") {
           await thread.focus();
           await press(page.keyboard, "Tab", "Home", "Enter");
         } else {
-          await thread.getByRole("button", { name: "Jump to start of conversation" }).click();
+          await start.click();
         }
         await browserExpect(thread.getByText("Checkpoint 0", { exact: true })).toBeInViewport();
         expect(await gateway.getRequests("chat.history")).toMatchObject([
           { params: { cursor: "before-10" } },
           { params: { cursor: "before-5" } },
         ]);
+        if (input === "keyboard") {
+          await page.keyboard.press("ArrowDown");
+          await browserExpect(thread.locator('[data-position-marker-id="entry-0"]')).toBeFocused();
+          await page.keyboard.press("ArrowUp");
+          await browserExpect(start).toBeFocused();
+        }
       });
     },
   );
