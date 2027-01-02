@@ -10,6 +10,7 @@ import {
 } from "../agents/announce-idempotency.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../agents/internal-runtime-context.js";
 import * as wakeFlow from "../agents/subagents/announce/subagent-announce.requester-settle-wake.js";
+import { PENDING_RESULTS_HEADING } from "../agents/subagents/registry/subagent-active-context.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { isRequesterSettleMemberReady } from "../agents/subagents/registry/subagent-run-liveness.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -81,10 +82,10 @@ function freshWakeText(
       text
         .split("\n")
         .map((line) => {
-          const decoded: unknown =
-            line.startsWith('"') && line.includes("## Child results awaiting delivery")
-              ? JSON.parse(line)
-              : line;
+          if (!line.startsWith(`"${PENDING_RESULTS_HEADING}\\n`)) {
+            return line;
+          }
+          const decoded: unknown = JSON.parse(line);
           if (typeof decoded !== "string") {
             return line;
           }
