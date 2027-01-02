@@ -1,6 +1,7 @@
 import type { RedactContext, RedactMatch } from "./redact-pattern-runtime.js";
 
 export const PEM_REDACT_PATTERN_SOURCE = String.raw`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----`;
+const PEM_DELIMITER_MARKER = Buffer.from("-----", "ascii");
 
 type Delimiter = { kind: "begin" | "end"; start: number; end: number };
 type Scanner = {
@@ -42,13 +43,15 @@ function resetScanner(scanner: Scanner, char: string): void {
 function* readDelimiters(text: string, scanner: Scanner): Iterable<Delimiter> {
   for (let index = 0; index < text.length; index += 1) {
     if (scanner.phase === "search" && scanner.dashes === 0) {
-      const nextDash = text.indexOf("-", index);
-      if (nextDash === -1) {
-        scanner.offset += text.length - index;
-        return;
+      const nextFive = text.indexOf("-----", index);
+      if (nextFive === -1) {
+        const tailStart = Math.max(index, text.length - 4);
+        scanner.offset += tailStart - index;
+        index = tailStart;
+      } else {
+        scanner.offset += nextFive - index;
+        index = nextFive;
       }
-      scanner.offset += nextDash - index;
-      index = nextDash;
     }
     const code = text.charCodeAt(index);
     const char = code >= 97 && code <= 122 ? String.fromCharCode(code - 32) : text.charAt(index);
@@ -173,6 +176,7 @@ export const PEM_REDACT_MATCHER = {
     let whenClosed = false;
     let whenOpen = true;
     return {
+      prefixDelimiterBytes: PEM_DELIMITER_MARKER,
       resolve(active) {
         whenClosed = active ? whenOpen : whenClosed;
         whenOpen = whenClosed;

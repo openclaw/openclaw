@@ -97,6 +97,22 @@ it.each([false, true])("keeps cold and incremental PEM context (closed=%s)", asy
   const prefix = pemBegin + "earlier body\n" + (closed ? pemEnd : "");
   await seed(prefix + "older line\n".repeat(2000) + "cold line\n");
   const cold = await tail(closed ? ["cold line"] : masked, { limit: 1, maxBytes: 64 });
+  const realOpen = fs.open.bind(fs);
+  let bytesRead = 0;
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await realOpen(...args);
+    const realRead = handle.read.bind(handle);
+    vi.spyOn(handle, "read").mockImplementation(
+      async (...readArgs: Parameters<typeof realRead>) => {
+        const result = await realRead(...readArgs);
+        bytesRead += result.bytesRead;
+        return result;
+      },
+    );
+    return handle;
+  });
+  await tail(closed ? ["cold line"] : masked, { limit: 1, maxBytes: 64 });
+  expect(bytesRead).toBeLessThan(256);
   await fs.appendFile(file, "incremental line\n");
   const incremental = await tail(closed ? ["incremental line"] : masked, {
     cursor: cold.cursor,

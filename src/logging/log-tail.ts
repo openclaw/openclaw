@@ -8,13 +8,19 @@ import { clamp } from "../utils.js";
 import { isSameRollingLogFileFamily } from "./log-file-path.js";
 import { getResolvedLoggerFileTarget } from "./logger.js";
 import { parseLogLine, type ParsedLogLine } from "./parse-log-line.js";
-import type { ResolvedRedactPattern } from "./redact-pattern-runtime.js";
+import type { RedactContext, ResolvedRedactPattern } from "./redact-pattern-runtime.js";
 import { redactSensitiveLines, resolveLogTailRedactOptions } from "./redact.js";
 
 const DEFAULT_LIMIT = 500;
 const DEFAULT_MAX_BYTES = 250_000;
+const PREFIX_SCAN_BUFFER_BYTES = 1_048_576;
 const MAX_LIMIT = 5000;
 const MAX_BYTES = 1_000_000;
+
+type RedactionAnchorState = {
+  active: boolean;
+  unchangedSince: number;
+};
 
 let redactionAnchor:
   | {
@@ -22,7 +28,7 @@ let redactionAnchor:
       dev: number;
       ino: number;
       offset: number;
-      states: ReadonlyMap<ResolvedRedactPattern, boolean>;
+      states: ReadonlyMap<ResolvedRedactPattern, RedactionAnchorState>;
     }
   | undefined;
 
@@ -202,29 +208,52 @@ export async function readLogTail(
     const contexts = redaction.patterns.map((pattern) =>
       pattern instanceof RegExp ? undefined : pattern.createContext?.(),
     );
-    let pending = contexts.filter((context) => context !== undefined);
-    const contextStat = pending.length > 0 ? await handle.stat() : undefined;
+    const hasContexts = contexts.some((context) => context !== undefined);
+    const contextStat = hasContexts ? await handle.stat() : undefined;
     if (contextStat) {
       invalidateRedactionAnchor(file, contextStat);
     }
     const contextStart = start + lineOffset;
     const cachedAnchor = redactionAnchor;
-    const anchor =
+    const matchingAnchor =
       cachedAnchor?.file === file &&
-      cachedAnchor.offset <= contextStart &&
       contexts.every(
         (context, index) => !context || cachedAnchor.states.has(redaction.patterns[index]!),
       )
         ? cachedAnchor
         : undefined;
-    const floor = anchor?.offset ?? 0;
-    let contextEnd = contextStart;
     const lastNewline = buffer.subarray(0, bytesRead).lastIndexOf(0x0a);
     cursor = start + lastNewline + 1;
     const completeWindow = lastNewline >= 0 && cursor >= contextStart;
+    const resolvedFromAnchor = new Map<RedactContext, RedactionAnchorState>();
+    const resolvedUnchangedSince = new Map<RedactContext, number>();
+    let pending: RedactContext[] = [];
+    for (const [index, context] of contexts.entries()) {
+      if (!context) {
+        continue;
+      }
+      if (
+        completeWindow &&
+        contextStart > 0 &&
+        matchingAnchor &&
+        contextStart <= matchingAnchor.offset
+      ) {
+        const saved = matchingAnchor.states.get(redaction.patterns[index]!)!;
+        if (contextStart >= saved.unchangedSince) {
+          context.resolve(saved.active);
+          resolvedFromAnchor.set(context, saved);
+          continue;
+        }
+      }
+      pending.push(context);
+    }
+    const forwardAnchor =
+      matchingAnchor && matchingAnchor.offset <= contextStart ? matchingAnchor : undefined;
+    const floor = forwardAnchor?.offset ?? 0;
+    let contextEnd = contextStart;
     if (completeWindow && contextEnd > floor && pending.length > 0) {
-      const prefixBuffer = Buffer.alloc(Math.min(contextEnd - floor, DEFAULT_MAX_BYTES));
-      let blockBytes = Math.min(4096, prefixBuffer.length);
+      const prefixBuffer = Buffer.alloc(Math.min(contextEnd - floor, PREFIX_SCAN_BUFFER_BYTES));
+      let blockBytes = Math.min(65_536, prefixBuffer.length);
       let cached: { offset: number; length: number } | undefined;
       const readPrefix = async (offset: number, byteCount: number): Promise<Buffer> => {
         if (offset >= start && offset + byteCount <= start + bytesRead) {
@@ -257,43 +286,86 @@ export async function readLogTail(
           newline = chunk.lastIndexOf(0x0a);
           blockStart = search === floor && newline < 0 ? floor : search + newline + 1;
         }
-        const blocks = pending.map((context) => ({ context, block: context.prepend() }));
-        const decoder = new StringDecoder("utf8");
-        for (let offset = blockStart; offset < contextEnd;) {
-          const byteCount = Math.min(prefixBuffer.length, contextEnd - offset);
-          const prefixText = decoder.write(await readPrefix(offset, byteCount));
-          for (const { block } of blocks) {
-            block.consume(prefixText);
+        const contiguousBlock =
+          blockStart >= search && search + chunk.length === contextEnd
+            ? chunk.subarray(blockStart - search)
+            : undefined;
+        const activeContexts = contiguousBlock
+          ? pending.filter(
+              (context) =>
+                !context.prefixDelimiterBytes ||
+                contiguousBlock.includes(context.prefixDelimiterBytes),
+            )
+          : pending;
+        if (activeContexts.length > 0) {
+          const blocks = activeContexts.map((context) => ({ context, block: context.prepend() }));
+          const decoder = new StringDecoder("utf8");
+          for (let offset = blockStart; offset < contextEnd;) {
+            const byteCount = Math.min(prefixBuffer.length, contextEnd - offset);
+            const prefixText = decoder.write(await readPrefix(offset, byteCount));
+            for (const { block } of blocks) {
+              block.consume(prefixText);
+            }
+            offset += byteCount;
           }
-          offset += byteCount;
+          const finalText = decoder.end();
+          for (const { block } of blocks) {
+            block.consume(finalText);
+          }
+          const finished = new Set<RedactContext>();
+          for (const { context, block } of blocks) {
+            if (block.finish()) {
+              finished.add(context);
+              resolvedUnchangedSince.set(context, contextEnd);
+            }
+          }
+          if (finished.size > 0) {
+            pending = pending.filter((context) => !finished.has(context));
+          }
         }
-        const finalText = decoder.end();
-        for (const { block } of blocks) {
-          block.consume(finalText);
-        }
-        pending = blocks.filter(({ block }) => !block.finish()).map(({ context }) => context);
         contextEnd = blockStart;
         blockBytes = Math.min(prefixBuffer.length, blockBytes * 2);
       }
     }
 
     if (completeWindow && contextStat) {
-      const windowText = buffer.toString("utf8", lineOffset, cursor - start);
-      const states = new Map<ResolvedRedactPattern, boolean>();
+      const windowSlice = buffer.subarray(lineOffset, cursor - start);
+      let windowText: string | undefined;
+      const states = new Map<ResolvedRedactPattern, RedactionAnchorState>();
       for (const [index, context] of contexts.entries()) {
         if (context) {
           const pattern = redaction.patterns[index]!;
-          context.resolve(anchor?.states.get(pattern) ?? false);
-          states.set(pattern, context.advance(windowText));
+          const anchored = resolvedFromAnchor.get(context);
+          let unchangedSince: number;
+          if (anchored) {
+            unchangedSince = anchored.unchangedSince;
+          } else {
+            const prior = forwardAnchor?.states.get(pattern);
+            context.resolve(prior?.active ?? false);
+            unchangedSince = resolvedUnchangedSince.get(context) ?? prior?.unchangedSince ?? 0;
+          }
+          const marker = context.prefixDelimiterBytes;
+          const cleanWindow = marker !== undefined && !windowSlice.includes(marker);
+          let active: boolean;
+          if (cleanWindow) {
+            active = anchored ? anchored.active : context.advance("");
+          } else {
+            windowText ??= windowSlice.toString("utf8");
+            active = context.advance(windowText);
+            unchangedSince = cursor;
+          }
+          states.set(pattern, { active, unchangedSince });
         }
       }
-      redactionAnchor = {
-        file,
-        dev: contextStat.dev,
-        ino: contextStat.ino,
-        offset: cursor,
-        states,
-      };
+      if (!matchingAnchor || cursor > matchingAnchor.offset) {
+        redactionAnchor = {
+          file,
+          dev: contextStat.dev,
+          ino: contextStat.ino,
+          offset: cursor,
+          states,
+        };
+      }
     }
 
     return {

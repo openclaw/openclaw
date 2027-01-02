@@ -188,6 +188,7 @@ export type RedactMatch = ReturnType<typeof readRedactMatch> & {
 
 export type RedactContext = {
   pattern: ResolvedRedactPattern;
+  readonly prefixDelimiterBytes?: Uint8Array;
   prepend: () => { consume: (text: string) => void; finish: () => boolean };
   resolve: (active: boolean) => void;
   advance: (text: string) => boolean;
