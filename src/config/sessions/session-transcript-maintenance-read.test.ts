@@ -399,6 +399,50 @@ it("resolves an indexed stale selection after an imported reset", () =>
     ).toEqual([["kept", "selected"]]);
   }));
 
+it.each([true, false])("ignores a targetless kept marker during rewrite (indexed: %s)", (indexed) =>
+  withSessionState("rewrite-kept-malformed", async ({ scope }) => {
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      messageEvent("current", null, makeUserMessage("current", 1)),
+      { type: "leaf", id: "kept", parentId: "current" },
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "current",
+        summary: "summary",
+        tokensBefore: 3,
+        firstKeptEntryId: "kept",
+      },
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const db = getSessionKysely(database.db);
+    const marker = db
+      .selectFrom("transcript_event_identities")
+      .select("event_type")
+      .where("session_id", "=", scope.sessionId)
+      .where("event_id", "=", "kept");
+    expect(executeSqliteQuerySync(database.db, marker).rows).toEqual([{ event_type: "leaf" }]);
+    if (!indexed) {
+      executeSqliteQuerySync(
+        database.db,
+        db
+          .deleteFrom("transcript_event_identities")
+          .where("session_id", "=", scope.sessionId)
+          .where("event_id", "=", "kept"),
+      );
+    }
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    const page = readSessionTranscriptMaintenance(database, scope, {
+      operation: "rewrite",
+      entryId: "current",
+      version,
+      retainedIds: ["current"],
+    });
+    expect(page.rewrite).toMatchObject({ order: ["current", "summary"], keptTargets: [] });
+  }),
+);
+
 it.each(["missing", "later", "unindexed"] as const)(
   "rejects a kept selection with an invalid append parent before the first reset (%s)",
   (mode) =>

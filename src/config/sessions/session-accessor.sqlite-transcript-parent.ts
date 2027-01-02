@@ -626,7 +626,11 @@ export function createKeptControlReader(
         : undefined;
     }
     const control = parseSessionTranscriptTreeEntry(JSON.parse(leaf.event_json));
-    if (control?.id !== id || control.leafId === undefined) {
+    // Import can index the ID of a malformed leaf. Tree replay ignores it entirely.
+    if (!control) {
+      return undefined;
+    }
+    if (control.id !== id || control.leafId === undefined) {
       throw new Error("Invalid transcript retention selection");
     }
     if (Number(leaf.typedCount) !== leaf.seq + 1) {

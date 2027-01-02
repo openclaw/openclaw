@@ -5,7 +5,10 @@ import {
 import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import { transcriptVersionCoversCommittedAppend } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
-import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
+import {
+  isIndexedSessionEntry,
+  parseParentLinkedOpaqueEntry,
+} from "../../config/sessions/session-entry-codec.js";
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
 import { isColdSessionTranscript } from "../../config/sessions/session-transcript-cold-error.js";
@@ -93,6 +96,7 @@ export class SessionManagerHydration extends SessionManagerCore {
       signal: captureSessionManagerWriteAssertion(this)?.signal,
     });
     const order = new Set<string>();
+    const opaqueParents = new Map<string, string>();
     const keptTargets = new Map<string, string>();
     const requested = new Set<string>();
     const omitted = new Map<string, SessionEntry>();
@@ -168,10 +172,16 @@ export class SessionManagerHydration extends SessionManagerCore {
           cursor += 1;
         } else {
           const event = missing.next().value;
-          if (!event || !isIndexedSessionEntry(event) || event.id !== id || this.byId.has(id)) {
+          const indexed = isIndexedSessionEntry(event) ? event : undefined;
+          const row = indexed ?? parseParentLinkedOpaqueEntry(event);
+          if (row?.id !== id || this.byId.has(id)) {
             throw new Error("Invalid transcript rewrite entry");
           }
-          omitted.set(id, event);
+          if (indexed) {
+            omitted.set(id, indexed);
+          } else if (previous !== undefined) {
+            opaqueParents.set(id, opaqueParents.get(previous) ?? previous);
+          }
         }
         order.add(id);
         previous = id;
@@ -180,6 +190,18 @@ export class SessionManagerHydration extends SessionManagerCore {
     }
     if (cursor !== visible.length || (pendingLeaf && previous !== pendingLeaf)) {
       throw new Error("Incomplete transcript rewrite path");
+    }
+    // Imported links count toward page positions but never become replayable entries.
+    // Keep their original rows and re-anchor kept ranges just as whole hydration does.
+    for (const [id, parent] of opaqueParents) {
+      order.delete(id);
+      keptTargets.set(id, parent);
+    }
+    for (const [id, target] of keptTargets) {
+      const parent = opaqueParents.get(target);
+      if (parent) {
+        keptTargets.set(id, parent);
+      }
     }
     return { order, parentId, omitted, appendParentId, keptTargets };
   }

@@ -497,9 +497,18 @@ export class SessionManager extends SessionManagerBranching {
         this.boundedParentIds.set(entry.id, entry.parentId);
         const range = original.boundedFirstKeptById.get(source);
         if (range) {
+          // A kept marker may have pointed through opaque imports. Prefer its rewritten
+          // anchor when visible, keeping the local start for a clipped range.
+          const kept =
+            entry.type === "compaction" || entry.type === "reset"
+              ? entry.firstKeptEntryId
+              : undefined;
           this.boundedFirstKeptById.set(entry.id, {
             ...range,
-            entryId: ids.get(range.entryId) ?? range.entryId,
+            entryId:
+              kept && !range.truncated && this.boundedParentIds.has(kept)
+                ? kept
+                : (ids.get(range.entryId) ?? range.entryId),
           });
         }
         previous = entry.id;

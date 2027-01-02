@@ -19,7 +19,10 @@ import {
   stageSessionPendingInput,
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
-import { seedUnindexedTranscriptForTest } from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
+import {
+  importSqliteSessionRows,
+  seedUnindexedTranscriptForTest,
+} from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
@@ -425,6 +428,70 @@ it("moves a kept legacy selection to the rewritten message on bounded reopen", a
     expectKeptSelection(reader, "old");
   }
 });
+
+it.each(["resident", "bounded"] as const)(
+  "rewrites across a page of imported opaque links (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget("rewrite-opaque-" + mode);
+    const { sessionId } = target;
+    // The last opaque row closes page one. A later sibling makes the explicit
+    // link from the second message select that chain instead of the current tip.
+    const links = Array.from({ length: 127 }, (_, i) => ({
+      id: "link-" + i,
+      parentId: i ? "link-" + (i - 1) : "first",
+    }));
+    const events = [
+      { type: "session", id: sessionId, version: 3 },
+      messageEvent("first", null, makeUserMessage("before", 1)),
+      ...links,
+      messageEvent("abandoned", "first", makeUserMessage("abandoned", 2)),
+      messageEvent("next", "link-126", makeUserMessage("second", 3)),
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "next",
+        summary: "summary",
+        firstKeptEntryId: "link-126",
+        tokensBefore: 10,
+      },
+    ];
+    const result = await importSqliteSessionRows({
+      ...target,
+      entry: { sessionId, updatedAt: 3 },
+      repairLegacyTranscript: true,
+      readTranscriptEvents(append) {
+        for (const event of events) {
+          append(event);
+        }
+      },
+    });
+    expect(result.transcriptEvents).toBe(events.length);
+    await waitForSessionTranscriptProjection(target);
+    const limits = { ...boundedOptions, maxEvents: 132 };
+    const view = await SessionManager.openAsync(
+      target,
+      directory,
+      mode === "bounded" ? limits : undefined,
+    );
+    expect(getBranchMessages(view)).toMatchObject([{ content: "before" }, { content: "second" }]);
+    await expect(rewrite(view, "first", makeUserMessage("after", 1))).resolves.toMatchObject({
+      changed: true,
+    });
+    await waitForSessionTranscriptProjection(target);
+    for (const reader of [
+      view,
+      await SessionManager.openAsync(target, directory),
+      await SessionManager.openAsync(target, directory, limits),
+    ]) {
+      expectKeptSelection(reader, "first");
+      expect(getBranchMessages(reader)).toMatchObject([
+        { content: "after" },
+        { content: "second" },
+      ]);
+    }
+    expect((await loadTranscriptEvents(target)).slice(2, 2 + links.length)).toEqual(links);
+  },
+);
 
 it.each(["imported", "indexed"])("rewrites the %s turn across imported history", async (side) => {
   const { target, directory } = await persistedTarget("rewrite-imported-" + side);
