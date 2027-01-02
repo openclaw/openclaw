@@ -362,7 +362,7 @@ it("saves an unconfirmed draft again only after returning to the Gateway that ow
     expect(button("Retry")).toBeUndefined();
     expect(otherRequest).not.toHaveBeenCalledWith("config.set", expect.anything());
 
-    publish(true);
+    publish(true, createTestGatewayClient(page.request));
     const saves = () => page.request.mock.calls.filter(([method]) => method === "config.set");
     await waitForSolid(() => expect(saves()).toHaveLength(2), { timeout: 5_000 });
     expect(saves()[1]?.[1]).toEqual(saves()[0]?.[1]);

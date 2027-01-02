@@ -513,6 +513,49 @@ describe("config write recovery", () => {
     await expect(runtimeConfig.save()).resolves.toBe(true);
     expect(submissions[1]).toEqual({ raw: rawForNode("newer"), baseHash: "before" });
   });
+  it.each([
+    { name: "the same setting", newer: { count: 3 }, stored: { count: 2, meta: "new" } },
+    { name: "another setting", newer: { other: 5 }, stored: { count: 2, other: 1, meta: "new" } },
+  ])("keeps typing in $name from looking like someone else's change", async ({ newer, stored }) => {
+    let config: Record<string, unknown> = { count: 1, other: 1 };
+    let hash = "before";
+    const submissions: Array<{ raw: string; baseHash: string }> = [];
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method, params) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return { config, sourceConfig: config, raw, hash, valid: true, issues: [] };
+      }
+      if (method !== "config.set") {
+        return {};
+      }
+      submissions.push(params as { raw: string; baseHash: string });
+      if (submissions.length === 1) {
+        return answer.promise;
+      }
+      config = JSON.parse(submissions[1]!.raw) as Record<string, unknown>;
+      hash = "newer";
+      return { config, hash };
+    });
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.patchForm(["count"], 2);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    const [[key, value]] = Object.entries(newer) as [[string, number]];
+    runtimeConfig.patchForm([key], value);
+    config = { other: 1, ...stored };
+    hash = "after";
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(state.configAutoSaveStatus).not.toBe("conflict");
+    expect(state.lastError).toBeNull();
+    expect(state.configForm).toEqual({ ...config, ...newer });
+    await expect(runtimeConfig.save()).resolves.toBe(true);
+    expect(submissions).toHaveLength(2);
+    expect(submissions[1]!.baseHash).toBe("after");
+    expect(config).toEqual({ other: 1, ...stored, ...newer });
+  });
   it("keeps a newer edit in conflict when someone else changed the same setting", async () => {
     let config: Record<string, unknown> = { level: "info", consoleLevel: "error" };
     let hash = "before";
