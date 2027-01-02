@@ -163,6 +163,7 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
         detachRequester: vi.fn(async () => {}),
         getRunsForChildSession: () => [],
         getRunsForCollectorGroup: () => [],
+        info: vi.fn(),
         warn,
       });
       const settleRootWork = observeRootWork();

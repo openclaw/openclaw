@@ -455,6 +455,7 @@ const subagentSweeper = createSubagentRegistrySweeper({
       : Promise.resolve(),
   getRunsForChildSession: getSubagentRunsForChildSession,
   getRunsForCollectorGroup: getSubagentRunsForCollectorGroup,
+  info: (message) => log.info(message),
   warn,
 });
 
