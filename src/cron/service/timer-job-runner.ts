@@ -20,7 +20,7 @@ import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
-import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
+import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
 import {
@@ -494,10 +494,14 @@ async function executeJobCoreWithTimeoutUnfinalized(
         settleLearningReport(result, learning);
       }
       progress.completedCoreResult = result;
+      await deliveryAttemptFence?.sendFollowUps?.((warning) => {
+        const diagnostics = mergeCronRunDiagnostics(result.diagnostics, warning);
+        progress.completedCoreResult = { ...result, diagnostics };
+      });
       return await deliverPrimaryWebhook(
         state,
         job,
-        result,
+        progress.completedCoreResult,
         runAbortController.signal,
         progress,
         assertRunCurrent,

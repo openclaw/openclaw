@@ -1,9 +1,12 @@
 import { expect, it } from "vitest";
+import { buildPayloads } from "../agents/embedded-agent-runner/run/payloads.test-helpers.js";
+import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../auto-reply/reply-payload.js";
+import { resolveUserPath } from "../utils.js";
 import { resolveCronPayloadOutcome } from "./isolated-agent/helpers.js";
 import { resolveCronRunTimeoutOverrideMs } from "./isolated-agent/run-timeout.js";
 
@@ -134,6 +137,128 @@ it.each([
     metadata?.deliverDespiteSourceReplySuppression,
   ]).toEqual([undefined, undefined, undefined]);
 });
+
+const file = (name: string) => ({ mediaUrls: [`/tmp/${name}`] });
+const orders = "MEDIA:/tmp/orders.png";
+it.each([
+  {
+    source: "one joined reply, without its text or speech",
+    payloads: [
+      { text: `Reading.\n[[tts:First.]]\n${orders}\nNext.\nMEDIA:/tmp/stock.png\n\nDone.` },
+    ],
+    followUps: [file("orders.png"), file("stock.png")],
+  },
+  {
+    source: "separate replies, once per file",
+    payloads: [
+      { text: orders },
+      { text: "[[audio_as_voice]]\nMEDIA:/tmp/a.ogg" },
+      { text: `${orders}\n${orders}` },
+      { text: "Done." },
+    ],
+    followUps: [file("orders.png"), file("a.ogg")],
+  },
+  {
+    source: "one joined reply that marks some as voice notes, as ordinary files",
+    payloads: [
+      {
+        text: `${orders}\n[[audio_as_voice]]\nMEDIA:/tmp/a.ogg\nNext.\n[[audio_as_voice]]\nMEDIA:/tmp/b.ogg\nMEDIA:/tmp/c.mp4\n\nDone.`,
+      },
+    ],
+    followUps: [file("orders.png"), file("a.ogg"), file("b.ogg"), file("c.mp4")],
+  },
+  {
+    source: "replies that write the path of one file differently",
+    payloads: [
+      { text: "MEDIA:/tmp/./orders.png" },
+      { text: "MEDIA:file:///tmp/orders.png" },
+      { text: "MEDIA:./orders.png" },
+      { text: "MEDIA:orders.png" },
+      { text: orders },
+      { text: "Done." },
+    ],
+    followUps: [file("orders.png")],
+  },
+  {
+    source: "a reply that also shows examples in code",
+    payloads: [
+      {
+        text: `Use \`MEDIA:/tmp/inline.png\`.\n\`\`\`\nMEDIA:/tmp/fenced.png\n\`\`\`\n${orders}\n\nDone.`,
+      },
+    ],
+    followUps: [file("orders.png")],
+  },
+  {
+    source: "nothing but the answer's own file",
+    payloads: [{ text: `Reading.\r\n\r\n${orders}\r\nDone.` }],
+    answer: `${orders}\nDone.`,
+    followUps: [],
+  },
+  {
+    source: "a reply that repeats the answer's file",
+    payloads: [{ text: orders }, { text: `Done.\n${orders}` }],
+    answer: `Done.\n${orders}`,
+    followUps: [file("orders.png")],
+  },
+  {
+    source: "an answer whose file and speech the runner prepared",
+    payloads: buildPayloads({
+      isCronTrigger: true,
+      lastAssistant: makeAssistantMessageFixture({
+        stopReason: "stop",
+        errorMessage: undefined,
+        content: [{ type: "text", text: `Done.\n${orders}` }],
+        openclawDelivery: { tts: { tagged: true, text: "First." } },
+      }),
+    }),
+    answer: `[[tts:First.]]Done.\n${orders}`,
+    followUps: undefined,
+  },
+  { source: "narration", payloads: [{ text: "Reading.\n\nDone." }], followUps: [] },
+])("keeps earlier files from $source", ({ payloads, answer = "Done.", followUps }) => {
+  const result = resolveCronPayloadOutcome({
+    ...finalOutput(payloads, answer),
+    cwd: "/tmp",
+  });
+  expect(result.deliveryPayloads).toHaveLength(1);
+  expect(result.followUps).toStrictEqual(followUps);
+});
+
+it.each([
+  ["orders.png", "/jobs/orders/orders.png"],
+  ["./out/orders.png", "/jobs/orders/out/orders.png"],
+  ["/tmp/orders.png", "/tmp/orders.png"],
+  ["file:///tmp/orders.png", "/tmp/orders.png"],
+  ["~/orders.png", resolveUserPath("~/orders.png")],
+  ["https://example.test/orders.png", "https://example.test/orders.png"],
+  ["media://inbound/orders.png", "media://inbound/orders.png"],
+  ["../orders.png", undefined],
+  ["http://example.test/orders.png", undefined],
+])("sends %s as the file the job meant", (source, url) => {
+  const result = resolveCronPayloadOutcome({
+    ...finalOutput([{ text: `MEDIA:${source}` }, { text: "Done." }], "Done."),
+    cwd: "/jobs/orders",
+  });
+  expect(result.followUps).toStrictEqual(url ? [{ mediaUrls: [url] }] : []);
+});
+
+it.each([true, false])(
+  "collects earlier files after an exec warning only when final text is preferred: %s",
+  (preferFinalAssistantVisibleText) => {
+    const warning = setReplyPayloadMetadata<ReplyPayload>(
+      { text: "⚠️ Exec failed", isError: true },
+      { toolErrorWarning: { toolName: "exec" } },
+    );
+    const result = resolveCronPayloadOutcome({
+      ...finalOutput([{ text: "MEDIA:/tmp/orders.png" }, { text: "Done." }, warning], "Done."),
+      preferFinalAssistantVisibleText,
+    });
+    expect(result.deliveryPayloads).toEqual([{ text: "Done." }]);
+    expect(result.followUps).toEqual(
+      preferFinalAssistantVisibleText ? [file("orders.png")] : undefined,
+    );
+  },
+);
 
 const presentation = {
   blocks: [{ type: "buttons" as const, buttons: [{ label: "Open", value: "open" }] }],

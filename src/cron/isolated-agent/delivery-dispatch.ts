@@ -25,6 +25,7 @@ import type {
   DispatchCronDeliveryParams,
   DispatchCronDeliveryState,
 } from "./delivery-dispatch-types.js";
+import type { CronAnnouncement } from "./delivery-follow-ups.js";
 import {
   labelCronDeliveryPayloads,
   normalizeDirectCronDeliveryPayloads,
@@ -36,6 +37,7 @@ import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
 const followup = createLazyImportLoader(() => import("./subagent-followup.runtime.js"));
 const conversationResult = createLazyImportLoader(() => import("../conversation-result.js"));
 const notification = createLazyImportLoader(() => import("../delivery.js"));
+const followUpDelivery = createLazyImportLoader(() => import("./delivery-follow-ups.js"));
 const sandboxAnnouncementMedia = createLazyImportLoader(
   () => import("./delivery-sandbox-media.runtime.js"),
 );
@@ -317,6 +319,7 @@ export async function dispatchCronDelivery(
   }
 
   let conversationError: string | undefined;
+  let announcement: CronAnnouncement | undefined;
   const conversation =
     !params.resolvedDelivery.ok && params.sourceSessionKey && params.sourceSessionGeneration
       ? { sessionKey: params.sourceSessionKey }
@@ -357,7 +360,7 @@ export async function dispatchCronDelivery(
       }
       const { sendCronAnnouncePayloadStrict } = await notification.load();
       const sessionGeneration = resolveDirectCronDeliveryGeneration(params);
-      const sent = await sendCronAnnouncePayloadStrict({
+      announcement = {
         deps: params.deps,
         cfg: params.cfgWithAgentDefaults,
         agentId: params.agentId,
@@ -401,7 +404,8 @@ export async function dispatchCronDelivery(
         onDeliveryState: (status) => {
           mayHaveReachedRecipient = status !== "not-delivered";
         },
-      });
+      };
+      const sent = await sendCronAnnouncePayloadStrict(announcement);
       if (sent.status === "sent") {
         deliveryPayloads = sent.payloads;
         diagnostics = mergeCronRunDiagnostics(diagnostics, sent.diagnostics);
@@ -458,6 +462,11 @@ export async function dispatchCronDelivery(
           ),
         );
       }
+    }
+    const { deliveryAttemptFence, followUps } = params;
+    if (announcement && deliveryAttemptFence && followUps?.length && !params.dropReplyMedia) {
+      const { sendCronFollowUps } = await followUpDelivery.load();
+      deliveryAttemptFence.sendFollowUps = sendCronFollowUps.bind(null, announcement, followUps);
     }
     return finish();
   }

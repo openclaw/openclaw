@@ -259,6 +259,7 @@ export async function finalizeCronRun(params: {
   }
   const cronPayloadOutcome = resolveCronPayloadOutcome({
     payloads,
+    cwd: prepared.cwd ?? prepared.workspaceDir,
     notices,
     terminalReplyDisposition: replyDisposition,
     runLevelError: finalRunResult.meta?.error,
@@ -519,6 +520,7 @@ export async function finalizeCronRun(params: {
     deliveryBestEffort: prepared.input.job.delivery?.bestEffort === true,
     dropReplyMedia: prepared.input.dropReplyMedia,
     deliveryPayloads,
+    followUps: hasFatalErrorPayload ? undefined : cronPayloadOutcome.followUps,
     synthesizedText,
     ttsAuto: prepared.cronSession.sessionEntry.ttsAuto,
     summary,

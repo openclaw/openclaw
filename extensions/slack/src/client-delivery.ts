@@ -339,6 +339,7 @@ export async function uploadSlackFile(params: {
   onPlatformSendDispatch?: () => Promise<void>;
   assertDirectAdapterHandoff?: () => void;
   auditContext?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
   const { buffer, contentType, fileName } = await loadOutboundMediaFromUrl(params.mediaUrl, {
     maxBytes: params.maxBytes,
@@ -366,6 +367,7 @@ export async function uploadSlackFile(params: {
   });
   const { signal: uploadTimeoutSignal, cleanup: cleanupUploadTimeout } = buildTimeoutAbortSignal({
     timeoutMs: SLACK_UPLOAD_POST_TIMEOUT_MS,
+    signal: params.signal,
     operation: "slack-upload-file",
     url: resolveSlackUploadTimeoutLogUrl(uploadUrlResp.upload_url),
   });

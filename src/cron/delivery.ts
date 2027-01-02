@@ -80,8 +80,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
     runStartedAt: number;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
   };
+  skipQueue?: true;
   onDeliveryState?: (status: CronWebhookDeliveryOutcome["status"]) => void;
   onDeliveryReceipt?: (receipt: NonNullable<CronDeliveryTrace["receipts"]>[number]) => void;
+  onFileReceipt?: (isFile: boolean) => void;
 }): Promise<CronAnnounceResult> {
   const delivery = params.target;
   params.abortSignal.throwIfAborted();
@@ -154,10 +156,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
     }
     return { status: "suppressed", reason: "adapter_returned_no_identity" };
   };
-  const id = params.completion
+  const queued = params.skipQueue ? undefined : params.completion;
+  const id = queued
     ? buildDirectCronDeliveryIdempotencyKey({
         jobId: params.jobId,
-        runStartedAt: params.completion.runStartedAt,
+        runStartedAt: queued.runStartedAt,
         delivery,
       })
     : undefined;
@@ -249,6 +252,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
                 completionRetention: DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
               }
             : {}),
+          skipQueue: params.skipQueue,
           deps: createOutboundSendDeps(params.deps),
           signal: params.abortSignal,
           assertDirectAdapterHandoff: fence?.assertCurrent,
@@ -277,6 +281,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
                   threadId: part.threadId ?? delivery.threadId,
                   messageId: part.platformMessageId,
                 });
+                params.onFileReceipt?.(part.kind !== "text");
               }
             }
             reachRecipient();

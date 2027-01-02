@@ -6,9 +6,15 @@ import {
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
+import { stopAutomationsFor } from "../gateway/chat-abort-stop-work.js";
 import { sendGatewayCronWebhook } from "../gateway/server-cron-notifications.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
-import { advanceCronActiveJobGeneration } from "./active-jobs.js";
+import {
+  advanceCronActiveJobGeneration,
+  noteActiveCronJobOperator,
+  requestActiveCronJobCancellation,
+} from "./active-jobs.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { dispatchCronDelivery } from "./isolated-agent/delivery-dispatch.js";
 import { makeBaseParams } from "./isolated-agent/delivery-dispatch.test-fixtures.js";
@@ -65,8 +71,13 @@ const untilAborted = (signal?: AbortSignal) =>
     );
   });
 
-const announce = async (args: RunnerArgs, text: string) => {
+const announce = async (
+  args: RunnerArgs,
+  text: string,
+  followUps?: Parameters<typeof dispatchCronDelivery>[0]["followUps"],
+) => {
   const result = await dispatchCronDelivery({
+    followUps,
     ...makeBaseParams({ synthesizedText: text, runStartedAt: args.job.state.runningAtMs }),
     job: args.job,
     abortSignal: args.abortSignal,
@@ -79,6 +90,8 @@ const announce = async (args: RunnerArgs, text: string) => {
     summary: text,
     delivered: result.delivered,
     deliveryState: result.deliveryState,
+    diagnostics: result.diagnostics,
+    delivery: { intended: {}, receipts: result.deliveryReceipts },
   };
 };
 
@@ -474,6 +487,195 @@ it("extends a run once for its result and leaves an unanswered send unknown", as
     vi.useRealTimers();
   }
 });
+
+it.each([
+  {
+    ending: "never answers",
+    restMs: 32_000,
+    warning: "Reason: The automation ran out of time.",
+  },
+  { ending: "fails late", restMs: 2_000, warning: "upload failed" },
+  { ending: "arrives late", restMs: 2_000, warning: undefined },
+  { ending: "starts with 40 seconds left", restMs: 2_000, answerMs: 20_000, warning: undefined },
+])(
+  "keeps a delivered answer when a follow-up $ending",
+  async ({ ending, restMs, answerMs, warning }) => {
+    vi.useFakeTimers();
+    const answering = createDeferred();
+    const uploading = createDeferred();
+    const h = await setup(async (args) => {
+      args.onExecutionStarted?.();
+      mocks.deliver.mockImplementation(async ({ payloads, onDeliveryBatch, onDeliveryResult }) => {
+        const file = payloads[0]?.mediaUrls?.[0];
+        sent.push(file ?? payloads[0]?.text ?? "");
+        (file ? uploading : answering).resolve();
+        if (!file && answerMs) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, answerMs);
+          });
+        }
+        if (file) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, ending === "never answers" ? 300_000 : 30_000);
+          });
+          if (ending === "fails late") {
+            throw new Error("upload failed");
+          }
+        }
+        const result = { channel: "telegram" as const, messageId: `m-${sent.length}` };
+        await onDeliveryResult?.(result);
+        onDeliveryBatch?.(true);
+        return [result];
+      });
+      return await announce(args, "finished report", [
+        { mediaUrls: ["https://example.test/a.png"] },
+      ]);
+    });
+    const run = h.cron.run(h.job.id, "force");
+    try {
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      await answering.promise;
+      await vi.advanceTimersByTimeAsync(answerMs ?? 0);
+      await uploading.promise;
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(h.history()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(restMs);
+      await vi.waitFor(() => expect(h.history()).toHaveLength(1), { timeout: 5_000 });
+      expect(h.history()).toMatchObject([{ status: "ok", deliveryStatus: "delivered" }]);
+      expect(h.history()[0]?.diagnostics?.entries.map(({ message }) => message)).toEqual(
+        warning ? [expect.stringContaining(warning)] : undefined,
+      );
+      await vi.advanceTimersByTimeAsync(300_000);
+      await run;
+      expect(sent).toEqual([
+        expect.stringContaining("finished report"),
+        "https://example.test/a.png",
+      ]);
+    } finally {
+      h.cron.stop();
+      vi.useRealTimers();
+    }
+  },
+);
+
+let stopSession: NonNullable<RunnerArgs["onSessionAbort"]>;
+const unrecorded = expect.stringContaining("before it was added to the conversation");
+it.each(
+  [
+    ...[
+      "Cron job removed by operator.",
+      "Cron job disabled by operator.",
+      "Cron job ownership transferred.",
+      "Cron job agent deletion began.",
+      "OpenClaw ID access removed.",
+    ].map((text) => ({
+      ending: text,
+      end: async (id: string) => requestActiveCronJobCancellation(id, text),
+      reason: text,
+    })),
+    {
+      ending: "a lowered role",
+      end: async (id: string) => {
+        noteActiveCronJobOperator(id, "owner");
+        await stopAutomationsFor("owner");
+      },
+      reason: "ask a Gateway administrator to change the role",
+    },
+    {
+      ending: "a limit",
+      end: async () => await vi.advanceTimersByTimeAsync(120_000),
+      reason: "The automation ran out of time.",
+    },
+    {
+      ending: "a Gateway stop",
+      end: async () => abortActiveCronTaskRuns(),
+      reason: "The Gateway stopped or restarted.",
+    },
+    {
+      ending: "a stopped session",
+      end: async () => stopSession(createAgentRunDirectAbortError("user-stop")),
+      reason: "The run was stopped.",
+    },
+  ].flatMap(({ ending, end, reason }) => {
+    const open = expect.stringContaining(reason);
+    return [
+      { ending, end, state: "open", sends: 2, ids: ["m-1"], warnings: [open] },
+      {
+        ending,
+        end,
+        state: "written",
+        sends: 2,
+        ids: ["m-1", "m-2"],
+        warnings: [unrecorded, open],
+      },
+      {
+        ending,
+        end,
+        state: "replaced by a notice",
+        sends: 2,
+        ids: ["m-1", "m-2"],
+        warnings: [expect.stringContaining("refused a file and posted a notice"), open],
+      },
+      {
+        ending,
+        end,
+        state: "refused",
+        sends: 3,
+        ids: ["m-1"],
+        warnings: [expect.stringContaining("refused"), open],
+      },
+    ];
+  }),
+)(
+  "records what is known when a run ends by $ending with a file $state",
+  async ({ end, state, sends, ids, warnings }) => {
+    vi.useFakeTimers();
+    const holding = createDeferred();
+    const h = await setup(async (args) => {
+      stopSession = args.onSessionAbort!;
+      args.onExecutionStarted?.();
+      mocks.deliver.mockImplementation(async ({ payloads, onDeliveryBatch, onDeliveryResult }) => {
+        sent.push(payloads[0]?.mediaUrls?.[0] ?? "answer");
+        const result = { channel: "telegram" as const, messageId: `m-${sent.length}` };
+        if (sent.length === 2 && state === "refused") {
+          throw new Error("refused");
+        }
+        if (sent.length === 1 || state === "written") {
+          await onDeliveryResult?.(result);
+        } else if (state === "replaced by a notice") {
+          const parts = [{ platformMessageId: result.messageId, kind: "text" as const, index: 0 }];
+          const receipt = { platformMessageIds: [result.messageId], parts, sentAt: 0 };
+          await onDeliveryResult?.({ ...result, receipt });
+        }
+        if (sent.length > 1) {
+          holding.resolve();
+          await new Promise(() => {});
+        }
+        onDeliveryBatch?.(true);
+        return [result];
+      });
+      return await announce(args, "finished report", [
+        { mediaUrls: ["https://example.test/a.png"] },
+        { mediaUrls: ["https://example.test/b.png"] },
+      ]);
+    });
+    const run = h.cron.run(h.job.id, "force");
+    try {
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      await holding.promise;
+      await end(h.job.id);
+      await vi.waitFor(() => expect(h.history()).toHaveLength(1), { timeout: 5_000 });
+      await run;
+      expect(sent).toHaveLength(sends);
+      expect(h.history()).toMatchObject([{ status: "ok", deliveryStatus: "delivered" }]);
+      expect(h.history()[0]?.delivery?.receipts?.map(({ messageId }) => messageId)).toEqual(ids);
+      expect(h.history()[0]?.diagnostics?.entries.map(({ message }) => message)).toEqual(warnings);
+    } finally {
+      h.cron.stop();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each([
   ["both reports in one run", 10_000, [9_000, 40_000], 69_000],

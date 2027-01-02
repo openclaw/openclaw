@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -14,6 +15,8 @@ import {
   shouldSuppressReasoningPayload,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { truncateUtf16Safe } from "../../utils.js";
 
 type DeliveryPayload = Pick<
@@ -28,6 +31,7 @@ type CronPayloadOutcome = {
   synthesizedText?: string;
   deliveryPayload?: DeliveryPayload;
   deliveryPayloads: DeliveryPayload[];
+  followUps?: ReplyPayload[];
   deliveryDisposition: { kind: "visible" } | { kind: "silent" } | { kind: "empty" };
   deliveryPayloadHasStructuredContent: boolean;
   hasFatalErrorPayload: boolean;
@@ -110,6 +114,26 @@ function payloadHasStructuredDeliveryContent(payload: DeliveryPayload | null | u
   );
 }
 
+function readEarlierFiles(
+  finalText: string,
+  payloads: DeliveryPayload[],
+  cwd = "",
+): ReplyPayload[] {
+  const answer = finalText.replaceAll("\r\n", "\n").trim();
+  const files = new Map<string, ReplyPayload>();
+  for (const [index, payload] of payloads.entries()) {
+    const source = (payload.text ?? "").replaceAll("\r\n", "\n").trimEnd();
+    const hasAnswer = index === payloads.length - 1 && source.endsWith(answer);
+    const earlier = parseReplyDirectives(hasAnswer ? source.slice(0, -answer.length) : source);
+    for (const media of earlier.mediaUrls ?? []) {
+      const url =
+        resolveLocalMediaPath(media) ?? (media.includes("://") ? media : path.resolve(cwd, media));
+      files.set(url, { mediaUrls: [url] });
+    }
+  }
+  return [...files.values()];
+}
+
 function payloadHasNonTextDeliveryContent(payload: DeliveryPayload): boolean {
   return hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true });
 }
@@ -165,6 +189,7 @@ export function resolveCronPayloadOutcome(params: {
   runLevelError?: unknown;
   failureSignal?: CronFailureSignal | undefined;
   finalAssistantVisibleText?: string | undefined;
+  cwd?: string;
   preferFinalAssistantVisibleText?: boolean;
   terminalReplyDisposition?: "visible" | "silent" | "empty";
 }): CronPayloadOutcome {
@@ -294,6 +319,10 @@ export function resolveCronPayloadOutcome(params: {
     synthesizedText: fatalDeliveryText ?? synthesizedText,
     deliveryPayload: fatalDeliveryPayload ?? deliveryPayload,
     deliveryPayloads: delivery.deliveryPayloads,
+    followUps:
+      params.preferFinalAssistantVisibleText && finalDeliveryPayload
+        ? readEarlierFiles(finalDeliveryPayload.text, successfulDeliveryPayloads, params.cwd)
+        : undefined,
     deliveryDisposition: delivery.deliveryDisposition,
     deliveryPayloadHasStructuredContent: fatalDeliveryPayload
       ? false
