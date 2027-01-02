@@ -559,6 +559,13 @@ it.each([
     tools: { deny: ["read"] },
     shown: false,
   },
+  {
+    who: "the owner when the agent may no longer read files once the turn starts",
+    scopes: ["operator.admin"],
+    tools: {},
+    startTools: { deny: ["read"] },
+    shown: false,
+  },
 ])("in a group that blocks read, shows a reply's image: $who", async (row) => {
   const { scopes, tools, shown } = row;
   const { cfg, workspaceDir } = createMediaTestContext();
@@ -585,7 +592,11 @@ it.each([
     sessionKey,
     agentId: "main",
     sessionLoadOptions: { agentId: "main" },
-    requesterContext: { ...ctx, ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey) },
+    requesterContext: {
+      ...ctx,
+      ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey),
+      ...(row.startTools && { startConfig: { ...cfg, tools: row.startTools } }),
+    },
   });
   onTestFinished(scope.release);
   const [payload] = await withPreparedSessionCapabilityRead(() => {

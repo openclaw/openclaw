@@ -67,6 +67,7 @@ export type WebchatReplyMediaRequesterContext = Pick<
   Pick<Partial<AdmittedRunOperatorAuthority>, "participationCeiling"> & {
     ownerOrigin?: RequesterOrigin;
     workerPermissions?: Pick<SessionEntry, "permissionMode">;
+    startConfig?: OpenClawConfig;
   };
 
 type WebchatReplyMediaScope = {
@@ -135,11 +136,12 @@ export function captureWebchatReplyMediaAuthority(
 }
 
 export async function captureWebchatReplyMediaScope(
-  params: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
+  request: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
     sessionKey: string;
     sessionLoadOptions?: Parameters<typeof loadIncognitoGatewaySessionEntryReadOnly>[1];
   },
 ) {
+  const params = { ...request, cfg: request.requesterContext?.startConfig ?? request.cfg };
   const workerPermissions = params.workerPermissions ?? params.requesterContext?.workerPermissions;
   const readPlacement = (entry: SessionEntry | undefined) =>
     entry?.sessionId && !entry.execNode && !entry.repositoryWorkspaceId
