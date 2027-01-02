@@ -830,7 +830,8 @@ export async function syncWorkspaceSkills(params: {
       ) {
         return false;
       }
-      let destination = preservedLegacyDestinations.get(plan.identity);
+      const prior = preservedLegacyDestinations.get(plan.identity);
+      let destination = prior;
       if (
         !destination &&
         !sandboxRuntime.backend &&
@@ -848,19 +849,23 @@ export async function syncWorkspaceSkills(params: {
         if (!isSkillRuntimeDestination(name)) {
           return false;
         }
-        // Keep unknown copies through the preflight sweep. Only an unused ordinary path
-        // can receive a first-use helper before a transport-less backend seeds its guest.
+        // Preserve unknown copies through preflight. A prior upload may have stopped
+        // between publishing the exact package and committing its manifest.
         preservedRuntime.add(name);
-        if (!sandboxRuntime.seedReleased || (await entryIdentity(name))) {
+        if (!sandboxRuntime.seedReleased) {
           return false;
         }
-        const written = await writeGeneration(plan.destinationPath, source.files, source.revision);
-        if (!written.ok) {
-          return false;
+        if (!(await entryIdentity(name))) {
+          const written = await writeGeneration(
+            plan.destinationPath,
+            source.files,
+            source.revision,
+          );
+          if (!written.ok) {
+            return false;
+          }
         }
         destination = name;
-        preservedLegacyDestinations.set(plan.identity, name);
-        runtimeSelectionChanged = true;
       }
       if (!destination || rejected?.has(destination) || !canReport(plan.identity, destination)) {
         return false;
@@ -880,6 +885,13 @@ export async function syncWorkspaceSkills(params: {
       }
       if (!source.predecessors.includes(revision)) {
         return false;
+      }
+      if (!prior) {
+        if (source.kind !== "ready" || revision !== source.revision) {
+          return false;
+        }
+        preservedLegacyDestinations.set(plan.identity, destination);
+        runtimeSelectionChanged = true;
       }
       if (sandboxRuntime.backend) {
         releasedRuntimeReady ??= await canRunReleasedSkill(

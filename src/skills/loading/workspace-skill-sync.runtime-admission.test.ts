@@ -718,6 +718,13 @@ it.each(
       expect(await fs.readFile(script, "utf8")).toBe(helper);
       expect(await fs.readFile(readPath, "utf8")).toContain("python3 helper.py");
       expect((await prepare()).skillUsagePaths).toEqual(seeded.skillUsagePaths);
+      const state = path.join(f.target, "skills", ".openclaw-sync.json");
+      const original = await fs.stat(script, { bigint: true });
+      await fs.unlink(state);
+      expect((await complete()).skillUsagePaths).toEqual(seeded.skillUsagePaths);
+      expect((await fs.stat(script, { bigint: true })).ino).toBe(original.ino);
+      await fs.unlink(state);
+      await fs.chmod(script, 0o600);
       await fs.writeFile(script, "# user changes\n");
       const modified = await complete();
       expect(modified.skillsPending).toContain("demo");
