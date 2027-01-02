@@ -6434,7 +6434,6 @@ class ChatController internal constructor(
   ): ReceivedChatMetadata {
     val owner = ChatAgentSessionSelectionOwner(cacheScope?.gatewayId, agentId)
     val received = receivedChatMetadata[owner]
-    // Keep a late rejection from a disconnected request on its original connection.
     val legacyScope = legacyChatMetadataScope
     val response =
       if (cacheScope != null && legacyScope.get() == cacheScope) {
