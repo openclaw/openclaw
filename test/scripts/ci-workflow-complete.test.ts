@@ -84,6 +84,41 @@ describe("complete CI failure reporting", () => {
       steps: { node_setup: { outputs: {}, outcome: "success" as const } },
     };
     expectAdmission(coverage.if, admitted);
+    expectAdmission(
+      coverage.if,
+      {
+        eventName: "push",
+        ref: "refs/heads/main",
+        ciOnPush: "",
+        repository: "openclaw/openclaw",
+        runAttempt: 1,
+        preflightResult: "skipped",
+        preflightOutputs: { run_protocol_event_coverage: "" },
+        steps: { node_setup: { outputs: {}, outcome: "success" as const } },
+      },
+      [
+        {
+          eventName: "push",
+          ref: "refs/heads/release/2026",
+          ciOnPush: "",
+          repository: "openclaw/openclaw",
+          runAttempt: 1,
+          preflightResult: "skipped",
+          preflightOutputs: { run_protocol_event_coverage: "" },
+          steps: { node_setup: { outputs: {}, outcome: "success" as const } },
+        },
+        {
+          eventName: "push",
+          ref: "refs/heads/main",
+          ciOnPush: "true",
+          repository: "openclaw/openclaw",
+          runAttempt: 1,
+          preflightResult: "success",
+          preflightOutputs: { run_protocol_event_coverage: "false" },
+          steps: { node_setup: { outputs: {}, outcome: "success" as const } },
+        },
+      ],
+    );
     expect(ciWorkflow.jobs["ci-gate"].needs).toContain("security-fast");
   });
 
