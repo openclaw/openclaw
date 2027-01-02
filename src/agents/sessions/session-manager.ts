@@ -625,12 +625,15 @@ export class SessionManager extends SessionManagerBranching {
         const first = entries[0];
         const source = first && sources.get(first.id);
         const parentId = suffix ? suffix.parentId : source && this.boundedParentIds.get(source.id);
-        // Restore a clipped or opaque predecessor only for the edge we exposed.
-        // An SDK writer may instead branch from the original message before copying it.
+        // Restore a clipped or opaque edge only on the same source and parent.
+        // A new SDK root can also have a null parent and must remain detached.
         if (
           first &&
-          first.parentId === (suffix?.visibleParentId ?? null) &&
-          parentId !== undefined
+          parentId !== undefined &&
+          (suffix
+            ? source?.id === suffix.firstVisible.id &&
+              first.parentId === suffix.firstVisible.parentId
+            : first.parentId === null)
         ) {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);

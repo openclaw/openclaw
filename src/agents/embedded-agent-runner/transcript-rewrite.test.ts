@@ -568,6 +568,29 @@ it.each(["full", "bounded"] as const)(
   },
 );
 
+it("keeps a new SDK root detached from a clipped prefix", async () => {
+  const { target, directory } = await persistedTarget("rewrite-detached-root");
+  const seed = await SessionManager.openAsync(target, directory);
+  await seed.appendMessageAsync(makeUserMessage("prefix", 1));
+  const start = expectDefined(await seed.appendMessageAsync(makeUserMessage("old", 2)), "start");
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, { maxEvents: 1, maxBytes: 4096 });
+  expect(view.getBranch()).toMatchObject([{ id: start, parentId: null }]);
+  const staged = await view.prepareTranscriptRewriteAsync({ firstChangedEntryId: start });
+  const writer = staged.sessionManager;
+  await writer.resetLeafAsync();
+  const root = await writer.appendCustomEntryAsync("rewrite-root");
+  const copy = expectDefined(await writer.appendMessageAsync(makeUserMessage("new", 3)), "copy");
+  await staged.commit(new Map([[start, copy]]));
+  await waitForSessionTranscriptProjection(target);
+  for (const reader of [view, await SessionManager.openAsync(target, directory)]) {
+    expect(reader.getBranch()).toMatchObject([
+      { id: root, parentId: null },
+      { id: copy, parentId: root },
+    ]);
+  }
+});
+
 it("respects an SDK rewrite that clears the reset anchor", () => {
   const owner = SessionManager.inMemory();
   const message = owner.appendMessage(makeUserMessage("before", 1));
