@@ -56,6 +56,10 @@ BUN_BE_BUN=1 openclaw --config=/dev/null --no-env-file --no-install "{baseDir}/s
 
 Use this command only with the compiled standalone executable, not an npm launcher; substitute its full path if it is not named `openclaw` on `PATH`. The macOS app supplies its own `bun` to agent commands. Experimental trimmed AOT builds do not provide this general script mode; use a separately available Node.js or Bun runtime with those builds.
 
+## Existing scheduled reports
+
+Earlier npm releases documented `python3 "{baseDir}/scripts/model_usage.py"`. That deprecated launcher still forwards arguments, input and output to the JavaScript command using Node.js or Bun on the job's `PATH`. Switch saved commands to the examples above before removing Python. The launcher can retire once releases that documented it leave support.
+
 ## Current model logic
 
 - Reads daily rows newest first until one identifies a model.

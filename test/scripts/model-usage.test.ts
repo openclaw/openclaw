@@ -31,7 +31,14 @@ beforeAll(() => {
   generate();
   reader = path.join(build, "skills/model-usage/scripts/json-reader.mjs");
   expect(fs.readFileSync(reader, "utf8")).toContain("Copyright (c) Microsoft");
+  const previous = path.join(path.dirname(reader), "model_usage.py");
+  const installed = fs.readFileSync(previous, "utf8");
+  expect(installed).toContain("model_usage.mjs");
   generate("--check");
+  fs.unlinkSync(previous);
+  expect(() => generate("--check")).toThrow(/model_usage\.py is missing/u);
+  generate();
+  expect(fs.readFileSync(previous, "utf8")).toBe(installed);
 });
 
 function run(args: string[], input = "", cwd = createTempDir("openclaw-model-usage-")) {

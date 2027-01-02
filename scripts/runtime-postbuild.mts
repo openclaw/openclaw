@@ -221,7 +221,7 @@ function listSkillHelperOutputs(params: RuntimeFsParams = {}) {
   const rootDir = params.rootDir ?? ROOT;
   const fsImpl = params.fs ?? fs;
   return fsImpl.existsSync(path.join(rootDir, "skills/model-usage/SKILL.md"))
-    ? ["skills/model-usage/scripts/json-reader.mjs"]
+    ? ["skills/model-usage/scripts/json-reader.mjs", "skills/model-usage/scripts/model_usage.py"]
     : [];
 }
 

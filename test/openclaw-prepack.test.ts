@@ -148,6 +148,7 @@ function createPreparedPrepackFixture(entrySource: string) {
     "dist/control-ui/index.html": "<!doctype html>\n",
     "skills/model-usage/SKILL.md": "# Model usage\n",
     "skills/model-usage/scripts/model_usage.mjs": "export {};\n",
+    "skills/model-usage/scripts/model_usage.py": "pass\n",
     "skills/model-usage/scripts/json-reader.mjs": "export {};\n",
     "dist/control-ui/assets/gzip.list": "assets/fixture.js",
     "dist/control-ui/assets/fixture.js.br": "prepared asset fixture\n",

@@ -22,6 +22,7 @@ const requiredPreparedPathGroups = [
   ["dist/control-ui/assets/gzip.list"],
   ["skills/model-usage/SKILL.md"],
   ["skills/model-usage/scripts/model_usage.mjs"],
+  ["skills/model-usage/scripts/model_usage.py"],
   ["skills/model-usage/scripts/json-reader.mjs"],
 ];
 const requiredControlUiAssetPrefix = "dist/control-ui/assets/";
