@@ -90,6 +90,13 @@ export type CopySourceAdmission = {
 export type SandboxFsBridge = {
   readonly pathMappings?: readonly { readonly hostRoot: string; readonly containerRoot: string }[];
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath;
+  /** Ordinary listings only. Primary policy path first, then alternate deny checks.
+   * Call readEntries only after authorization, once per request. The bridge must
+   * verify the guest directory before enumeration and filter protected names. */
+  prepareDirectoryListing?(params: { filePath: string; signal?: AbortSignal }): Promise<{
+    policyPaths: readonly [string, ...string[]];
+    readEntries: () => Promise<AdmittedDirectoryEntry[]>;
+  }>;
   resolveReadPolicyPath?(params: {
     filePath: string;
     cwd?: string;

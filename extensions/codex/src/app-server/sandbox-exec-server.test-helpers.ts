@@ -26,6 +26,7 @@ export function createSandboxContext(overrides: {
   copyFile?: FsBridge["copyFile"];
   mkdirp?: FsBridge["mkdirp"];
   readDirectory?: FsBridge["readDirectory"];
+  prepareDirectoryListing?: FsBridge["prepareDirectoryListing"];
   copySourceAdmission?: FsBridge["copySourceAdmission"];
   readFile?: FsBridge["readFile"];
   remove?: FsBridge["remove"];
@@ -76,6 +77,7 @@ export function createSandboxContext(overrides: {
       writeFile: overrides.writeFile ?? (async () => undefined),
       mkdirp: overrides.mkdirp ?? (async () => undefined),
       readDirectory: overrides.readDirectory,
+      prepareDirectoryListing: overrides.prepareDirectoryListing,
       copySourceAdmission: overrides.copySourceAdmission,
       remove: overrides.remove ?? (async () => undefined),
       rename: async () => undefined,

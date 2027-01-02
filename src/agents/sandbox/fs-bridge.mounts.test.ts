@@ -41,6 +41,94 @@ function mountedSandbox(
 describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "distinguishes missing and non-searchable listing paths",
+    async () => {
+      await withTempDir("listing-access-", async (root) => {
+        const locked = path.join(root, "locked");
+        await fs.mkdir(path.join(locked, "child"), { recursive: true });
+        const bridge = createSandboxFsBridge({ sandbox: mountedSandbox(root) });
+        await fs.symlink("absent", path.join(root, "dangling"));
+        await fs.symlink("locked/child", path.join(root, "inaccessible"));
+        await fs.symlink("loop", path.join(root, "loop"));
+        await fs.chmod(locked, 0);
+        try {
+          for (const [filePath, code] of [
+            ["dangling/child", "ENOENT"],
+            ["inaccessible/child", "EACCES"],
+            ["loop/child", "Cannot resolve directory link"],
+            ["missing", "ENOENT"],
+            ["missing/child", "ENOENT"],
+            ["locked", "EACCES"],
+            ["locked/child", "EACCES"],
+          ] as const) {
+            mockedExecDockerRaw.mockImplementationOnce(async (args) => {
+              await promisify(execFile)(
+                "/bin/sh",
+                ["-c", getDockerScript(args), "guest", path.join(root, filePath)],
+                {
+                  env: {
+                    PATH: ["missing", "locked"].includes(filePath.split("/")[0] ?? "")
+                      ? ""
+                      : "/usr/bin:/bin",
+                  },
+                },
+              );
+              throw new Error("Unexpected successful directory preparation");
+            });
+            await expect(bridge.prepareDirectoryListing!({ filePath })).rejects.toMatchObject({
+              stderr: code + "\n",
+            });
+          }
+        } finally {
+          await fs.chmod(locked, 0o755);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "diagnoses a regular file ancestor during mounted listing preparation with shell built-ins",
+    async () => {
+      await withTempDir("listing-parent-", async (root) => {
+        await fs.writeFile(path.join(root, "note"), "file");
+        const bridge = createSandboxFsBridge({ sandbox: mountedSandbox(root) });
+        mockedExecDockerRaw.mockImplementationOnce(async (args) => {
+          await promisify(execFile)(
+            "/bin/sh",
+            ["-c", getDockerScript(args), "guest", path.join(root, "note/child/nested")],
+            { env: { PATH: "" } },
+          );
+          throw new Error("Unexpected successful directory preparation");
+        });
+        await expect(
+          bridge.prepareDirectoryListing!({ filePath: "note/child/nested" }),
+        ).rejects.toMatchObject({ stderr: expect.stringContaining("ENOTDIR") });
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "filters protected guest names on a differently named host bind",
+    async () => {
+      await withTempDir("guest-keys-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const backing = path.join(root, "ordinary");
+        await fs.mkdir(workspace);
+        await fs.mkdir(backing);
+        const bridge = createSandboxFsBridge({
+          sandbox: mountedSandbox(workspace, { binds: [`${backing}:/workspace/openclaw-id:ro`] }),
+        });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/openclaw-id\n"));
+        const listing = await bridge.prepareDirectoryListing!({ filePath: "openclaw-id" });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("fgateway.key\0fstatus.json\0"));
+        await expect(listing.readEntries()).resolves.toEqual([
+          { name: "status.json", isFile: true, isDirectory: false },
+        ]);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "filters OpenClaw ID keys in the mounted directory reached by an alias",
     async () => {
@@ -53,17 +141,55 @@ describe("sandbox effective filesystem mounts", () => {
         const bridge = createSandboxFsBridge({
           sandbox: mountedSandbox(workspace, { binds: [`${keys}:/workspace/cache:ro`] }),
         });
-        mockContainerCanonicalPaths({ "/workspace/alias": "/workspace/cache" });
-        const run = mockedExecDockerRaw.getMockImplementation()!;
-        const ordinary = { name: "status.json", isDirectory: false };
-        mockedExecDockerRaw.mockImplementation(async (args, options) =>
-          getDockerArg(args, 1) === "readdir"
-            ? dockerExecResult(
-                JSON.stringify([ordinary, { name: "gateway-v2.key", isDirectory: false }]),
-              )
-            : run(args, options),
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/cache\n"));
+        const listing = await bridge.prepareDirectoryListing!({ filePath: "alias" });
+        expect(listing.policyPaths).toContain("/workspace/cache");
+        const [firstCall] = mockedExecDockerRaw.mock.calls;
+        if (!firstCall) {
+          throw new Error("Expected a directory preparation command");
+        }
+        const script = getDockerScript(firstCall[0]);
+        expect(script).toContain("pwd -P");
+        expect(script).not.toContain("readlink");
+        mockedExecDockerRaw.mockResolvedValueOnce({
+          ...dockerExecResult(""),
+          stdout: Buffer.concat([
+            Buffer.from("fgateway-v2.key\0"),
+            Buffer.from([102, 255, 0]),
+            Buffer.from("fstatus.json\0"),
+          ]),
+        });
+        await expect(listing.readEntries()).resolves.toEqual([
+          { name: "status.json", isFile: true, isDirectory: false },
+        ]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks the guest directory spelling alongside its host aliases without listing for copy",
+    async () => {
+      await withTempDir("openclaw-directory-policy-", async (workspace) => {
+        const actual = path.join(workspace, "actual");
+        await fs.mkdir(actual);
+        await fs.symlink("actual", path.join(workspace, "guest"));
+        const bridge = createSandboxFsBridge({
+          sandbox: mountedSandbox(workspace, { binds: [`${actual}:/data:ro`] }),
+        });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/guest\n"));
+        const listing = await bridge.prepareDirectoryListing!({ filePath: "alias" });
+
+        expect(listing.policyPaths).toEqual(
+          expect.arrayContaining(["/workspace/actual", "/data", "/workspace/guest"]),
         );
-        await expect(bridge.readDirectory!({ filePath: "alias" })).resolves.toEqual([ordinary]);
+        expect(mockedExecDockerRaw).toHaveBeenCalledTimes(1);
+        const [firstCall] = mockedExecDockerRaw.mock.calls;
+        if (!firstCall) {
+          throw new Error("Expected a directory preparation command");
+        }
+        const script = getDockerScript(firstCall[0]);
+        expect(script).toContain("pwd -P");
+        expect(script).not.toContain("readlink");
       });
     },
   );

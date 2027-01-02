@@ -160,6 +160,10 @@ To run native Codex commands inside the active OpenClaw sandbox instead of disab
 
 If Codex can't register the sandbox, the run stops with an error; it never falls back to the host. The flag needs an app-server on the same host, so a remote WebSocket app-server is rejected. See [Sandbox process streaming](/plugins/codex-harness/sandbox-streaming).
 
+Restricted Codex `fs/readDirectory` requests use the optional `SandboxFsBridge.prepareDirectoryListing` hook on built-in Docker, Podman, SSH, remote-shell and OpenShell bridges. Codex requires read access to the requested path and the first policy path, and checks alternate names (including the physical guest path) for explicit denies. The bridge must verify that directory again before listing guest entries. A failed check does not fall back to an unchecked listing.
+
+Third-party bridges without this hook retain requested-path checks only. Enabling copy-source admission alone does not provide canonical listing protection. If you rely on directory restrictions, confirm that your bridge implements the listing hook.
+
 Canonical copy-source enforcement is provided by the selected sandbox bridge. The built-in mounted bridge (used by Docker and Podman sandboxes), the built-in remote-shell bridge (used by SSH and remote-shell sandboxes), and the OpenShell plugin's mirror and remote bridges implement `SandboxFsBridge.copySourceAdmission`, so restricted `fs/copy` calls check the canonical source read grant before consuming bytes or directory listings. Third-party sandbox backends must opt into that capability and its ordered primary/alternate policy-path contract to provide the same guarantee. A bridge that omits `copySourceAdmission` keeps the legacy requested-path check, so operators using a custom or third-party backend should not assume canonical copy-source enforcement unless that backend implements the capability.
 
 Running commands on a [paired device](/plugins/codex-harness/placement#run-codex-on-a-paired-device) or [cloud worker](/plugins/codex-harness/placement#run-codex-on-a-cloud-worker) is separate and does not use this flag.

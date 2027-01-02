@@ -234,6 +234,22 @@ it.runIf(process.platform !== "win32")(
         sandbox: policy,
       });
 
+    await expect(
+      rpc(socket, "fs/readDirectory", { path: "file:///workspace/public", sandbox: policy }),
+    ).resolves.toMatchObject({
+      entries: expect.arrayContaining([{ fileName: "ok.txt", isDirectory: false, isFile: true }]),
+    });
+    await fs.mkdir(local("private/nested"));
+    await fs.writeFile(local("private/nested/secret.txt"), "denied");
+    await expect(
+      rpc(socket, "fs/readDirectory", {
+        path: "file:///workspace/public/aliasdir/nested",
+        sandbox: policy,
+      }),
+    ).rejects.toThrow(
+      /^Codex fs sandbox denied read access to \/workspace\/public\/aliasdir\/nested$/,
+    );
+
     await expect(copy("public/ok.txt", "public/copied.txt")).resolves.toEqual({});
     await expect(fs.readFile(local("public/copied.txt"), "utf8")).resolves.toBe("allowed");
 
@@ -304,3 +320,70 @@ it.runIf(process.platform !== "win32")(
     }
   },
 );
+
+it.each([
+  [
+    "private.example: Host key verification failed.",
+    "SSH host key verification failed. Verify the host fingerprint with the operator before updating known_hosts.",
+  ],
+  [
+    'Load key "/private/key": invalid format\nPermission denied (publickey)',
+    "SSH could not load the private key. Check the configured identity file and key format.",
+  ],
+  [
+    "private.example: Permission denied (publickey)",
+    "SSH authentication failed. Check the sandbox SSH identity and authorized keys.",
+  ],
+])("classifies SSH listing failures at the bridge: %s", async (message, help) => {
+  const sandbox = createSandboxContext({});
+  const fsBridge = createRemoteShellSandboxFsBridge({
+    sandbox,
+    runtime: {
+      remoteWorkspaceDir: SANDBOX_MOUNT,
+      remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+      runRemoteShellScript: async () => {
+        throw new Error(message);
+      },
+    },
+  });
+  const socket = await openSandboxSocket({ ...sandbox, fsBridge });
+  await expect(
+    rpc(socket, "fs/readDirectory", {
+      path: "file:///workspace/reports",
+      sandbox: codexFsSandboxContext({ entries: [{ path: specialPath("root"), access: "read" }] }),
+    }),
+  ).rejects.toMatchObject({
+    message: "Cannot list sandbox directory: /workspace/reports. " + help,
+  });
+  socket.close();
+});
+
+it("distinguishes a missing find utility from a missing directory through the bridge", async () => {
+  const sandbox = createSandboxContext({});
+  const fsBridge = createRemoteShellSandboxFsBridge({
+    sandbox,
+    runtime: {
+      remoteWorkspaceDir: SANDBOX_MOUNT,
+      remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+      runRemoteShellScript: async ({ script }) =>
+        script.includes("openclaw-remote-directory-admission")
+          ? {
+              code: 0,
+              stdout: Buffer.from("/workspace/reports\0/workspace/reports\0"),
+              stderr: Buffer.alloc(0),
+            }
+          : { code: 127, stdout: Buffer.alloc(0), stderr: Buffer.from("find: not found") },
+    },
+  });
+  const socket = await openSandboxSocket({ ...sandbox, fsBridge });
+  await expect(
+    rpc(socket, "fs/readDirectory", {
+      path: "file:///workspace/reports",
+      sandbox: codexFsSandboxContext({ entries: [{ path: specialPath("root"), access: "read" }] }),
+    }),
+  ).rejects.toMatchObject({
+    message:
+      "Cannot list sandbox directory: /workspace/reports. The find utility is unavailable. Ask the operator to restore find in the sandbox image.",
+  });
+  socket.close();
+});

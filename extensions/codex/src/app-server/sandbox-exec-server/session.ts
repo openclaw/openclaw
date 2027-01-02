@@ -6,6 +6,7 @@ import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
+  assertDirectoryReadAccess,
   assertNoReadOnlyDescendant,
   assertNoExplicitFsSandboxReadDeny,
   assertResolvedFsSandboxAccess,
@@ -540,9 +541,74 @@ export class CodexSandboxExecSession {
       "read-directory path",
     );
     const fsSandboxPolicy = resolveFsSandboxPolicy(this.execServer, record);
-    return {
-      entries: await this.listDirectoryEntries(filePath, fsSandboxPolicy),
-    };
+    const bridge = this.execServer.fsBridge;
+    const signal = this.closeController.signal;
+    if (!fsSandboxPolicy || fsSandboxPolicy.unrestricted || !bridge.prepareDirectoryListing) {
+      return { entries: await this.listDirectoryEntries(filePath, fsSandboxPolicy, signal) };
+    }
+    assertDirectoryReadAccess(fsSandboxPolicy, filePath, "required");
+    try {
+      const {
+        policyPaths: [primary, ...aliases],
+        readEntries,
+      } = await bridge.prepareDirectoryListing({ filePath, signal });
+      if (!primary) {
+        throw new Error("Missing directory identity");
+      }
+      const sameDirectory =
+        normalizeSandboxAbsolutePath(filePath, "fs path").replace(/\/$/, "") ===
+        normalizeSandboxAbsolutePath(primary, "fs path").replace(/\/$/, "");
+      assertDirectoryReadAccess(fsSandboxPolicy, primary, sameDirectory ? "alternate" : "required");
+      for (const alias of aliases) {
+        assertDirectoryReadAccess(fsSandboxPolicy, alias, "alternate");
+      }
+      signal.throwIfAborted();
+      const entries = await readEntries();
+      signal.throwIfAborted();
+      return {
+        entries: entries.map(({ name, isDirectory, isFile }) => ({
+          fileName: name,
+          isDirectory,
+          isFile,
+        })),
+      };
+    } catch (cause) {
+      signal.throwIfAborted();
+      const reason = cause instanceof Error ? cause.message : "";
+      if (reason.startsWith("Codex fs sandbox denied read access to ")) {
+        throw new Error(`Codex fs sandbox denied read access to ${filePath}`, { cause });
+      }
+      const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+      let help = "Check the sandbox connection and directory, then retry.";
+      if (code === "SANDBOX_FIND_MISSING") {
+        help =
+          "The find utility is unavailable. Ask the operator to restore find in the sandbox image.";
+      } else if (code === "SANDBOX_SSH_HOST_KEY") {
+        help =
+          "SSH host key verification failed. Verify the host fingerprint with the operator before updating known_hosts.";
+      } else if (code === "SANDBOX_SSH_IDENTITY") {
+        help =
+          "SSH could not load the private key. Check the configured identity file and key format.";
+      } else if (code === "SANDBOX_SSH_AUTH") {
+        help = "SSH authentication failed. Check the sandbox SSH identity and authorized keys.";
+      } else if (code === "SANDBOX_RUNTIME_UNAVAILABLE") {
+        help = "Sandbox runtime unavailable. Start the sandbox and retry.";
+      } else if (reason.startsWith("Sandbox path is container-only:")) {
+        help =
+          "Container-only mount. Use exec to access it; file tools require a host-backed bind mount.";
+      } else if (code === "ENOTDIR" || /ENOTDIR|not a directory/i.test(reason)) {
+        help = "Not a directory. Choose a directory and check that each parent is a directory.";
+      } else if (code === "EACCES") {
+        help = "Permission denied. Check directory permissions.";
+      } else if (/ENOENT|no such file|not found|does not exist/i.test(reason)) {
+        help = "Directory not found. Check the path and retry.";
+      } else if (/EACCES|EPERM|permission denied|operation not permitted/i.test(reason)) {
+        help = "Permission denied. Check directory permissions.";
+      } else if (/changed after authorization/i.test(reason)) {
+        help = "Directory changed after authorization. Retry the listing.";
+      }
+      throw new Error(`Cannot list sandbox directory: ${filePath}. ${help}`, { cause });
+    }
   }
 
   private async listDirectoryEntries(

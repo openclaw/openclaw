@@ -253,6 +253,210 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     );
   });
 
+  it.each([
+    [
+      "Sandbox path is container-only: /private/cache. Use exec to access this mount; file tools require a host-backed bind mount.",
+      "Container-only mount. Use exec to access it; file tools require a host-backed bind mount.",
+    ],
+    [
+      "sh: cd: /private/file/child: Not a directory",
+      "Not a directory. Choose a directory and check that each parent is a directory.",
+    ],
+  ])(
+    "returns only the requested path and safe listing guidance for %s",
+    async (diagnostic, help) => {
+      const socket = await connect({
+        prepareDirectoryListing: async () => {
+          throw new Error(diagnostic);
+        },
+      });
+      await expect(
+        fileRpc(socket, "readDirectory", "public", {
+          sandbox: makeWorkspacePolicy({ type: "path", path: uri("private") }),
+        }),
+      ).rejects.toMatchObject({
+        message: "Cannot list sandbox directory: /workspace/public. " + help,
+      });
+      socket.close();
+    },
+  );
+  it.each(["primary", "alternate", "changed", "missing", "permission"] as const)(
+    "protects restricted directory reads: %s",
+    async (reason) => {
+      const runShellCommand = vi.fn(async () => ({
+        code: 0,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+      }));
+      const readEntries = vi.fn(async () => {
+        throw new Error("Directory changed after authorization /private/host");
+      });
+      const socket = await connect({
+        runShellCommand,
+        prepareDirectoryListing: async () => {
+          if (reason === "missing" || reason === "permission") {
+            throw new Error((reason === "missing" ? "ENOENT" : "EACCES") + " /private/host");
+          }
+          return {
+            readEntries,
+            policyPaths:
+              reason === "primary"
+                ? ["/workspace/private"]
+                : reason === "alternate"
+                  ? ["/workspace/public", "/workspace/private"]
+                  : ["/workspace/public"],
+          };
+        },
+      });
+      const denial = "Codex fs sandbox denied read access to /workspace/public";
+      const prefix = "Cannot list sandbox directory: /workspace/public. ";
+      await expect(
+        fileRpc(socket, "readDirectory", "public", {
+          sandbox: makeWorkspacePolicy({ type: "path", path: uri("private") }),
+        }),
+      ).rejects.toMatchObject({
+        message: {
+          primary: denial,
+          alternate: denial,
+          changed: prefix + "Directory changed after authorization. Retry the listing.",
+          missing: prefix + "Directory not found. Check the path and retry.",
+          permission: prefix + "Permission denied. Check directory permissions.",
+        }[reason],
+      });
+      expect(readEntries).toHaveBeenCalledTimes(reason === "changed" ? 1 : 0);
+      expect(runShellCommand).not.toHaveBeenCalled();
+      socket.close();
+    },
+  );
+  it.each([
+    [
+      "SANDBOX_SSH_AUTH",
+      "SSH authentication failed. Check the sandbox SSH identity and authorized keys.",
+    ],
+    ["SANDBOX_RUNTIME_UNAVAILABLE", "Sandbox runtime unavailable. Start the sandbox and retry."],
+  ])("redacts backend details and preserves recovery for %s", async (code, help) => {
+    const socket = await connect({
+      prepareDirectoryListing: async () => {
+        throw Object.assign(new Error("permission denied /private/host"), { code });
+      },
+    });
+    await expect(
+      fileRpc(socket, "readDirectory", "public", {
+        sandbox: makeWorkspacePolicy({ type: "path", path: uri("private") }),
+      }),
+    ).rejects.toMatchObject({
+      message: "Cannot list sandbox directory: /workspace/public. " + help,
+    });
+    socket.close();
+  });
+  it("preserves a matching glob denial on the original directory URI before preparation", async () => {
+    const prepare = vi.fn(async () => ({
+      policyPaths: ["/workspace/reports"] as [string],
+      readEntries: async () => [],
+    }));
+    const socket = await connect({ prepareDirectoryListing: prepare });
+    const sandbox = codexFsSandboxContext({
+      entries: [
+        { path: { type: "path", path: uri("reports/") }, access: "read" },
+        { path: globPath("/workspace/reports/*"), access: "deny" },
+      ],
+    });
+    await expect(fileRpc(socket, "readDirectory", "reports/", { sandbox })).rejects.toThrow(
+      "denied read access",
+    );
+    expect(prepare).not.toHaveBeenCalled();
+    socket.close();
+  });
+
+  it.each(["same", "normalized", "denied", "different"] as const)(
+    "keeps a trailing-slash glob grant only for the same directory: %s",
+    async (scenario) => {
+      const readEntries = vi.fn(async () => []);
+      const socket = await connect({
+        prepareDirectoryListing: async () => ({
+          policyPaths: [scenario === "different" ? "/workspace/elsewhere" : "/workspace/reports"],
+          readEntries,
+        }),
+      });
+      const sandbox = codexFsSandboxContext({
+        entries: [
+          { path: globPath("/workspace/reports/*"), access: "read" },
+          ...(scenario === "denied"
+            ? [{ path: globPath("/workspace/report?"), access: "deny" as const }]
+            : []),
+        ],
+      });
+      const result = fileRpc(
+        socket,
+        "readDirectory",
+        scenario === "same" ? "reports/" : "/reports/",
+        { sandbox },
+      );
+      if (scenario === "same" || scenario === "normalized") {
+        await expect(result).resolves.toEqual({ entries: [] });
+      } else {
+        await expect(result).rejects.toThrow("denied read access");
+        expect(readEntries).not.toHaveBeenCalled();
+      }
+      socket.close();
+    },
+  );
+
+  it.each(["grant", "primary", "alternate"] as const)(
+    "matches literal directory spellings: %s",
+    async (scenario) => {
+      const readEntries = vi.fn(async () => [{ name: "note", isFile: true, isDirectory: false }]);
+      const socket = await connect({
+        prepareDirectoryListing: async () => ({
+          policyPaths:
+            scenario === "alternate"
+              ? ["/workspace/reports", "/workspace/private"]
+              : scenario === "primary"
+                ? ["/workspace/private"]
+                : ["/workspace/reports"],
+          readEntries,
+        }),
+      });
+      const sandbox = codexFsSandboxContext({
+        entries: [
+          { path: { type: "path", path: uri("reports/") }, access: "read" },
+          { path: { type: "path", path: uri("private/") }, access: "deny" },
+          // Unlike * in the denial regression above, ?* requires a child name.
+          { path: globPath("/workspace/reports/?*"), access: "deny" },
+          ...(scenario === "grant" ? [] : [{ path: specialPath("root"), access: "read" as const }]),
+        ],
+      });
+      const result = fileRpc(socket, "readDirectory", "reports/", { sandbox });
+      if (scenario === "grant") {
+        await expect(result).resolves.toEqual({
+          entries: [{ fileName: "note", isFile: true, isDirectory: false }],
+        });
+      } else {
+        await expect(result).rejects.toThrow("denied read access");
+        expect(readEntries).not.toHaveBeenCalled();
+      }
+      socket.close();
+    },
+  );
+
+  it("does not use third-party copy admission to list a directory", async () => {
+    const resolvePolicyPaths = vi.fn(async (): Promise<[string]> => ["/workspace/private"]);
+    const socket = await connect({
+      copySourceAdmission: { resolvePolicyPaths, readDirectory: async () => [] },
+      runShellCommand: async () => ({
+        code: 0,
+        stdout: Buffer.from("fnote\0"),
+        stderr: Buffer.alloc(0),
+      }),
+    });
+    await expect(
+      fileRpc(socket, "readDirectory", "public", {
+        sandbox: makeWorkspacePolicy({ type: "path", path: uri("private") }),
+      }),
+    ).resolves.toEqual({ entries: [{ fileName: "note", isFile: true, isDirectory: false }] });
+    expect(resolvePolicyPaths).not.toHaveBeenCalled();
+    socket.close();
+  });
   it("enforces all applicable directory policy paths before listing", async () => {
     const copyFile = vi.fn(async () => undefined);
     const readDirectory = vi.fn(async () => []);

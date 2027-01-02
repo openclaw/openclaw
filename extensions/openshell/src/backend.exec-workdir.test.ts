@@ -1948,6 +1948,14 @@ it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
     let probe = await skillsProbeOutput(guest);
     sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
       const command = String(remoteCommand);
+      if (command.includes("openclaw-pinned-directory-listing")) {
+        return sshResult("fguest-only.txt\0");
+      }
+      if (command.includes("openclaw-remote-directory-admission")) {
+        const directory = "/sandbox/.openclaw/sandbox-skills/demo";
+        expect(command).toContain(directory);
+        return sshResult(`${directory}\0${directory}\0`);
+      }
       return sshResult(
         command.includes("python3 -c")
           ? probe
@@ -2042,6 +2050,11 @@ it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
       "changed after authorization",
     );
     await expect(authorize(root + "/demo")).rejects.toThrow("publication is incomplete");
+    const listing = await bridge.prepareDirectoryListing!({ filePath: root + "/demo" });
+    expect(listing.policyPaths).toEqual([root + "/demo"]);
+    await expect(listing.readEntries()).resolves.toEqual([
+      { name: "guest-only.txt", isFile: true, isDirectory: false },
+    ]);
     publicationStore.failRegister = false;
     await expect(bridge.readFile(await authorize(root + "/demo/SKILL.md"))).resolves.toEqual(
       Buffer.from("host skill"),
