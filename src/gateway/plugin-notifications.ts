@@ -1,5 +1,6 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { z } from "zod";
+import type { MentionPluginPage } from "../../packages/gateway-protocol/src/schema/human-mentions.js";
 import type {
   PluginNotificationItem,
   PluginNotificationsListResult,
@@ -19,11 +20,10 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { mentionPluginPage } from "./mention-inbox-store.js";
 import { ADMIN_SCOPE, isOperatorScope, READ_SCOPE, type OperatorScope } from "./operator-scopes.js";
-import {
-  MAX_NOTIFICATIONS_PER_PLUGIN,
-  type PluginNotificationPublishResult,
-  type readPluginNotificationRows,
-} from "./plugin-notifications-store.js";
+import type {
+  PluginNotificationPublishResult,
+  readPluginNotificationRows,
+} from "./plugin-notifications-store.worker.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
@@ -64,8 +64,21 @@ const pluginNotificationInput = z.strictObject({
   alert: z.boolean().optional(),
 });
 
-type Rows = ReturnType<typeof readPluginNotificationRows>;
-type Row = Rows["notifications"][number];
+type StoredRows = ReturnType<typeof readPluginNotificationRows>;
+type Row = {
+  id: string;
+  pluginId: string;
+  key: string;
+  kind: "action" | "info";
+  title: string;
+  body: string | null;
+  audience: PluginNotificationAudience;
+  audienceJson: string;
+  page: MentionPluginPage;
+  alertedAt: number;
+  expiresAt: number | null;
+};
+type Rows = Omit<StoredRows, "notifications"> & { notifications: Row[] };
 type Viewer = { client: GatewayClient; profileId: string };
 export type PluginNotificationAlert = {
   item: PluginNotificationItem;
@@ -82,6 +95,7 @@ export type PluginNotificationsOptions = {
   canSeeSession: (client: GatewayClient, sessionKey: string, agentId?: string) => boolean;
   isInvolved: (profileId: string, sessionKey: string, agentId?: string) => boolean;
   canonicalProfileId: (profileId: string) => string;
+  isSameSession: (left: string, right: string) => boolean;
   onAlert?: (alert: PluginNotificationAlert) => void;
   now?: () => number;
 };
@@ -90,8 +104,36 @@ function audienceScopes(audience: PluginNotificationAudience): readonly Operator
   return "admins" in audience ? [ADMIN_SCOPE] : [READ_SCOPE, ...(audience.requiredScopes ?? [])];
 }
 
-function itemId(row: Row): string {
-  return sha256Hex(JSON.stringify([row.plugin_id, row.entry_key, Number(row.alerted_at_ms)]));
+function decodeJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function decodeRow(stored: StoredRows["notifications"][number]): Row[] {
+  const audience = pluginNotificationAudience.safeParse(decodeJson(stored.audience_json)).data;
+  const page = mentionPluginPage.safeParse(decodeJson(stored.page_json)).data;
+  if (!audience || !page) {
+    return [];
+  }
+  const alertedAt = Number(stored.alerted_at_ms);
+  return [
+    {
+      id: sha256Hex(JSON.stringify([stored.plugin_id, stored.entry_key, alertedAt])),
+      pluginId: stored.plugin_id,
+      key: stored.entry_key,
+      kind: stored.kind === "action" ? "action" : "info",
+      title: stored.title,
+      body: stored.body,
+      audience,
+      audienceJson: stored.audience_json,
+      page,
+      alertedAt,
+      expiresAt: stored.expires_at_ms === null ? null : Number(stored.expires_at_ms),
+    },
+  ];
 }
 
 type StateWorkerContext = ReturnType<typeof captureOpenClawStateWorkerContext>;
@@ -154,7 +196,9 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
       { context, current: true },
     );
     context.admission.assertCurrent();
-    return reply?.rows ?? { notifications: [], dismissals: [], mutes: [] };
+    return reply
+      ? { ...reply.rows, notifications: reply.rows.notifications.flatMap(decodeRow) }
+      : { notifications: [], dismissals: [], mutes: [] };
   }
 
   async function write<T>(
@@ -163,7 +207,6 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
   ): Promise<T> {
     const result = await runNotificationWrite(context, command, assertCurrent);
     rows = await load();
-    revision += 1;
     return result;
   }
 
@@ -175,10 +218,9 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
   }
 
   function project(row: Row, viewer: Viewer): PluginNotificationItem | undefined {
-    const pluginName = options.readPluginName(row.plugin_id);
-    const audience = pluginNotificationAudience.safeParse(JSON.parse(row.audience_json)).data;
-    const page = mentionPluginPage.safeParse(JSON.parse(row.page_json)).data;
-    if (!pluginName || !audience || !page) {
+    const { audience, page } = row;
+    const pluginName = options.readPluginName(row.pluginId);
+    if (!pluginName) {
       return undefined;
     }
     if (!options.hasScopes(viewer.client, audienceScopes(audience))) {
@@ -200,9 +242,9 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
       return undefined;
     }
     return {
-      id: itemId(row),
+      id: row.id,
       pluginName,
-      kind: row.kind === "action" ? "action" : "info",
+      kind: row.kind,
       title: row.title,
       ...(row.body ? { body: row.body } : {}),
       page,
@@ -212,8 +254,8 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
             ...(audience.agentId ? { agentId: audience.agentId } : {}),
           }
         : {}),
-      alertedAt: Number(row.alerted_at_ms),
-      ...(row.expires_at_ms === null ? {} : { expiresAt: Number(row.expires_at_ms) }),
+      alertedAt: row.alertedAt,
+      ...(row.expiresAt === null ? {} : { expiresAt: row.expiresAt }),
     };
   }
 
@@ -240,10 +282,9 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     return current.notifications
       .filter(
         (row) =>
-          !muted.has(row.plugin_id) &&
-          (row.expires_at_ms === null || Number(row.expires_at_ms) > time) &&
-          (dismissed.get(JSON.stringify([row.plugin_id, row.entry_key])) ?? -1) <
-            Number(row.alerted_at_ms),
+          !muted.has(row.pluginId) &&
+          (row.expiresAt === null || row.expiresAt > time) &&
+          (dismissed.get(JSON.stringify([row.pluginId, row.key])) ?? -1) < row.alertedAt,
       )
       .flatMap((row) => {
         const item = project(row, viewer);
@@ -276,6 +317,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     if (!rows || closed) {
       return;
     }
+    const changed = new Set<string>();
     for (const client of options.getClients()) {
       const viewer = readViewer(client);
       if (!viewer || !client.connId) {
@@ -288,11 +330,26 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
         continue;
       }
       views.set(client, next);
+      changed.add(client.connId);
+    }
+    if (changed.size > 0) {
+      revision += 1;
       options.broadcastToConnIds(
         "pluginNotifications.changed",
         { gatewayInstanceId: options.gatewayInstanceId, revision },
-        new Set([client.connId]),
+        changed,
       );
+    }
+  }
+
+  function refreshSessionViews(sessionKey: string | undefined): void {
+    const affected = rows?.notifications.some(
+      ({ audience }) =>
+        "sessionKey" in audience &&
+        (sessionKey === undefined || options.isSameSession(audience.sessionKey, sessionKey)),
+    );
+    if (affected) {
+      publishViews();
     }
   }
 
@@ -334,21 +391,20 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
       );
       if (result.status === "full") {
         throw new Error(
-          `This plugin already has ${MAX_NOTIFICATIONS_PER_PLUGIN} notifications. Clear one before adding another.`,
+          `This plugin already has ${result.limit} notifications. Clear one before adding another.`,
         );
       }
       publishViews();
       const pluginName = options.readPluginName(pluginId);
       if (result.alerted && parsed.kind === "action" && pluginName && options.onAlert) {
         const row = rows?.notifications.find(
-          (entry) => entry.plugin_id === pluginId && entry.entry_key === parsed.key,
+          (entry) => entry.pluginId === pluginId && entry.key === parsed.key,
         );
         if (row) {
-          const id = itemId(row);
           options.onAlert({
             requiredScopes: audienceScopes(parsed.audience),
             item: {
-              id,
+              id: row.id,
               pluginName,
               kind: "action",
               title: parsed.title,
@@ -368,7 +424,9 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
                 !closed &&
                 rows &&
                 viewer &&
-                visible(rows, viewer).some((entry) => entry.item.id === id),
+                visible(rows, viewer).some(
+                  (entry) => entry.row.id === row.id && entry.row.audienceJson === row.audienceJson,
+                ),
               );
             },
           });
@@ -382,7 +440,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     await enqueue(async () => {
       rows ??= await load();
       const stored = rows.notifications.some(
-        (row) => row.plugin_id === pluginId && (key === undefined || row.entry_key === key),
+        (row) => row.pluginId === pluginId && (key === undefined || row.key === key),
       );
       if (!stored) {
         return;
@@ -414,7 +472,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
       const requested = new Set(ids);
       const entries = visible(rows, viewer)
         .filter(({ item }) => requested.has(item.id))
-        .map(({ row }) => ({ pluginId: row.plugin_id, key: row.entry_key }));
+        .map(({ row }) => ({ pluginId: row.pluginId, key: row.key }));
       if (entries.length > 0) {
         await write<void>((scope) =>
           scope.execute({
@@ -434,10 +492,15 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
   ) {
     const viewer = requireViewer(client);
     await enqueue(async () => {
+      const current = (rows ??= await load());
+      const aliases = current.mutes
+        .map((mute) => mute.profile_id)
+        .filter((id) => options.canonicalProfileId(id) === viewer.profileId);
+      const profileIds = [...new Set([viewer.profileId, ...aliases])];
       await write<void>((scope) =>
         scope.execute({
           type: "pluginNotifications.mute",
-          input: { ...input, profileId: viewer.profileId, now: now() },
+          input: { ...input, profileIds, now: now() },
         }),
       );
       publishViews();
@@ -452,6 +515,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     dismiss,
     mute,
     refreshViews: publishViews,
+    refreshSessionViews,
     async dispose() {
       closed = true;
       await tail;

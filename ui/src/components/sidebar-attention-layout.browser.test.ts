@@ -110,10 +110,12 @@ function panelParams(entries: readonly SidebarInboxEntry[]): PanelFixtureParams 
       snapshot: {
         phase: "ready",
         items: entries.flatMap((entry) => (entry.type === "mention" ? [entry.mention] : [])),
+        mutedPlugins: [],
         dismissing: [],
         error: null,
       },
       refresh: vi.fn().mockResolvedValue(undefined),
+      mutePlugin: vi.fn(),
       dismiss: vi.fn().mockResolvedValue(undefined),
       subscribe: () => () => undefined,
       dispose: () => undefined,

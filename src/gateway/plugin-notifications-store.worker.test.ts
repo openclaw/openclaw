@@ -9,7 +9,7 @@ import {
   publishPluginNotification,
   readPluginNotificationRows,
   type PluginNotificationWrite,
-} from "./plugin-notifications-store.js";
+} from "./plugin-notifications-store.worker.js";
 
 let db: DatabaseSync;
 
@@ -73,7 +73,9 @@ it("refuses a new key at the plugin's limit without affecting other plugins", ()
   for (let index = 0; index < MAX_NOTIFICATIONS_PER_PLUGIN; index++) {
     publishPluginNotification(db, entry({ key: `k${index}` }), 100);
   }
-  expect(publishPluginNotification(db, entry({ key: "extra" }), 100)).toEqual({ status: "full" });
+  expect(publishPluginNotification(db, entry({ key: "extra" }), 100)).toMatchObject({
+    status: "full",
+  });
   expect(publishPluginNotification(db, entry({ key: "k0" }), 100).status).toBe("published");
   expect(publishPluginNotification(db, entry({ pluginId: "notes" }), 100).status).toBe("published");
 });

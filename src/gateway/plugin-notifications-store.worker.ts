@@ -36,7 +36,7 @@ export type PluginNotificationWrite = {
 
 export type PluginNotificationPublishResult =
   | { status: "published"; alerted: boolean; alertedAt: number }
-  | { status: "full" };
+  | { status: "full"; limit: number };
 
 const query = (db: EngineConnection) => getNodeSqliteKysely<PluginNotificationDatabase>(db);
 
@@ -90,7 +90,7 @@ export function publishPluginNotification(
         .where("plugin_id", "=", input.pluginId),
     );
     if (Number(stored?.count ?? 0) >= MAX_NOTIFICATIONS_PER_PLUGIN) {
-      return { status: "full" };
+      return { status: "full", limit: MAX_NOTIFICATIONS_PER_PLUGIN };
     }
   }
   const alerted = !existing || input.alert;
@@ -166,7 +166,7 @@ export function dismissPluginNotification(
 
 export function setPluginNotificationMute(
   db: EngineConnection,
-  input: { pluginId: string; profileId: string; muted: boolean },
+  input: { pluginId: string; profileIds: readonly string[]; muted: boolean },
   now: number,
 ): void {
   if (!input.muted) {
@@ -175,15 +175,19 @@ export function setPluginNotificationMute(
       query(db)
         .deleteFrom("plugin_notification_mutes")
         .where("plugin_id", "=", input.pluginId)
-        .where("profile_id", "=", input.profileId),
+        .where("profile_id", "in", input.profileIds),
     );
+    return;
+  }
+  const [profileId] = input.profileIds;
+  if (!profileId) {
     return;
   }
   executeSqliteQuerySync(
     db,
     query(db)
       .insertInto("plugin_notification_mutes")
-      .values({ plugin_id: input.pluginId, profile_id: input.profileId, muted_at_ms: now })
+      .values({ plugin_id: input.pluginId, profile_id: profileId, muted_at_ms: now })
       .onConflict((conflict) => conflict.columns(["profile_id", "plugin_id"]).doNothing()),
   );
 }

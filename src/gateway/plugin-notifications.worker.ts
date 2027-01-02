@@ -11,7 +11,7 @@ import {
   readPluginNotificationRows,
   setPluginNotificationMute,
   type PluginNotificationWrite,
-} from "./plugin-notifications-store.js";
+} from "./plugin-notifications-store.worker.js";
 
 export const pluginNotificationReadOperations = {
   "pluginNotifications.snapshot": (now: number, db) => ({
@@ -57,7 +57,7 @@ export const pluginNotificationWorkerOperations = {
     );
   },
   "pluginNotifications.mute": (
-    input: { pluginId: string; profileId: string; muted: boolean; now: number },
+    input: { pluginId: string; profileIds: readonly string[]; muted: boolean; now: number },
     context: WorkerWriteOperationContext,
   ) => {
     prepare(context);

@@ -17,7 +17,6 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["native_exec_socket_credentials", []],
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
-  // client-credentials-v1
   "8e4004e9307fcb7ad18d0b12c076f008afd89a8dcacff53e9d40a3b7881acab9": [
     "client-credentials-v1",
     "a00fccb1a356c0d0f77c40341f320602e4f73396bd88865a238b7f4187edd949",

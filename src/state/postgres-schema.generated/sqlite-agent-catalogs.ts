@@ -328,7 +328,6 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["state_leases", []],
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
-  // agent, agent-version-50
   f3873bee197e980c2b20ca62284dc41c2a498f031e438f592f37f9a3550001e0: [
     "agent",
     "ee4877d6ccdb487c120e161a328d664825af84388482ab56a3c5d062eb476927",
@@ -339,7 +338,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-before-transcript-report-runs, agent-version-48, agent-version-49
   "19232ec32be2dd5f5b891fa589ce57e969a50b2e38f1a62dfb2a330576a3e9da": [
     "agent-before-transcript-report-runs",
     "7215c759c34f3c75373145c39491ff6896d9ba0548c9d70de1ff3763168b9db0",
@@ -350,7 +348,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-before-cold-cleanup-marks
   "17c181664b539d35b50016dc2b1ffd8ec42a163ca32de3e58728dc7b5f6ca6ff": [
     "agent-before-cold-cleanup-marks",
     "5aba4ef680b2411fbb169b7ca06161de1054d2c347634d8d473f9f8444485c7a",
@@ -361,7 +358,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-before-optional-references-index
   "146736279e29349e4d874d630dc83f13fb4d1e342227e41eba2ac6eed4baaba4": [
     "agent-before-optional-references-index",
     "89abf119b51056e0468ad6e2c52d08a231877128e45295c7bc4346ef81fb3243",
@@ -372,7 +368,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-1, agent-version-2, agent-version-3, agent-version-4, agent-version-5, agent-version-6, agent-version-7, agent-version-8, agent-version-9, agent-version-10, agent-version-11, agent-version-12, agent-version-13, agent-version-14, agent-version-15, agent-version-16, agent-version-17
   "6570ff583668649a1303f36b4e4ac75a44a693105b176b40a0c37107ef0cc457": [
     "agent-version-1",
     "0ac0c6eca2bd401dba88942343f73a31b0c1fa320b4ef72672a421775667f341",
@@ -383,7 +378,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-18, agent-version-19, agent-version-20
   "7ebaaf559f5e5b6a80710034d5cc0926fd66ac6b4880623caeed5b9358170de4": [
     "agent-version-18",
     "516c6a0cbc9a63134e84a65c3af806fbc6b526292c614c84109f4a2b2c106afc",
@@ -394,7 +388,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-21
   "15848a5049abe56d3b4ab539e5be33ccc5e4743735e9383d2b5d53025f88100c": [
     "agent-version-21",
     "fd83bd56e757e27046bc16f16e0dfd056a4bdb4c187672807f9286089fd4c130",
@@ -405,7 +398,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-22
   "0916a07e895b5c18fdc51a10b284cfcbc749f32e3ed49e781746f722aa004034": [
     "agent-version-22",
     "1571750d60d036d5b09e53c9d062396551d72f79642ee52ae104e9213da8592c",
@@ -416,7 +408,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-23
   "7a86199e451ad7b1dcd2101f33a77e2bd7ef968d9bdaab81350e676a70697bdd": [
     "agent-version-23",
     "4cd5cf45ce55fd199d3025021381ad10187c3a5db5340aec56aa108c5a315611",
@@ -427,7 +418,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-24
   d9e239f90216d6930dd4b7d9a287a41833567dd09821ada23ef0ef994c0e0300: [
     "agent-version-24",
     "7ba969c7ed61eb3596c809150d7c46676bfb3d8310052ca5f07141762b345e9b",
@@ -438,7 +428,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-25
   a5b48bcefb6785bf44a9ef3e546cecc71bd6cd015e9bb97737d91c782fb956d4: [
     "agent-version-25",
     "f4118fc6b09e2d36542335eec66c82e9846b7f50e69e56076814dea6e1244aeb",
@@ -449,7 +438,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-26
   dcbdcf6dba5e0a8ead25b46d44f6345f25fe93cf7691ce2d4d8ffd9d668feab7: [
     "agent-version-26",
     "86dbc086643d83045d9397da12e5e7a5d197b08a10a8aea4942ee7473f03d9ee",
@@ -460,7 +448,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-27
   f21d6830ad6645d3ee1b31f2f2111a37665ec801965ee9f58fa04784a3827d2b: [
     "agent-version-27",
     "40d0b84e2467b65ff57c4e8171af1a6b0cc54e0e1b5602b6abbe53fc8c10e151",
@@ -471,7 +458,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-28
   "2e6012ce5fe242fb9a52243ceb719f89d32393c9c1852a136ff11be972cab93d": [
     "agent-version-28",
     "a48c6c4d7bc63bb0c14eb2010893f31aa216e4a0ee135e40c81598a39c64b61f",
@@ -482,7 +468,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-29
   "5049abae49f3f4a3a4684df9b58112376d777bf78d833c2b1007198c3782c96d": [
     "agent-version-29",
     "ede47c9558c7c22dfd89ed56f0bc28a9d22e512aa69af0ae3acacc989337dc0e",
@@ -493,7 +478,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-30
   "8da55c8ca314b74685554a9109b25a665f21f98ef52a4aa8bc26bb9131642edd": [
     "agent-version-30",
     "afa4044fdeabdb3042002c27a39be73d1f2edf8c4135515266cf6613adc7f0ba",
@@ -504,7 +488,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-31, agent-version-32, agent-version-33, agent-version-34, agent-version-35, agent-version-36
   "6da9f6386d18e91c1b7f7205a1c5086f59faf5c0fc40787e51ba67841951160b": [
     "agent-version-31",
     "4ac0d88399760668d6021213299ff6897bcfd672d2373d5c47b6f0afa31e04a1",
@@ -515,7 +498,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-37, agent-version-38
   "4a2f8ae4128b7c3ddb67b6df934c3fa19ac011fa926c2a7949b2e56c633f2d27": [
     "agent-version-37",
     "08f828422ad38a4ad92a46abdd793fd45ce6c9e09e72d83177130079588ea41e",
@@ -526,7 +508,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-39
   "72b01d5e94598e5c1ccd20ee954d9ec54ff9e3ce8c68a50174067c1457aa64f6": [
     "agent-version-39",
     "4a73468ea8dc4b374449c5a8455df0b5b161d9028d4e8a925763d6805dee8664",
@@ -537,7 +518,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-40
   "97727e893e516799f12a6e55a8f80625f4a43c6c57945ce4abc072f402b97681": [
     "agent-version-40",
     "d84ecca0d1e44048fac7058389b356bb26e83c05c99631f5f2cbf5d442cf04f4",
@@ -548,7 +528,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-41
   "27b00871dc3870e77649d52497138f4d512327ded52c40d3fbe98b5c8dd4d47e": [
     "agent-version-41",
     "6b80dff64cad8216687329ec4a9685348b511986ca622623406f44a8164b118b",
@@ -559,7 +538,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-42
   "0147fac4fdd66d6b5f31e7a2afdb68464fd6df9ff30bd6f98cd7050311e8f565": [
     "agent-version-42",
     "8e70873f6fddd58ffc765c3786c293164dfe8ad7754ae73272875acbae360fc7",
@@ -570,7 +548,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-43
   "05d179dc3c36336021997164646ceba8faa9dcac6402cc9418684a051eac6c34": [
     "agent-version-43",
     "ae963123e7fcc3059134c666528fae3f891d1adcf3d6d34688e75a04b2e77467",
@@ -581,7 +558,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-44
   "10dfb01067245546dd9e2477cfe6688fd07d9696eeeb90db39705137a9ffb01a": [
     "agent-version-44",
     "b4be28f55b8e808c5f673000b7477f24cf0b5a8da1867ed40c1a19bf42f80910",
@@ -592,7 +568,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-version-45, agent-version-46, agent-version-47
   d58020373cb9e9a0ef0baf5191edeea0fb6440d88997149c1d05c45a3dc649db: [
     "agent-version-45",
     "57b5370fb5d03d95b1bdfb80e33fab0ae9deb514f6a1fd84c6e6d10c1bac1a46",
@@ -603,7 +578,6 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-v14-core
   c4c8aa35847fe2ef539c834d76f53e768d7b67598e5f92f73d8117ca274aa7bd: [
     "agent-v14-core",
     "14b30834a4c01ee92da4b3390aebbd49d9a8f4d0fb3a40fb517b8093ffb11c76",
@@ -613,56 +587,48 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
-  // agent-v14-session-sharing
   aca181a3ea4d5a94d263653e1b75d2327bd449673d631e9d22c6cb9fe25e40ea: [
     "agent-v14-session-sharing",
     "dcd6c30e5c80fa6647cf4b3257fc0c5a6e3440c20333797263b813add4f43fa2",
     [73],
     [],
   ],
-  // agent-v14-additive
   be5d39d4389597fcfe2942f51a97d5b1f4e0aa1d6b184677e6abcedc162a2cf0: [
     "agent-v14-additive",
     "08e596f53eef1390bb3048a8c3807ea2413fde157899e0feb314aeebeb26e132",
     [77, 35],
     [],
   ],
-  // agent-v14-board
   "9b07b30dc725415736f5873babff2b98a1e8bf40e0afbf4eb8cf3d3cf700dc0b": [
     "agent-v14-board",
     "535e952ff0024800a42260733be4f1ab5095d5f7578d78555e351c3c336b4f5a",
     [4, 5],
     [],
   ],
-  // agent-progress-card
   "83673559dc6bba9fdf13d5a9131b030103935b04d7c81620b0a67f43cb49f970": [
     "agent-progress-card",
     "cbda56cf07f5a79268f761f3c0478fd5c3a6ddefde2cb72a933d9eef110a17a1",
     [33],
     [],
   ],
-  // agent-retired-state-leases
   fdc21b6dc361c491311c11d91fbda296535a9c34dd20f0ab03b949b8a698ded0: [
     "agent-retired-state-leases",
     "6117e088b6b48fe1007de8ef29868981f820404cc3be99040c2bcd899902b7cc",
     [95],
     [],
   ],
-  // agent-legacy-participants
   c45b82b3c3aa8ecc3b2cc09dcf38bd568edfa8305f54b5bb959c975a55571ece: [
     "agent-legacy-participants",
     "30851780a54c5bd9b7bd3be1f420fc2b3e61839901e1a726e6cb24a10f8d4276",
     [75],
     [],
   ],
-  // agent-deployed-fts-rows
   "6ce6f0ae658b1b77759d335e07e75d9371e27363c998bbf9b0e5fc5a132bc4cb": [
     "agent-deployed-fts-rows",
     "81df0b00eeb5ae756a6acce81b099c432f6127233d47582dd60ca32eed304768",
     [85],
     [],
   ],
-  // agent-legacy-transcript-events
   "0e9e5f47efa71d187ed505aee8d1e423865a5de8df5387a15759194561307e72": [
     "agent-legacy-transcript-events",
     "6e5d060cc60439ef893bf9bcf395552be213733a1021f82d9ea1173e6103ed2e",

@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
+import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { PluginNotificationInput } from "../plugins/runtime/notification.types.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   clearRemovedPluginNotifications,
@@ -39,13 +42,17 @@ const withNotifications = (
     broadcast: ReturnType<typeof vi.fn>;
     onAlert: ReturnType<typeof vi.fn>;
     installed: Set<string>;
-    create: () => ReturnType<typeof createPluginNotifications>;
+    involved: Set<string>;
+    create: (
+      canonicalProfileId?: PluginNotificationsOptions["canonicalProfileId"],
+    ) => ReturnType<typeof createPluginNotifications>;
   }) => Promise<void>,
 ) =>
   withOpenClawTestState({ layout: "state-only" }, async () => {
     const broadcast = vi.fn();
     const onAlert = vi.fn();
     const installed = new Set(["decide"]);
+    const involved = new Set(["josh", "reader"]);
     const options: PluginNotificationsOptions = {
       gatewayInstanceId: "gateway",
       getClients: () => [josh, reader, outsider],
@@ -54,18 +61,19 @@ const withNotifications = (
       hasScopes: (client, scopes) =>
         scopes.every((scope) => client.connect.scopes?.includes(scope) === true),
       canSeeSession: () => true,
-      isInvolved: (profileId) => profileId !== "outsider",
+      isInvolved: (profileId) => involved.has(profileId),
+      isSameSession: (left, right) => left === right,
       canonicalProfileId: (id) => (id === "josh-old" ? "josh" : id),
       onAlert,
     };
     const opened: Array<ReturnType<typeof createPluginNotifications>> = [];
-    const create = () => {
-      const created = createPluginNotifications(options);
+    const create = (canonicalProfileId = options.canonicalProfileId) => {
+      const created = createPluginNotifications({ ...options, canonicalProfileId });
       opened.push(created);
       return created;
     };
     try {
-      await run({ notifications: create(), broadcast, onAlert, installed, create });
+      await run({ notifications: create(), broadcast, onAlert, installed, involved, create });
     } finally {
       await Promise.all(opened.map((entry) => entry.dispose()));
     }
@@ -106,6 +114,77 @@ it("keeps a dismissal through quiet updates, restarts and merged profiles", () =
     expect(await titles(restarted, josh)).toEqual([]);
     await restarted.publish("decide", decision({ alert: true }));
     expect(await titles(restarted, josh)).toEqual(["Pick a color"]);
+  }));
+
+it("tells connected people when a session change gives or removes access", () =>
+  withNotifications(async ({ notifications, broadcast, involved }) => {
+    await notifications.publish("decide", decision());
+    const { revision } = await notifications.list(josh);
+    broadcast.mockClear();
+    involved.delete("josh");
+    notifications.refreshSessionViews("agent:main:other");
+    expect(broadcast).not.toHaveBeenCalled();
+    notifications.refreshSessionViews("agent:main:main");
+    const [event, payload, connections] = broadcast.mock.calls[0]!;
+    expect(event).toBe("pluginNotifications.changed");
+    expect(payload.revision).toBeGreaterThan(revision);
+    expect([...connections]).toEqual(["conn-josh"]);
+    expect(await titles(notifications, josh)).toEqual([]);
+  }));
+
+it("does not send a queued alert to people added to the item afterwards", () =>
+  withNotifications(async ({ notifications, onAlert }) => {
+    await notifications.publish("decide", decision({ audience: { profileId: "josh" } }));
+    const alert = onAlert.mock.calls[0]![0];
+    await notifications.publish(
+      "decide",
+      decision({ title: "For someone else", audience: { profileId: "reader" } }),
+    );
+    expect(await titles(notifications, reader)).toEqual(["For someone else"]);
+    expect([josh, reader].map(alert.canReceive)).toEqual([false, false]);
+  }));
+
+it("lets a person undo a mute made with a profile that was merged into theirs", () =>
+  withNotifications(async ({ notifications, create }) => {
+    await notifications.publish("decide", decision());
+    await notifications.mute(josh, { pluginId: "decide", muted: true });
+    const merged = create((id) => (id === "josh" ? "josh-new" : id));
+    const joshNew = person("josh-new", josh.connect.scopes!);
+    expect((await merged.list(joshNew)).mutedPlugins).toHaveLength(1);
+    await merged.mute(joshNew, { pluginId: "decide", muted: false });
+    expect((await merged.list(joshNew)).mutedPlugins).toEqual([]);
+  }));
+
+it("skips an unreadable stored item without hiding the others", () =>
+  withNotifications(async ({ notifications }) => {
+    await notifications.publish("decide", decision());
+    const context = captureOpenClawStateWorkerContext();
+    await runOpenClawStateWorkerOperation(
+      context,
+      (scope) =>
+        scope.execute({
+          type: "pluginNotifications.publish",
+          input: {
+            now: 1,
+            notification: {
+              pluginId: "decide",
+              key: "broken",
+              kind: "action",
+              audienceJson: "{",
+              title: "Broken",
+              pageJson: "{",
+              alert: false,
+            },
+          },
+        }),
+      {
+        createAdmission: () => ({
+          admission: createSqliteWorkerOperationAdmission((_request, grant) => grant()),
+          nativeLocations: [context.admission.databasePath],
+        }),
+      },
+    );
+    expect(await titles(notifications, josh)).toEqual(["Pick a color"]);
   }));
 
 it("hides muted and unavailable plugins without deleting their items", () =>

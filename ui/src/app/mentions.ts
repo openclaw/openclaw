@@ -38,6 +38,7 @@ type PersonalInboxSource = {
   dismiss: "mentions.dismiss" | "pluginNotifications.dismiss";
   changed: "mentions.changed" | "pluginNotifications.changed";
   failed?: "mentions.failed";
+  refreshOn?: readonly string[];
 };
 
 type PersonalInboxOptions = { connectionBootstrap?: ConnectionBootstrapCoordinator };
@@ -68,6 +69,7 @@ export function createPluginNotificationsCapability(
       list: "pluginNotifications.list",
       dismiss: "pluginNotifications.dismiss",
       changed: "pluginNotifications.changed",
+      refreshOn: ["plugins.changed", "plugins.controlUi.changed"],
     },
     options,
   );
@@ -174,7 +176,7 @@ function createPersonalInbox<Item extends { id: string }>(
       publish({
         phase: "error",
         error: formatUiError(error),
-        ...(accessLost ? { items: [], dismissing: [] } : {}),
+        ...(accessLost ? { items: [], mutedPlugins: [], dismissing: [] } : {}),
       });
     }
   };
@@ -258,7 +260,13 @@ function createPersonalInbox<Item extends { id: string }>(
       !canCallGatewayMethod(next, source.list, "operator.read")
     ) {
       connection = null;
-      publish({ phase: "unavailable", items: [], dismissing: [], error: null });
+      publish({
+        phase: "unavailable",
+        items: [],
+        mutedPlugins: [],
+        dismissing: [],
+        error: null,
+      });
       return;
     }
     const owner: MentionConnection = {
@@ -278,7 +286,7 @@ function createPersonalInbox<Item extends { id: string }>(
     connection = owner;
     publish({
       phase: "loading",
-      ...(!sameIdentity ? { items: [] } : {}),
+      ...(!sameIdentity ? { items: [], mutedPlugins: [] } : {}),
       dismissing: [],
       error: null,
     });
@@ -290,6 +298,11 @@ function createPersonalInbox<Item extends { id: string }>(
 
   const stopEvents = gateway.subscribeEvents((event) => {
     const owner = connection;
+    if (owner && isCurrent(owner) && source.refreshOn?.includes(event.event)) {
+      owner.refreshRequested = true;
+      void refreshAutomatically(owner);
+      return;
+    }
     const payload = asOptionalRecord(event.payload);
     if (!owner || !isCurrent(owner) || payload?.gatewayInstanceId !== owner.gatewayInstanceId) {
       return;

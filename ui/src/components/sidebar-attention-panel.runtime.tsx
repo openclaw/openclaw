@@ -623,6 +623,18 @@ export function SidebarAttentionPanel(
       (mentions.read().error !== null ||
         (mentionsTab() && mentions.read().phase === "unavailable")),
   );
+  const pluginError = createMemo(() =>
+    gateway.read().snapshot.phase === "connected" &&
+    (selectedTab() === "plugins" || selectedTab() === "all")
+      ? (pluginNotifications?.read().error ?? null)
+      : null,
+  );
+  const pluginsLoading = createMemo(
+    () =>
+      selectedTab() === "plugins" &&
+      pluginNotifications?.read().phase === "loading" &&
+      visibleEntries().length === 0,
+  );
   const tabCounts = createMemo(() => sidebarInboxTabCounts(props.entries));
   const panelStyle = createMemo(() => {
     const position = props.panelPosition;
@@ -649,7 +661,8 @@ export function SidebarAttentionPanel(
         ),
       }));
       const retained = retainExits(rows, previous, mentions.read().error !== null);
-      return pluginExit?.retainExits(retained, previous, false) ?? retained;
+      const pluginFailed = pluginNotifications?.read().error != null;
+      return pluginExit?.retainExits(retained, previous, pluginFailed) ?? retained;
     },
   );
   return (
@@ -770,6 +783,28 @@ export function SidebarAttentionPanel(
                   </Show>
                 </div>
               </Show>
+              <Show when={pluginError()}>
+                {(error) => (
+                  <div class="sidebar-issues-panel__mentions-note" role="status">
+                    <span>{t("attention.plugins.error")}</span>
+                    <span>{error()}</span>
+                    <button
+                      ref={focus.ref()}
+                      type="button"
+                      class="sidebar-issues-panel__action"
+                      onClick={() => void pluginSource?.refresh()}
+                    >
+                      {t("attention.plugins.refresh")}
+                    </button>
+                  </div>
+                )}
+              </Show>
+              <Show when={pluginsLoading()}>
+                <div class="sidebar-issues-panel__loading" role="status">
+                  <span class="btn__spinner" aria-hidden="true" />
+                  <span class="sr-only">{t("attention.plugins.loading")}</span>
+                </div>
+              </Show>
               <Show when={mentionsLoading() && loadingDue()}>
                 <div class="sidebar-issues-panel__loading" role="status">
                   <span class="btn__spinner" aria-hidden="true" />
@@ -777,7 +812,13 @@ export function SidebarAttentionPanel(
                 </div>
               </Show>
               <Show
-                when={renderedEntries().length === 0 && !mentionsLoading() && !showMentionStatus()}
+                when={
+                  renderedEntries().length === 0 &&
+                  !mentionsLoading() &&
+                  !showMentionStatus() &&
+                  !pluginsLoading() &&
+                  !pluginError()
+                }
               >
                 <div class="sidebar-issues-panel__empty">
                   <span class="sidebar-issues-panel__empty-icon" aria-hidden="true">
