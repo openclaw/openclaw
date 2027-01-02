@@ -41,7 +41,7 @@ import {
 } from "../plugins/provider-auth-availability.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
-import { GOOGLE_FLASH_IMAGE_REF } from "./model-ref.js";
+import { resolveExplicitImageOverride } from "./model-ref.js";
 
 function isProviderHttpAuthError(error: unknown): boolean {
   if (isFailoverError(error)) {
@@ -331,8 +331,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     if (!trimmed) {
       return null;
     }
-    const savedFlash = params.capability === "image" && trimmed === GOOGLE_FLASH_IMAGE_REF;
-    if (!useProviderMetadata && !savedFlash) {
+    if (!useProviderMetadata) {
       return params.parseModelRef(raw);
     }
     return resolveCapabilityModelRefForProviders({
@@ -362,9 +361,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
   };
 
   const override =
-    params.capability === "image" && params.modelOverride?.trim() === GOOGLE_FLASH_IMAGE_REF
-      ? params.parseModelRef(params.modelOverride)
-      : resolveCandidate(params.modelOverride, true);
+    resolveExplicitImageOverride(params) ?? resolveCandidate(params.modelOverride, true);
   if (override) {
     return { candidates: [override], add };
   }

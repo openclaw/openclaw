@@ -91,9 +91,26 @@ describe("image-generation runtime", () => {
     },
   );
 
-  it.each([true, false])(
-    "preserves saved Flash destinations with auto fallback %s",
+  it.each([false, true])(
+    "keeps registered saved routes in configured order with auto fallback %s",
     async (autoProviderFallback) => {
+      const fal = "fal/fal-ai/flux/dev";
+      const { run, requests } = imageRuntime(openrouter, { id: "google" }, { id: "fal" });
+      await run({ cfg: imageConfig(flash, [fal]), autoProviderFallback });
+      await run({ cfg: imageConfig("missing/model", [fal, flash]), autoProviderFallback });
+      expect(requests).toMatchObject([
+        { provider: "google", model: "gemini-3.1-flash-image" },
+        { provider: "fal", model: "fal-ai/flux/dev" },
+      ]);
+    },
+  );
+
+  it.each([
+    { autoProviderFallback: false, stable: ["fal", "fal-ai/flux/dev"] },
+    { autoProviderFallback: true, stable: ["openrouter", flash] },
+  ])(
+    "preserves saved Flash primary and fallback routes with auto fallback $autoProviderFallback",
+    async ({ autoProviderFallback, stable }) => {
       const preview = `${flash}-preview`;
       const fal = "fal/fal-ai/flux/dev";
       const { run, requests } = imageRuntime(
@@ -105,8 +122,8 @@ describe("image-generation runtime", () => {
       await run({ cfg: imageConfig(preview, [fal]), autoProviderFallback });
       await run({ cfg: imageConfig("missing/model", [preview, fal]), autoProviderFallback });
       expect(requests.map(({ provider, model }) => [provider, model])).toEqual([
-        ["openrouter", flash],
-        ["openrouter", flash],
+        stable,
+        stable,
         ["fal", "fal-ai/flux/dev"],
         ["fal", "fal-ai/flux/dev"],
       ]);
