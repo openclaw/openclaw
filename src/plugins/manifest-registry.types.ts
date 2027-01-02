@@ -1,4 +1,5 @@
 import type { ThemeDefinition } from "../../packages/gateway-protocol/src/theme.js";
+import type { PluginManifestNotices } from "./manifest-notices.js";
 import type {
   PluginBundleFormat,
   PluginConfigUiHint,
@@ -79,6 +80,7 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   trust?: PluginTrust;
   skills: string[];
   agentSkillsDir?: string;
+  notices?: PluginManifestNotices;
   settingsFiles?: string[];
   hooks: string[];
   origin: PluginOrigin;

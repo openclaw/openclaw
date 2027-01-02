@@ -3,6 +3,7 @@ import {
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { getCurrentPluginMetadataSnapshotState } from "../plugins/current-plugin-metadata-state.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
@@ -16,6 +17,7 @@ import { isProfileInvolvedInSession, isSameNotificationSession } from "./notific
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { pluginNotificationIntent } from "./notification-intent.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
+import { createPluginNotices, PLUGIN_SETUP_NOTICE_KEY } from "./plugin-notices.js";
 import { createPluginNotifications } from "./plugin-notifications.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
 import { hasEventScope, resolveBroadcastSessionScope } from "./server-broadcast-scopes.js";
@@ -232,6 +234,7 @@ export function createGatewayConnectionState(params: {
     onBroadcast: (event, payload, opts) => {
       if (event === "plugins.changed" || event === "plugins.controlUi.changed") {
         pluginNotifications.refreshViews();
+        void pluginNotices.announce();
       }
       return notifications.handleEvent(
         event,
@@ -312,6 +315,33 @@ export function createGatewayConnectionState(params: {
     resolveAgentId: ({ sessionKey, agentId }) =>
       resolveSessionEventAgentScope(loadRuntimeConfig(), sessionKey, agentId)?.[1] ?? agentId,
     onAlert: (alert) => notifications.deliver(pluginNotificationIntent(alert)),
+    onClearMissing: (pluginId, key) => {
+      if (key === PLUGIN_SETUP_NOTICE_KEY) {
+        pluginNotices.setupCleared(pluginId);
+      }
+    },
+  });
+  const pluginNotices = createPluginNotices({
+    readSources: () => {
+      const manifests = getCurrentPluginMetadataSnapshotState().snapshot?.byPluginId;
+      const registry = getActivePluginRegistry();
+      if (!manifests || !registry) {
+        return undefined;
+      }
+      const active = new Set(
+        registry.plugins.flatMap((plugin) =>
+          plugin.enabled && plugin.status === "loaded" ? [plugin.id] : [],
+        ),
+      );
+      return [...manifests.values()].map((manifest) => ({
+        id: manifest.id,
+        version: manifest.packageVersion ?? manifest.version ?? "",
+        bundled: manifest.origin === "bundled",
+        active: active.has(manifest.id),
+        notices: manifest.notices,
+      }));
+    },
+    publish: pluginNotifications.publish,
   });
   const agentRunSeq = new Map<string, number>();
   const dedupe = new Map<string, import("./server-shared.js").DedupeEntry>();
@@ -394,7 +424,12 @@ export function createGatewayConnectionState(params: {
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),
     mentionInbox,
-    pluginNotifications,
+    pluginNotifications: {
+      ...pluginNotifications,
+      dispose: async () => {
+        await Promise.all([pluginNotices.dispose(), pluginNotifications.dispose()]);
+      },
+    },
     isConnectionActive,
     ...gatewayBroadcaster,
     agentRunSeq,

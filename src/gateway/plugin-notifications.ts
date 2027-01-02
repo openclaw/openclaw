@@ -21,6 +21,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { mentionPluginPage } from "./mention-inbox-store.js";
 import { ADMIN_SCOPE, isOperatorScope, READ_SCOPE, type OperatorScope } from "./operator-scopes.js";
+import { forgetPluginNotices } from "./plugin-notices.js";
 import type {
   PluginNotificationPublishResult,
   readPluginNotificationRows,
@@ -103,6 +104,7 @@ export type PluginNotificationsOptions = {
   isSameSession: (audience: SessionReference, changed: SessionReference) => boolean;
   resolveAgentId: (session: SessionReference) => string | undefined;
   onAlert?: (alert: PluginNotificationAlert) => void;
+  onClearMissing?: (pluginId: string, key: string) => void;
   now?: () => number;
 };
 
@@ -175,6 +177,8 @@ export async function clearRemovedPluginNotifications(
       state.assertCurrent,
     );
   }
+  state.assertCurrent();
+  await forgetPluginNotices(pluginIds, { env: state.env, path: state.databasePath });
 }
 
 export function createPluginNotifications(options: PluginNotificationsOptions) {
@@ -474,6 +478,9 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
         (row) => row.pluginId === pluginId && (key === undefined || row.key === key),
       );
       if (!stored) {
+        if (key !== undefined) {
+          options.onClearMissing?.(pluginId, key);
+        }
         return;
       }
       await write<void>(

@@ -24,6 +24,7 @@ import * as capabilityNormalizers from "./manifest-capability-normalizers.js";
 import { normalizeManifestCommandAliases } from "./manifest-command-aliases.js";
 import { normalizeConfigGroups } from "./manifest-config-groups.js";
 import * as modelProviderNormalizers from "./manifest-model-provider-normalizers.js";
+import { validatePluginManifestNotices } from "./manifest-notices.js";
 import { normalizeManifestPlatforms } from "./manifest-platforms.js";
 import * as setupNormalizers from "./manifest-setup-normalizers.js";
 import { normalizeManifestThemes } from "./manifest-themes.js";
@@ -538,6 +539,7 @@ export function loadPluginManifest(
   }
   const uiCapabilities = validatePluginUiCapabilities(raw.uiCapabilities);
   const recommendedPrompts = validatePluginRecommendedPrompts(raw.recommendedPrompts);
+  const notices = validatePluginManifestNotices(raw.notices);
   const recipes = capabilityNormalizers.validatePluginManifestRecipes(raw.recipes);
   const controlUiResult = loadPluginControlUiDeclaration({
     rootDir,
@@ -574,6 +576,9 @@ export function loadPluginManifest(
       `ignoring invalid plugin manifest recommendedPrompts: ${recommendedPrompts.error}`,
     );
   }
+  if (!notices.ok) {
+    warnings.push(`ignoring invalid plugin manifest notices: ${notices.error}`);
+  }
   if (!recipes.ok) {
     warnings.push(`ignoring invalid plugin manifest recipes: ${recipes.error}`);
   }
@@ -591,6 +596,7 @@ export function loadPluginManifest(
       ...(recommendedPrompts.ok && recommendedPrompts.recommendedPrompts !== undefined
         ? { recommendedPrompts: recommendedPrompts.recommendedPrompts }
         : {}),
+      ...(notices.ok && notices.notices ? { notices: notices.notices } : {}),
       ...(recipes.ok && recipes.recipes !== undefined ? { recipes: recipes.recipes } : {}),
       themes: themesResult.themes,
       mcpServers: capabilityNormalizers.normalizeManifestMcpServers(raw.mcpServers),
