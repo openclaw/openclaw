@@ -225,6 +225,12 @@ Good to know:
 - **Cell output:** `output` and the final value share `maxOutputBytes`. Larger output is shortened and
   has `truncated: true`, with a `prefix`, a `suffix`, and `omittedBytes`. The cell still counts as
   successful. Long errors end with `[error truncated]`.
+- **Interactive cells also hit the model limit:** an interactive cell's output comes back as a tool
+  result, so it is capped by the model's [Large tool results](/tools#large-tool-results) budget
+  (16,000 characters below 100,000 context tokens, 32,000 from 100,000, and at most 64,000 from
+  200,000). Whichever limit is smaller wins, so raising `maxOutputBytes` past that budget does not
+  make interactive output longer. Headless cells have no model context window and use
+  `maxOutputBytes` alone.
 - **Large final values:** an interactive cell saves a large object or array automatically and returns
   `value: { truncated: true, reference, guidance }`. Load it in a later cell; see
   [Reuse data across cells](/tools/code-mode/quickstart#reuse-data-across-cells).
