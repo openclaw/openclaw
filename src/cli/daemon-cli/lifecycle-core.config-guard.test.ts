@@ -108,6 +108,9 @@ it("restarts the recorded service and warns without repairing from invalid confi
   expect(service.restart).toHaveBeenCalledWith(
     expect.objectContaining({ preserveDefinition: true }),
   );
+  expect(service.restart).not.toHaveBeenCalledWith(
+    expect.objectContaining({ preserveAutoStart: true }),
+  );
   expect(repairLoadedService).not.toHaveBeenCalled();
   expect(loadConfig).not.toHaveBeenCalled();
   expect(postRestartCheck).toHaveBeenCalledWith(
@@ -118,6 +121,18 @@ it("restarts the recorded service and warns without repairing from invalid confi
     }),
   );
   expectWarning("restarted", "openclaw doctor --fix");
+});
+
+it("keeps an explicit login policy when invalid config also preserves the definition", async () => {
+  setInvalidConfig("agents.defaults.pdfModel");
+  await runServiceRestart({
+    ...createServiceRunArgs(),
+    opts: { json: true, preserveDefinition: true },
+    preserveAutoStart: true,
+  });
+  expect(service.restart).toHaveBeenCalledWith(
+    expect.objectContaining({ preserveDefinition: true, preserveAutoStart: true }),
+  );
 });
 
 it("restarts the recorded service when config was written by a newer binary", async () => {
