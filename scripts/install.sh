@@ -222,31 +222,8 @@ needs_stdin_isolation() {
     [[ ! -t 0 ]] || [[ "${NO_PROMPT:-0}" == "1" ]]
 }
 
-has_controlling_tty() {
-    if [[ ! -r /dev/tty || ! -w /dev/tty ]]; then
-        return 1
-    fi
-    if ! { : </dev/tty; } 2>/dev/null; then
-        return 1
-    fi
-    return 0
-}
-
 has_visible_prompt_output() {
     [[ -t 1 ]]
-}
-
-
-
-
-controlling_tty_path() {
-    local name=""
-    name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
-    if [[ -n "$name" && -c "/dev/$name" && -r "/dev/$name" && -w "/dev/$name" ]]; then
-        echo "/dev/$name"
-    else
-        echo "/dev/tty"
-    fi
 }
 
 resolve_subprocess_stdin_path() {
