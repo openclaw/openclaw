@@ -318,13 +318,17 @@ describe("question response custody through reply adoption", () => {
             const errorMessage =
               confirmation === "backend-error"
                 ? "backend failed after accepting input"
-                : confirmation === "disk-full"
-                  ? "steered CLI user turn was not settled: database or disk is full"
-                  : "transcript confirmation lost";
+                : "transcript confirmation lost";
             if (confirmation === "backend-error") {
               delivery.reject(new Error("backend failed after accepting input"));
             } else {
-              delivery.resolve({ transcriptCommit: "unconfirmed", errorMessage });
+              delivery.resolve({
+                transcriptCommit: "unconfirmed",
+                errorMessage,
+                ...(confirmation === "disk-full"
+                  ? { cause: Object.assign(new Error("write failed"), { code: "ENOSPC" }) }
+                  : {}),
+              });
             }
             const result = await adoption;
             expect(state.admission).toEqual({
