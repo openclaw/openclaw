@@ -812,6 +812,49 @@ describe("ordinary session event execution", () => {
   });
 
   const declared = ["openai/gpt-5.4"];
+  it.each([
+    { label: "chat", sessionKey: "agent:main:main", expected: declared },
+    { label: "empty list", sessionKey: "agent:main:main", empty: true, expected: [] },
+    { label: "locked", sessionKey: "agent:main:main", locked: true, expected: [] },
+    { label: "visible child", sessionKey: "agent:main:task:child", spawned: true, expected: [] },
+    { label: "legacy hidden child", sessionKey: "agent:main:subagent:child", expected: [] },
+    { label: "exec stall", sessionKey: "agent:main:main", stall: true, expected: [] },
+    { label: "MCP completion", sessionKey: "agent:main:main", mcp: true, expected: [] },
+    { label: "scheduled completion", sessionKey: "agent:main:main", scheduled: true, expected: [] },
+    { label: "other event", sessionKey: "agent:main:main", otherEvent: true, expected: [] },
+  ])("keeps the selected model policy on completion: $label", async (testCase) => {
+    const { resolveModelFallbackOptions } = await import("./agent-runner-run-params.js");
+    const followupRun = createFollowupRun({
+      sessionKey: testCase.sessionKey,
+      provider: "selected",
+      model: "model",
+      hasSessionModelOverride: true,
+      modelOverrideSource: "user",
+      modelSelectionLocked: "locked" in testCase,
+      subagentSpawnLineage: "spawned" in testCase,
+      inputProvenance: {
+        kind: "internal_system",
+        sourceTool: "otherEvent" in testCase ? "plugin" : "exec",
+        mcpTask: "mcp" in testCase ? true : undefined,
+      },
+      internalEventExecution: {
+        ...createEventExecution(),
+        execCompletion: "stall" in testCase || "otherEvent" in testCase ? undefined : true,
+        scheduledOrigin: "scheduled" in testCase ? true : undefined,
+      },
+      config: {
+        agents: {
+          defaults: {
+            model: { primary: "primary/model", fallbacks: "empty" in testCase ? [] : declared },
+          },
+        },
+      },
+    });
+    expect(resolveModelFallbackOptions(followupRun.run).fallbacksOverride).toEqual(
+      testCase.expected,
+    );
+  });
+
   it.for([
     { label: "declared fallback", fallbacks: declared, locked: false, expected: declared },
     { label: "explicit empty fallback", fallbacks: [], locked: false, expected: [] },
