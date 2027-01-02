@@ -960,6 +960,21 @@ it("prefers an explicit profile comparison base over a different CI checkout bas
   ).toEqual(["exec", "node", "scripts/check-model-profiles-lint.mts", "--base", "requested"]);
 });
 
+it("preserves merge-base ancestry even when an explicit ref matches the checkout ref", () => {
+  const base = "origin/main";
+  const plan = createChangedCheckPlan(detectChangedLanes([family]), {
+    base,
+    env: { CHECKOUT_BASE_SHA: base },
+  });
+  expect(plan.commands.find(({ name }) => name === "model profile lint")?.args).toEqual([
+    "exec",
+    "node",
+    "scripts/check-model-profiles-lint.mts",
+    "--base",
+    base,
+  ]);
+});
+
 it("runs the profile guard once in changed, hosted central and full lint plans", () => {
   const changed = detectChangedLanes([family]);
   const scopeOnly = detectChangedLanes(["scripts/lib/model-profile-scope.mjs"]);
@@ -1007,7 +1022,7 @@ it("runs the profile guard once in changed, hosted central and full lint plans",
     [...guard, "--staged"],
   ]);
   expect(lint(createChangedCheckPlan(changed, { ...delegated, base: "prepared" }))).toEqual([
-    [...guard, "--base", "prepared", "--no-merge-base"],
+    [...guard, "--base", "prepared"],
   ]);
   expect(lint(createChangedCheckPlan(full, { env: {} }))).toEqual([["lint"]]);
 });

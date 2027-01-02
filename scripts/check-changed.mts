@@ -512,9 +512,7 @@ export function createChangedCheckPlan(
     "exec",
     "node",
     "scripts/check-model-profiles-lint.mts",
-    ...(options.base && !options.staged && options.base !== baseEnv.CHECKOUT_BASE_SHA
-      ? ["--base", options.base]
-      : ratchetArgs),
+    ...(options.base && !options.staged ? ["--base", options.base] : ratchetArgs),
   ];
   const cwd = process.cwd();
   const lanes = result.lanes;
