@@ -2074,8 +2074,6 @@ describe("check-workflows", () => {
           const broken = path.join(tools, "python");
           symlinkSync("gone", broken);
           expect(overrides(nodeHook)).toBe(warmed);
-          // The same checkout must still qualify every active hook and all
-          // tracked content, even when the directory resembles an installation.
           companion.hooks.push({ id: "lint-other" });
           expect(run()).toMatch(/^private /u);
           const tracked = path.join(environment, "tracked");
@@ -2092,6 +2090,17 @@ describe("check-workflows", () => {
           writeFileSync(companionState, JSON.stringify({ additional_dependencies: extraDeps }));
           expect(overrides(nodeHook)).toBe(warmed);
           rmSync(broken);
+          const goHook = { language: "golang" };
+          const otherGo = path.join(installation, "golangenv-default");
+          mkdirSync(otherGo, { mode: 0o700 });
+          symlinkSync("gone", path.join(otherGo, "unrelated"));
+          expect(overrides(goHook)).toMatch(/^private /u);
+          writeFileSync(
+            path.join(otherGo, ".install_state_v1"),
+            JSON.stringify({ additional_dependencies: extraDeps }),
+          );
+          expect(overrides(goHook)).toBe(warmed);
+          rmSync(otherGo, { recursive: true });
           const pinned = { language: "node", language_version: "22.14.0" };
           expect(overrides(pinned)).toMatch(/^private /u);
           nodeDefault = "system";
@@ -2136,6 +2145,14 @@ describe("check-workflows", () => {
           symlinkSync(path.join(caller, "removed"), path.join(stale, "python"));
           expect(overrides({ language_version: "python3.14" })).toBe(warmed);
           expect(overrides({ language_version: "python3.13" })).toMatch(/^private /u);
+          const unrelated = path.join(stale, "..", "unexpected");
+          symlinkSync("gone", unrelated);
+          expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);
+          rmSync(unrelated);
+          writeFileSync(unrelated, "");
+          chmodSync(unrelated, 0o770);
+          expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);
+          rmSync(unrelated);
           pythonDefault = "python3.14";
           expect(overrides({})).toBe(warmed);
           pythonDefault = undefined;

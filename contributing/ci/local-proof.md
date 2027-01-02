@@ -489,9 +489,11 @@ verifies the checkout and every installation selected for this run. An unused
 Python environment with a missing interpreter leaves the selected Node hook usable.
 [Pinned remote hooks also share checkouts](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L171-L201).
 The checker inspects files tracked in the commit or the index. To skip an unused
-installation of another language, it also verifies the installation marker
-against the checkout's ordered dependencies. Pre-commit can install missing
-environments in the same protected store.
+installation it also verifies the installation marker against the checkout's
+ordered dependencies. An interrupted installation of a different version may
+leave a dangling link in its executable directory. The checker still inspects
+the rest of that tree. Pre-commit can install missing environments in the same
+protected store.
 
 When checking a pre-commit installation, the checker waits up to 250 ms for
 the cache index lock and 5 seconds for each Python or Cargo version probe. To set both

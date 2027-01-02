@@ -1140,8 +1140,6 @@ function protectedVenvLink(checkout: string, file: string) {
   return false;
 }
 
-// pre-commit checks the first executable's PATH spelling, including shims and
-// home-relative paths. Resolving symlinks here can select a different install.
 function systemToolVersion(...commands: string[]) {
   const home = userHome();
   if (!home || !isAbsolute(home)) {
@@ -1207,8 +1205,6 @@ function defaultHookVersion(language: string, python: PreCommitPlan["defaultPyth
     case "ruby":
       return systemToolVersion("ruby", "gem");
     case "rust": {
-      // A rustup shim can exist without a toolchain. Match the runner's probe
-      // outside the checkout so a local toolchain file cannot select it.
       const probe = spawnSync("cargo", ["--version"], {
         cwd: "/",
         stdio: "ignore",
@@ -1238,7 +1234,7 @@ function isHookEnvironment(name: string, prefix: string) {
   return name.length > prefix.length && name.startsWith(prefix);
 }
 
-function inactiveHookDirectory(
+function isInactiveHookSibling(
   root: string,
   name: string,
   selection: ReturnType<typeof hookEnvironment>,
@@ -1249,12 +1245,6 @@ function inactiveHookDirectory(
   }
   if (selection.local) {
     return true;
-  }
-  // A remote repository can ship a directory with an environment-like name.
-  // Only ignore siblings outside both the recorded commit and the current index.
-  // Other languages must also carry this checkout's installation receipt.
-  if (!sameLanguage && !completedHook(join(root, name), root, "execute", selection.dependencies)) {
-    return false;
   }
   const tracked = hookGit(root, [
     "--literal-pathspecs",
@@ -1269,6 +1259,7 @@ function inactiveHookDirectory(
 }
 
 function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnvironment> | "all") {
+  const interruptedBins = new Set<string>();
   const pending = [dir];
   while (pending.length > 0) {
     const file = pending.pop()!;
@@ -1276,7 +1267,9 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
     if (
       environment &&
       stat?.isSymbolicLink() &&
-      (protectedVenvLink(dir, file) || protectedNodeBinLink(dir, file))
+      ((interruptedBins.has(dirname(file)) && !statSync(file, { throwIfNoEntry: false })) ||
+        protectedVenvLink(dir, file) ||
+        protectedNodeBinLink(dir, file))
     ) {
       continue;
     }
@@ -1299,8 +1292,16 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
           if (!entry.isDirectory() && (environment.local || name === environment.name)) {
             return false;
           }
-          if (entry.isDirectory() && inactiveHookDirectory(dir, name, environment)) {
-            continue;
+          if (entry.isDirectory() && isInactiveHookSibling(dir, name, environment)) {
+            if (
+              environment.local ||
+              completedHook(child, dir, "execute", environment.dependencies)
+            ) {
+              continue;
+            }
+            if (isHookEnvironment(name, environment.prefix) && !hasHookInstallation(child)) {
+              interruptedBins.add(join(child, process.platform === "win32" ? "Scripts" : "bin"));
+            }
           }
         }
         pending.push(child);
