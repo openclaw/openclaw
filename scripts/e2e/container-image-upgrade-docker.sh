@@ -57,6 +57,7 @@ trap 'exit 129' HUP
 docker_e2e_build_or_reuse "$IMAGE_NAME" container-image-upgrade "$SOURCE_ROOT/Dockerfile" "$SOURCE_ROOT"
 docker_e2e_docker_cmd image inspect "$IMAGE_NAME" >"$ARTIFACTS/image.json"
 node "$ROOT_DIR/scripts/e2e/lib/container-image-upgrade/assert-launch.mjs" "$ARTIFACTS/image.json"
+node "$ROOT_DIR/scripts/e2e/lib/container-image-upgrade/setup-auth.mjs" "$ROOT_DIR" "$IMAGE_NAME"
 IMAGE_ID="$(docker_e2e_docker_cmd image inspect -f '{{.Id}}' "$IMAGE_NAME")"
 
 for cell in default compose unsafe; do

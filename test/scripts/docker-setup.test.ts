@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { parseEnv } from "node:util";
@@ -69,10 +69,21 @@ if [[ "\${1:-}" == "run" ]]; then
     [[ "\${args[$i]}" == "--entrypoint" && "\${args[$((i + 1))]}" == "node" ]] || continue
     for ((j = i + 2; j + 1 < \${#args[@]}; j++)); do
       [[ "\${args[$j]}" == "-e" ]] || continue
-      exec node -e "\${args[$((j + 1))]}" "\${args[@]:$((j + 2))}"
+      if [[ "\${args[$((j + 2))]:-}" == "/run/openclaw-setup-config.json" ]]; then
+        args[$((j + 2))]="\${DOCKER_STUB_BIND_CONFIG:-$OPENCLAW_CONFIG_DIR/openclaw.json}"
+        if [[ -n "\${DOCKER_STUB_READER_INPUT:-}" ]]; then
+          cat >"$DOCKER_STUB_READER_INPUT"
+          exec <"$DOCKER_STUB_READER_INPUT"
+        fi
+      fi
+      exec "$DOCKER_STUB_NODE" -e "\${args[$((j + 1))]}" "\${args[@]:$((j + 2))}"
     done
   done
   exit 0
+fi
+if [[ "\${1:-}" == "compose" && "$*" == *" config --format json" ]]; then
+  echo "compose dotenv" >>"$log"
+  exec "$DOCKER_STUB_NODE" -e 'const fs = require("node:fs"); const {parseEnv} = require("node:util"); const token = parseEnv(fs.readFileSync(process.argv[1], "utf8")).OPENCLAW_GATEWAY_TOKEN ?? ""; process.stdout.write(JSON.stringify({services:{token:{environment:{OPENCLAW_GATEWAY_TOKEN:token}}}}));' "$3"
 fi
 if [[ "\${1:-}" == "compose" ]]; then
   echo "compose $*" >>"$log"
@@ -80,8 +91,15 @@ if [[ "\${1:-}" == "compose" ]]; then
     "$*" == *" exec -T openclaw-gateway node dist/docker-healthcheck.js" ]]; then
     exec cat >"$DOCKER_STUB_HEALTH_PROBE_STDIN_LOG"
   fi
+  if [[ "$*" == *"--user root --entrypoint sh openclaw-gateway"* && -n "\${DOCKER_STUB_REPAIR_MODE:-}" ]]; then
+    "$DOCKER_STUB_NODE" -e 'require("node:fs").chmodSync(process.argv[1], parseInt(process.argv[2], 8))' "$OPENCLAW_CONFIG_DIR/openclaw.json" "$DOCKER_STUB_REPAIR_MODE"
+  fi
   empty_json='{}'
   case "$*" in
+    *"--input-type=module --eval"*)
+      if [[ -n "\${DOCKER_STUB_AUTH_OVERLAY:-}" ]]; then cat >"$DOCKER_STUB_AUTH_OVERLAY"; fi
+      printf '%s\\n' "\${DOCKER_STUB_GATEWAY_AUTH_MODE-unconfigured}"
+      exit "\${DOCKER_STUB_GATEWAY_AUTH_EXIT:-0}" ;;
     *"dist/index.js onboard --help"*) printf '%s\n' "${supportsDisplayBind ? "--gateway-bind-display" : "Usage: onboard"}"; exit 0 ;;
     *"config get agents.defaults.sandbox.mode"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_MODE:-}"; exit 0 ;;
     *"config get tools.sandbox.tools --json"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_TOOLS_JSON:-$empty_json}"; exit 0 ;;
@@ -93,7 +111,7 @@ if [[ "\${1:-}" == "compose" ]]; then
       "\${args[$((i + 1))]}" == "node" &&
       "\${args[$((i + 2))]}" == "openclaw-gateway" &&
       "\${args[$((i + 3))]}" == "-e" ]] || continue
-    exec node -e "\${args[$((i + 4))]}" "\${args[@]:$((i + 5))}"
+    exec "$DOCKER_STUB_NODE" -e "\${args[$((i + 4))]}" "\${args[@]:$((i + 5))}"
   done
   exit 0
 fi
@@ -219,6 +237,7 @@ function runDockerSetup(
       LC_ALL: process.env.LC_ALL,
       TMPDIR: process.env.TMPDIR,
       DOCKER_STUB_LOG: sandbox.logPath,
+      DOCKER_STUB_NODE: process.execPath,
       OPENCLAW_GATEWAY_TOKEN: "test-token",
       OPENCLAW_CONFIG_DIR: join(sandbox.rootDir, "config"),
       OPENCLAW_WORKSPACE_DIR: join(sandbox.rootDir, "openclaw"),
@@ -239,6 +258,20 @@ describe("scripts/docker/setup.sh", () => {
   const dockerImage = (image: string) => ({ docker: { image } });
   const browserSettings = (image: string) => ({ browser: { enabled: true, image } });
   const sandboxEntry = (value: object) => ({ sandbox: value });
+
+  const hostChecksum = process.platform === "darwin" ? "shasum" : "sha256sum";
+
+  async function dockerOnlyHost() {
+    for (const [dir, names] of [
+      ["/bin", ["bash", "cat", "mkdir", "mv", "rm"]],
+      ["/usr/bin", ["dirname", "grep", "mktemp", "od", "tr", hostChecksum]],
+    ] as const) {
+      for (const name of names) {
+        await symlink(join(dir, name), join(sandbox.binDir, name));
+      }
+    }
+    return { PATH: sandbox.binDir, HOME: sandbox.rootDir, OPENCLAW_GATEWAY_TOKEN: undefined };
+  }
 
   async function failGatewayHealth() {
     const clockPath = path("health-clock.sh");
@@ -416,7 +449,7 @@ describe("scripts/docker/setup.sh", () => {
     expect(result.status).toBe(0);
     const envFile = await read(".env");
     for (const [key, value] of Object.entries(overrides)) {
-      expect(envFile).toContain(`${key}=${value}`);
+      expect(parseEnv(envFile)[key]).toBe(value);
     }
   });
 
@@ -427,7 +460,7 @@ describe("scripts/docker/setup.sh", () => {
     });
     expect(result.status).toBe(0);
     const envFile = await read(".env");
-    expect(envFile).toContain(`OPENCLAW_IMAGE_APT_PACKAGES=${packages}`);
+    expect(parseEnv(envFile).OPENCLAW_IMAGE_APT_PACKAGES).toBe(packages);
     expect(envFile).not.toContain("OPENCLAW_DOCKER_APT_PACKAGES");
     expect(log).toContain(`--build-arg OPENCLAW_IMAGE_APT_PACKAGES=${packages}`);
     expect(log).not.toMatch(/--build-arg OPENCLAW_IMAGE_APT_PACKAGES=curl wget(?! httpie)/);
@@ -660,6 +693,281 @@ describe("scripts/docker/setup.sh", () => {
       expect(envFile).not.toContain("\r");
       expect(result.stderr).toBe("");
     }
+  });
+
+  it.each([
+    { offline: true, hostReader: "missing" },
+    { offline: false, hostReader: "failing" },
+  ])(
+    "reuses config before dotenv with a $hostReader host reader",
+    async ({ offline, hostReader }) => {
+      const host = await dockerOnlyHost();
+      if (hostReader === "failing") {
+        await symlink("/usr/bin/false", path("bin", "node"));
+      }
+      const image = "example.test/openclaw:fixture";
+      const token = "config=NaN=-Infinity";
+      await mkdir(path("config"));
+      const gateway = JSON.stringify({ auth: { token: `\t${token}\u0085` } });
+      await writeFile(
+        path("config", "openclaw.json"),
+        `{"numbers":[NaN,Infinity,-Infinity],"gateway":${gateway}}`,
+      );
+      await writeFile(path(".env"), "OPENCLAW_GATEWAY_TOKEN=saved-fixture\n");
+
+      const { result, log, lines } = await runLoggedSetup(
+        { ...host, OPENCLAW_IMAGE: image, DOCKER_STUB_READER_INPUT: path("reader-input") },
+        offline ? ["--offline"] : [],
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN === token).toBe(true);
+      expect(`${result.stdout}${result.stderr}${log}`.includes(token)).toBe(false);
+      const preparing = (line: string) => line.startsWith(offline ? "image inspect " : "pull ");
+      expect(lines.filter(preparing)).toHaveLength(1);
+      const reader = lines.findIndex((line) => line.includes(`--entrypoint node ${image}`));
+      expect(reader).toBeGreaterThan(lines.findIndex(preparing));
+      expect(reader).toBeGreaterThan(
+        lines.findIndex((line) => line.includes("--user root --entrypoint sh")),
+      );
+      expect(lines[reader]).toContain("--rm -i --pull never --network none --log-driver none");
+      expect(lines[reader]).toContain("dst=/run/openclaw-setup-config.json,readonly");
+      expect(/^[a-f0-9]{64}$/u.test(await read("reader-input"))).toBe(true);
+      if (offline) {
+        expect(log).not.toMatch(/^(pull|build) /m);
+      }
+    },
+  );
+
+  it("reuses a readable JSON5 token before the saved token on upgrade", async () => {
+    const token = "json5-fixture-token";
+    await mkdir(path("config"));
+    await writeFile(path("config", "openclaw.json"), `{gateway:{auth:{token:'${token}',},},}`);
+    await writeFile(path(".env"), "OPENCLAW_GATEWAY_TOKEN=older-fixture\n");
+    const { result, log } = await runLoggedSetup(
+      {
+        OPENCLAW_GATEWAY_TOKEN: undefined,
+        OPENCLAW_SKIP_ONBOARDING: "1",
+        // The Docker stub executes the image reader from the temporary setup directory.
+        NODE_PATH: join(repoRoot, "node_modules"),
+      },
+      ["--offline"],
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN === token).toBe(true);
+    expect(log).toContain("dst=/run/openclaw-setup-config.json,readonly");
+    expect(`${result.stdout}${result.stderr}${log}`.includes(token)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "repairs mounts before using a saved token when the host still cannot read the config",
+    async () => {
+      const host = await dockerOnlyHost();
+      await mkdir(path("config"));
+      await writeFile(path("config", "openclaw.json"), "{}", { mode: 0 });
+      const missing = await runLoggedSetup(host, ["--offline"]);
+      expect(missing.result.status).not.toBe(0);
+      expect(missing.result.stderr).toContain("no saved gateway token");
+      expect(missing.log).toContain("image inspect");
+      expect(missing.log).toContain("--user root --entrypoint sh");
+      await expectMissingPath(path(".env"));
+
+      await writeFile(path(".env"), "OPENCLAW_GATEWAY_TOKEN=saved-fixture\n");
+      const rerun = await runLoggedSetup(host, ["--offline"]);
+      expect(rerun.result.status, rerun.result.stderr).toBe(0);
+      expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN).toBe("saved-fixture");
+      expect(rerun.result.stdout).toContain("Loaded saved gateway token from");
+      expect(rerun.log).not.toContain("/run/openclaw-setup-config.json");
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    ["password", "0", true, "lan"],
+    ["unconfigured", "0", true, "lan"],
+    ["none", "0", true, "loopback"],
+    ["none", "0", false, "lan"],
+    ["token", "0", false, "lan"],
+    ["", "0", false, "lan"],
+    ["password", "1", false, "lan"],
+  ] as const)(
+    "checks mounted auth mode %j (exit %s, starts %s, bind %s) on upgrade",
+    async (mode, exit, starts, bind) => {
+      const host = await dockerOnlyHost();
+      await mkdir(path("config"));
+      await writeFile(path("config", "openclaw.json"), "{}", { mode: 0 });
+      const initial = "EXISTING_FIXTURE_SETTING=1\n";
+      await writeFile(path(".env"), initial);
+      const oldOverlay = "services: {}\n";
+      await writeFile(path("docker-compose.extra.yml"), oldOverlay);
+      const setupEnv = {
+        ...host,
+        OPENCLAW_SKIP_ONBOARDING: "1",
+        OPENCLAW_HOME_VOLUME: "upgraded-home",
+        OPENCLAW_GATEWAY_BIND: bind,
+        DOCKER_STUB_AUTH_OVERLAY: path("probe.yml"),
+        DOCKER_STUB_GATEWAY_AUTH_MODE: mode,
+        DOCKER_STUB_GATEWAY_AUTH_EXIT: exit,
+      };
+      const { result, log, lines } = await runLoggedSetup(setupEnv, ["--offline"]);
+      const isProbe = (line: string) => line.includes("--input-type=module --eval");
+      const isRepair = (line: string) =>
+        line.includes("--user root --entrypoint sh openclaw-gateway");
+      const probes = lines.filter(isProbe);
+      expect(lines.filter(isRepair)).toHaveLength(1);
+      expect(probes).toHaveLength(1);
+      expect(lines.findIndex(isRepair)).toBeLessThan(lines.findIndex(isProbe));
+      expect(probes[0]).toContain("--entrypoint node openclaw-gateway");
+      expect(probes[0]).toContain("-f - run");
+      const proposedOverlay = await read("probe.yml");
+      expect(proposedOverlay).toContain("upgraded-home:/home/node");
+      expect(probes[0]).not.toContain("--user");
+      expect(log).toContain("readConfigFileSnapshot({ observe: false })");
+      expect(log).not.toContain("/run/openclaw-setup-config.json");
+      expect(log).not.toContain("dist/index.js onboard");
+      expect(lines.some(isGatewayStartLine)).toBe(starts);
+      if (starts) {
+        expect(result.status, result.stderr).toBe(0);
+        const token = parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN;
+        if (mode === "unconfigured" || mode === "none") {
+          expect(/^[a-f0-9]{64}$/u.test(token ?? "")).toBe(true);
+        } else {
+          expect(token).toBe("");
+          expect(result.stdout).toContain("Using password authentication");
+          expect(result.stdout).not.toContain("gateway health --token");
+        }
+        expect(proposedOverlay).toContain("driver: none");
+        expect(await read("docker-compose.extra.yml")).not.toContain("logging:");
+        expect(await read("docker-compose.extra.yml")).toContain("upgraded-home:/home/node");
+      } else {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("Cannot confirm authentication");
+        expect(await read(".env")).toBe(initial);
+        expect(await read("docker-compose.extra.yml")).toBe(oldOverlay);
+        // The real ownership repair can make this same file readable on the next invocation.
+        await chmod(path("config", "openclaw.json"), 0o600);
+        const retry = await runLoggedSetup(setupEnv, ["--offline"]);
+        expect(retry.result.status).not.toBe(0);
+        expect(retry.result.stderr).toContain("Cannot confirm authentication");
+        expect(await read(".env")).toBe(initial);
+        expect(await read("docker-compose.extra.yml")).toBe(oldOverlay);
+      }
+    },
+  );
+
+  it.each(["", "1"])(
+    "uses a mounted literal token after permission repair (skip=%j)",
+    async (skip) => {
+      await mkdir(path("config"));
+      await writeFile(path("config", "openclaw.json"), "{}");
+      const { result, log } = await runLoggedSetup(
+        {
+          OPENCLAW_GATEWAY_TOKEN: undefined,
+          OPENCLAW_SKIP_ONBOARDING: skip,
+          DOCKER_STUB_GATEWAY_AUTH_MODE: "token\nmounted-fixture",
+        },
+        ["--offline"],
+      );
+      expect(result.status, result.stderr).toBe(0);
+      if (skip) {
+        expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN).toBe("mounted-fixture");
+      } else {
+        expect(log).toContain("dist/index.js onboard --mode");
+      }
+      expect(log.indexOf("--user root --entrypoint sh")).toBeLessThan(
+        log.indexOf("--entrypoint node"),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["", "1"])(
+    "retains admitted file bytes when permission repair removes host read access (skip=%j)",
+    async (skip) => {
+      const host = await dockerOnlyHost();
+      await mkdir(path("config"));
+      const bytes = JSON.stringify({ gateway: { auth: { token: "retained-fixture" } } });
+      await writeFile(path("config", "openclaw.json"), bytes);
+      await writeFile(path("mounted-copy.json"), bytes);
+      const { result, log } = await runLoggedSetup(
+        {
+          ...host,
+          OPENCLAW_SKIP_ONBOARDING: skip,
+          DOCKER_STUB_REPAIR_MODE: "000",
+          DOCKER_STUB_BIND_CONFIG: path("mounted-copy.json"),
+        },
+        ["--offline"],
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect((await stat(path("config", "openclaw.json"))).mode & 0o777).toBe(0);
+      expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN).toBe("retained-fixture");
+      expect(log.includes("dist/index.js onboard --mode")).toBe(!skip);
+    },
+  );
+
+  it.each(["different bind", "unavailable checksum"])("preserves dotenv on %s", async (reason) => {
+    const host = {
+      ...(await dockerOnlyHost()),
+      DOCKER_STUB_BIND_CONFIG: path("other-config.json"),
+    };
+    await writeFile(
+      path("other-config.json"),
+      JSON.stringify({ gateway: { auth: { token: "other-fixture" } } }),
+    );
+    if (reason === "unavailable checksum") {
+      await rm(path("bin", hostChecksum));
+    }
+    await mkdir(path("config"));
+    await writeFile(
+      path("config", "openclaw.json"),
+      JSON.stringify({ gateway: { auth: { token: "config-fixture" } } }),
+    );
+    const explicit = runDockerSetup(
+      sandbox,
+      { ...host, OPENCLAW_GATEWAY_TOKEN: "explicit-fixture" },
+      ["--offline"],
+    );
+    expect(explicit.status, explicit.stderr).toBe(0);
+    const saved = await read(".env");
+    expect(parseEnv(saved).OPENCLAW_GATEWAY_TOKEN).toBe("explicit-fixture");
+    const refused = await runLoggedSetup(host, ["--offline"]);
+    expect(refused.result.status).not.toBe(0);
+    expect(refused.result.stderr).toContain(
+      reason === "unavailable checksum"
+        ? "Could not verify the existing gateway config"
+        : "Could not read the existing gateway config",
+    );
+    expect((await read(".env")) === saved).toBe(true);
+    expect(refused.lines.some(isGatewayStartLine)).toBe(false);
+  });
+
+  it("reuses a generated token after a malformed config on a Docker-only host", async () => {
+    const host = await dockerOnlyHost();
+    const first = runDockerSetup(sandbox, host, ["--offline"]);
+    expect(first.status, first.stderr).toBe(0);
+    const token = parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN;
+    expect(typeof token === "string" && /^[a-f0-9]{64}$/u.test(token)).toBe(true);
+    await writeFile(path("config", "openclaw.json"), "{");
+    const rerun = runDockerSetup(sandbox, host, ["--offline"]);
+    expect(rerun.status, rerun.stderr).toBe(0);
+    expect(parseEnv(await read(".env")).OPENCLAW_GATEWAY_TOKEN === token).toBe(true);
+  });
+
+  it.each([
+    { provider: "od", bytes: 31, code: 0 },
+    { provider: "od", bytes: 32, code: 1 },
+    { provider: "openssl", bytes: 32, code: 1 },
+  ])("refuses $provider with $bytes bytes, exit $code", async ({ provider, bytes, code }) => {
+    const host = await dockerOnlyHost();
+    const executable = path("bin", provider);
+    await rm(executable, { force: true });
+    await writeFile(executable, `#!/bin/sh\nprintf %s ${"ab".repeat(bytes)}\nexit ${code}\n`, {
+      mode: 0o755,
+    });
+    const { result, lines } = await runLoggedSetup({ ...host, OPENCLAW_HOME_VOLUME: "fixture" }, [
+      "--offline",
+    ]);
+    expect(result.status).not.toBe(0);
+    await expectMissingPath(path(".env"));
+    await expectMissingPath(path("docker-compose.extra.yml"));
+    expect(lines.some(isGatewayStartLine)).toBe(false);
   });
 
   it("preserves an existing sandbox on upgrade unless explicitly disabled", async () => {

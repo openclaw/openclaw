@@ -73,8 +73,10 @@ cd openclaw
     The setup script runs onboarding automatically:
 
     - prompts for provider API keys
-    - generates a Gateway token and writes it to `.env`
+    - saves the Gateway token to `.env`. It uses `OPENCLAW_GATEWAY_TOKEN`, the token in `openclaw.json`, or the last saved `.env` token, in that order. Setup selects credentials after the usual ownership repair. On a skip-onboarding upgrade with no literal token in the root config, the Gateway service checks the resolved config, including included files. It reuses its configured password, including the literal `gateway.remote.password` fallback. A valid config with unconfigured shared authentication gets a new token, including when the host could not read the file. An explicit loopback-only `none` configuration keeps its mode and ignores the generated setup token. Setup stops for `trusted-proxy`, which conflicts with a generated token, and for invalid configs, ambiguous credentials or unsupported password references. Setup preserves the saved mount overlay and `.env` on refusal, although filesystem ownership may already have changed. Fresh setup generates a token when needed.
     - starts the Gateway via Docker Compose
+
+    Setup uses Node from the selected Docker image; no host Node or Python is required. The root-config reader uses a read-only file mount and `sha256sum` or `shasum` to verify that the Docker daemon sees the same contents. If this check fails, run setup on the Docker host or set `OPENCLAW_GATEWAY_TOKEN` explicitly. Saved tokens are read through Docker Compose and written with Compose-compatible quoting so quotes, spaces and literal dollar signs survive a restart.
 
     `openclaw-cli` works only after the Gateway container is running.
 

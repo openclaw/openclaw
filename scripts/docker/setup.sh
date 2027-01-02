@@ -75,71 +75,134 @@ is_truthy_value() {
   esac
 }
 
-read_config_gateway_token() {
-  local config_path="$OPENCLAW_CONFIG_DIR/openclaw.json"
-  if [[ ! -f "$config_path" ]]; then
-    return 0
+prepare_image() {
+  if [[ -n "$OFFLINE_MODE" ]]; then
+    require_local_docker_image "$IMAGE_NAME"
+    echo "==> Using preloaded Docker image: $IMAGE_NAME"
+  elif [[ "$IMAGE_NAME" == "openclaw:local" ]]; then
+    echo "==> Building Docker image: $IMAGE_NAME"
+    BUILD_GIT_COMMIT="$(openclaw_resolve_git_commit "$ROOT_DIR")"
+    BUILD_TIMESTAMP="$(openclaw_resolve_build_timestamp)"
+    PROVENANCE_BUILD_ARGS=(--build-arg "OPENCLAW_BUILD_TIMESTAMP=${BUILD_TIMESTAMP}")
+    if [[ "$BUILD_GIT_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
+      PROVENANCE_BUILD_ARGS+=(--build-arg "GIT_COMMIT=${BUILD_GIT_COMMIT}")
+    fi
+    docker_build_exec \
+      "${PROVENANCE_BUILD_ARGS[@]}" \
+      --build-arg "OPENCLAW_IMAGE_APT_PACKAGES=${OPENCLAW_IMAGE_APT_PACKAGES}" \
+      --build-arg "OPENCLAW_IMAGE_PIP_PACKAGES=${OPENCLAW_IMAGE_PIP_PACKAGES}" \
+      --build-arg "OPENCLAW_EXTENSIONS=${OPENCLAW_EXTENSIONS}" \
+      --build-arg "OPENCLAW_DOCKER_BUILD_NODE_OPTIONS=${OPENCLAW_DOCKER_BUILD_NODE_OPTIONS}" \
+      --build-arg "OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=${OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB}" \
+      --build-arg "OPENCLAW_DOCKER_BUILD_SKIP_DTS=${OPENCLAW_DOCKER_BUILD_SKIP_DTS}" \
+      --build-arg "OPENCLAW_INSTALL_BROWSER=${OPENCLAW_INSTALL_BROWSER}" \
+      --build-arg "OPENCLAW_INSTALL_DOCKER_CLI=${OPENCLAW_INSTALL_DOCKER_CLI:-}" \
+      -t "$IMAGE_NAME" \
+      -f "$ROOT_DIR/Dockerfile" \
+      "$ROOT_DIR"
+  else
+    echo "==> Pulling Docker image: $IMAGE_NAME"
+    if ! run_docker_pull "$IMAGE_NAME"; then
+      echo "ERROR: Failed to pull image $IMAGE_NAME. Please check the image name and your access permissions." >&2
+      exit 1
+    fi
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$config_path" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-try:
-    with open(path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-except Exception:
-    raise SystemExit(0)
-
-gateway = cfg.get("gateway")
-if not isinstance(gateway, dict):
-    raise SystemExit(0)
-auth = gateway.get("auth")
-if not isinstance(auth, dict):
-    raise SystemExit(0)
-token = auth.get("token")
-if isinstance(token, str):
-    token = token.strip()
-    if token:
-        print(token)
-PY
-    return 0
-  fi
-  if command -v node >/dev/null 2>&1; then
-    node - "$config_path" <<'NODE'
-const fs = require("node:fs");
-const configPath = process.argv[2];
-try {
-  const cfg = JSON.parse(fs.readFileSync(configPath, "utf8"));
-  const token = cfg?.gateway?.auth?.token;
-  if (typeof token === "string" && token.trim().length > 0) {
-    process.stdout.write(token.trim());
-  }
-} catch {
-  // Keep docker-setup resilient when config parsing fails.
 }
-NODE
+
+read_config_digest() {
+  local -a checksum=(sha256sum)
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    command -v shasum >/dev/null 2>&1 || return 1
+    checksum=(shasum -a 256)
   fi
+  local digest
+  digest="$("${checksum[@]}" <"$1")" || return 1
+  digest="${digest%% *}"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$digest"
+}
+
+read_config_gateway_token() {
+  local digest="$1" source_path="$2" mounted=/run/openclaw-setup-config.json
+  local script='
+const fs = require("node:fs");
+const mounted = process.argv[1];
+if (!fs.statSync(mounted).isFile()) {
+  process.exit(1);
+}
+const bytes = fs.readFileSync(mounted);
+const digest = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+if (fs.readFileSync(0, "ascii") !== digest) process.exit(1);
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+let text;
+try {
+  text = decoder.decode(bytes);
+} catch {
+  process.exit(0);
+}
+let token;
+try {
+  const json = text.replace(/("(?:[^"\\]|\\.)*")|-?Infinity|NaN/gs, (_, quoted) => quoted ?? "null");
+  token = JSON.parse(json)?.gateway?.auth?.token;
+} catch {
+  if (process.argv[2] !== "1") process.exit(0);
+  // The selected image owns the JSON5 dependency. Parse the verified raw document;
+  // included credentials are resolved by the mounted Gateway SDK below.
+  const JSON5 = require("json5");
+  try {
+    token = JSON5.parse(text)?.gateway?.auth?.token;
+  } catch {
+    process.exit(0);
+  }
+  if (typeof token === "string" && (token.includes("${") || /^\$[A-Z][A-Z0-9_]*$/u.test(token.trim()))) process.exit(0);
+}
+if (typeof token === "string") {
+  process.stdout.write(token.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, ""));
+}
+'
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  source_path="${source_path//\"/\"\"}"
+  printf '%s' "$digest" | docker run --rm -i --pull never --network none --log-driver none \
+    --read-only --user 0:0 --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
+    --mount "type=bind,\"src=$source_path\",dst=$mounted,readonly" \
+    --entrypoint node "$IMAGE_NAME" -e "$script" "$mounted" "$SKIP_ONBOARDING"
 }
 
 read_setup_env_value() {
-  local env_path="$1"
-  local key="$2"
-  local line=""
-  local value=""
-  if [[ ! -f "$env_path" ]]; then
-    return 0
-  fi
+  local env_path="$1" key="$2" line value=""
+  [[ -f "$env_path" ]] || return 0
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%$'\r'}"
-    if [[ "$line" == "$key="* ]]; then
-      value="${line#*=}"
-    fi
+    if [[ "$line" == "$key="* ]]; then value="${line#*=}"; fi
   done <"$env_path"
-  if [[ -n "$value" ]]; then
-    printf '%s' "$value"
-  fi
+  printf '%s' "$value"
+}
+
+read_saved_gateway_token() {
+  [[ -f "$ENV_FILE" ]] || return 0
+  # Compose owns dotenv parsing, including interpolation and escaped quotes. Its
+  # JSON model works on the supported 2.24 baseline; --environment does not.
+  local model
+  model="$(
+    unset OPENCLAW_GATEWAY_TOKEN
+    docker compose --env-file "$ENV_FILE" -f - config --format json 2>/dev/null <<'YAML'
+services:
+  token:
+    image: scratch
+    environment:
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-}
+YAML
+  )" || return 1
+  printf '%s' "$model" | docker run --rm -i --pull never --network none --log-driver none \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --entrypoint node "$IMAGE_NAME" -e '
+const fs = require("node:fs");
+const token = JSON.parse(fs.readFileSync(0, "utf8")).services.token.environment.OPENCLAW_GATEWAY_TOKEN;
+if (typeof token !== "string" || /[\r\n\t]/u.test(token)) process.exit(1);
+// Compose escapes literal dollars for a second interpolation pass when it
+// serializes a model. This reader consumes the value, not another Compose file.
+process.stdout.write(token.replaceAll("$$", "$"));
+'
 }
 
 sync_gateway_config() {
@@ -159,7 +222,7 @@ run_prestart_gateway() {
   run_compose_one_off --rm --no-deps "$@"
 }
 
-run_prestart_cli() {
+run_prestart_node() {
 
 
 
@@ -174,7 +237,11 @@ run_prestart_cli() {
     -e OPENCLAW_CONFIG_DIR=/home/node/.openclaw \
     -e OPENCLAW_WORKSPACE_DIR=/home/node/.openclaw/workspace \
     --entrypoint node openclaw-gateway \
-    dist/index.js "$@"
+    "$@"
+}
+
+run_prestart_cli() {
+  run_prestart_node dist/index.js "$@"
 }
 
 run_runtime_cli() {
@@ -568,35 +635,12 @@ if [[ -n "$SANDBOX_ENABLED" && -S "$DOCKER_SOCKET_PATH" ]]; then
 fi
 export DOCKER_GID
 
-if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
-  EXISTING_CONFIG_TOKEN="$(read_config_gateway_token || true)"
-  if [[ -n "$EXISTING_CONFIG_TOKEN" ]]; then
-    OPENCLAW_GATEWAY_TOKEN="$EXISTING_CONFIG_TOKEN"
-    echo "Reusing gateway token from $OPENCLAW_CONFIG_DIR/openclaw.json"
-  else
-    DOTENV_GATEWAY_TOKEN="$(read_setup_env_value "$ENV_FILE" OPENCLAW_GATEWAY_TOKEN || true)"
-    if [[ -n "$DOTENV_GATEWAY_TOKEN" ]]; then
-      OPENCLAW_GATEWAY_TOKEN="$DOTENV_GATEWAY_TOKEN"
-      echo "Reusing gateway token from $ROOT_DIR/.env"
-    elif command -v openssl >/dev/null 2>&1; then
-      OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"
-    else
-      OPENCLAW_GATEWAY_TOKEN="$(python3 - <<'PY'
-import secrets
-print(secrets.token_hex(32))
-PY
-)"
-    fi
-  fi
-fi
-export OPENCLAW_GATEWAY_TOKEN
-
 COMPOSE_FILES=("$COMPOSE_FILE")
 COMPOSE_ARGS=()
 
-write_extra_compose() {
-  local home_volume="$1"
-  shift
+render_extra_compose() {
+  local home_volume="$1" quiet="$2"
+  shift 2
   local mount service
   local home_mounts=()
 
@@ -609,9 +653,15 @@ write_extra_compose() {
     )
   fi
 
-  printf 'services:\n' >"$EXTRA_COMPOSE_FILE"
+  printf 'services:\n'
   for service in openclaw-gateway openclaw-cli; do
-    printf '  %s:\n    volumes:\n' "$service" >>"$EXTRA_COMPOSE_FILE"
+    printf '  %s:\n' "$service"
+    if [[ -n "$quiet" ]]; then
+      printf '    logging:\n      driver: none\n'
+    fi
+    if [[ -n "$home_volume" || $# -gt 0 ]]; then
+      printf '    volumes:\n'
+    fi
     if [[ -n "$home_volume" ]]; then
       if [[ "$service" == "openclaw-gateway" ]]; then
         for mount in "${home_mounts[@]}"; do
@@ -619,18 +669,18 @@ write_extra_compose() {
         done
       fi
       for mount in "${home_mounts[@]}"; do
-        printf '      - %s\n' "$(quote_yaml_string "$mount")" >>"$EXTRA_COMPOSE_FILE"
+        printf '      - %s\n' "$(quote_yaml_string "$mount")"
       done
     fi
     for mount in "$@"; do
       validate_mount_spec "$mount"
-      printf '      - %s\n' "$(quote_yaml_string "$mount")" >>"$EXTRA_COMPOSE_FILE"
+      printf '      - %s\n' "$(quote_yaml_string "$mount")"
     done
   done
 
   if [[ -n "$home_volume" && "$home_volume" != *"/"* ]]; then
     validate_named_volume "$home_volume"
-    cat >>"$EXTRA_COMPOSE_FILE" <<YAML
+    cat <<YAML
 volumes:
   ${home_volume}:
 YAML
@@ -645,6 +695,49 @@ if [[ -n "$SANDBOX_ENABLED" ]]; then
   fi
 fi
 
+prepare_persistence_mounts() {
+  prepare_image
+
+  if [[ -n "$TIMEZONE" ]] && ! is_valid_timezone_in_image "$TIMEZONE"; then
+    fail "OPENCLAW_TZ must be supported by $IMAGE_NAME (e.g. Asia/Shanghai)."
+  fi
+
+
+
+
+
+
+  echo ""
+  echo "==> Fixing data-directory permissions"
+
+
+
+
+
+
+
+
+  run_prestart_gateway --user root --entrypoint sh openclaw-gateway -c \
+    'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; \
+   /usr/bin/find -P /home/node/.openclaw -xdev \( ! -path /home/node/.openclaw/workspace -o -prune \) -execdir /usr/bin/chown -h node:node {} +; \
+   /usr/bin/chown -h node:node /home/node/.config; \
+   /usr/bin/find -P /home/node/.config/openclaw -xdev -execdir /usr/bin/chown -h node:node {} +; \
+   if [ -d /home/node/.openclaw/workspace/.openclaw ] && [ ! -L /home/node/.openclaw/workspace/.openclaw ]; then \
+     /usr/bin/find -P /home/node/.openclaw/workspace/.openclaw -xdev -execdir /usr/bin/chown -h node:node {} +; \
+   fi || true'
+}
+
+generate_gateway_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"
+  else
+    OPENCLAW_GATEWAY_TOKEN="$(od -An -v -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
+  fi || fail "Could not generate a gateway token."
+  [[ "$OPENCLAW_GATEWAY_TOKEN" =~ ^[0-9a-f]{64}$ ]] || fail "Expected 32 random bytes for the gateway token."
+}
+
+export OPENCLAW_GATEWAY_TOKEN="${OPENCLAW_GATEWAY_TOKEN:-}"
+
 VALID_MOUNTS=()
 if [[ -n "$EXTRA_MOUNTS" ]]; then
   IFS=',' read -r -a mounts <<<"$EXTRA_MOUNTS"
@@ -657,13 +750,143 @@ if [[ -n "$EXTRA_MOUNTS" ]]; then
   done
 fi
 
+extra_compose=""
 if [[ -n "$HOME_VOLUME_NAME" || ${#VALID_MOUNTS[@]} -gt 0 ]]; then
 
   if [[ ${#VALID_MOUNTS[@]} -gt 0 ]]; then
-    write_extra_compose "$HOME_VOLUME_NAME" "${VALID_MOUNTS[@]}"
+    extra_compose="$(render_extra_compose "$HOME_VOLUME_NAME" "" "${VALID_MOUNTS[@]}")"
   else
-    write_extra_compose "$HOME_VOLUME_NAME"
+    extra_compose="$(render_extra_compose "$HOME_VOLUME_NAME" "")"
   fi
+fi
+
+# Capture readable bytes before repair can transfer them to the container UID.
+# Only the digest crosses that boundary; choose credentials after repair and
+# verify the mounted bytes are still the ones the host admitted.
+config_path="$OPENCLAW_CONFIG_DIR/openclaw.json"
+CONFIG_DIGEST=""
+CONFIG_SOURCE_PATH="$(CDPATH='' cd -- "$OPENCLAW_CONFIG_DIR" && pwd -P)/openclaw.json"
+if [[ -z "$OPENCLAW_GATEWAY_TOKEN" && -f "$config_path" && -r "$config_path" ]]; then
+  CONFIG_DIGEST="$(read_config_digest "$config_path")" ||
+    fail "Could not verify the existing gateway config. Install sha256sum or shasum."
+fi
+# Both metadata repair and credential inspection use an ephemeral logging
+# override. A service's forwarding logger must never receive a resolved token.
+if [[ ${#VALID_MOUNTS[@]} -gt 0 ]]; then
+  prestart_compose="$(render_extra_compose "$HOME_VOLUME_NAME" quiet "${VALID_MOUNTS[@]}")"
+else
+  prestart_compose="$(render_extra_compose "$HOME_VOLUME_NAME" quiet)"
+fi
+COMPOSE_ARGS=(-f "$COMPOSE_FILE" -f -)
+prepare_persistence_mounts <<<"$prestart_compose"
+
+CHECK_MOUNTED_AUTH=""
+UNREADABLE_CONFIG=""
+if [[ -z "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+  if [[ -n "$CONFIG_DIGEST" || ( -f "$config_path" && -r "$config_path" ) ]]; then
+    if [[ -z "$CONFIG_DIGEST" ]]; then
+      CONFIG_DIGEST="$(read_config_digest "$config_path")" || fail "Could not verify the restored gateway config."
+    fi
+    OPENCLAW_GATEWAY_TOKEN="$(read_config_gateway_token "$CONFIG_DIGEST" "$CONFIG_SOURCE_PATH")" ||
+      fail "Could not read the existing gateway config at $config_path. Check the Docker bind mount or set OPENCLAW_GATEWAY_TOKEN explicitly."
+  fi
+  if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+    echo "Reusing gateway token from $config_path"
+  elif [[ -f "$config_path" && -n "$SKIP_ONBOARDING" ]]; then
+    CHECK_MOUNTED_AUTH=1
+  elif [[ -f "$config_path" && ! -r "$config_path" ]]; then
+    UNREADABLE_CONFIG=1
+  fi
+fi
+
+if [[ -z "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+  OPENCLAW_GATEWAY_TOKEN="$(read_saved_gateway_token)" || fail "Could not read the saved gateway token with Docker Compose."
+  if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+    echo "Loaded saved gateway token from $ROOT_DIR/.env"
+  fi
+fi
+
+if [[ -n "$CHECK_MOUNTED_AUTH" ]]; then
+  auth_mode="$(run_prestart_node --input-type=module --eval '
+import { readConfigFileSnapshot } from "openclaw/plugin-sdk/health";
+import { resolveGatewayAuth } from "openclaw/plugin-sdk/gateway-runtime";
+import {
+  coerceSecretRef,
+  hasConfiguredSecretInput,
+  resolveRequiredConfiguredSecretRefInputString,
+} from "openclaw/plugin-sdk/secret-input-runtime";
+
+const snapshot = await readConfigFileSnapshot({ observe: false });
+if (!snapshot.exists || !snapshot.valid) process.exit(1);
+// Resolve listener credentials only. Installing the full runtime snapshot here
+// also admits remote-client fallbacks that cannot start the local Gateway.
+const config = snapshot.config;
+const auth = config.gateway?.auth;
+if (auth?.mode && !["token", "password", "none"].includes(auth.mode)) process.exit(1);
+const defaults = config.secrets?.defaults;
+const hasToken = hasConfiguredSecretInput(auth?.token, defaults);
+const hasPassword = hasConfiguredSecretInput(auth?.password, defaults);
+const tokenRef = coerceSecretRef(auth?.token, defaults);
+let authOverride;
+if (tokenRef && auth?.mode !== "password") {
+  // Onboarding writes this exact reference; its value is persisted in .env.
+  if (tokenRef.source !== "env" || tokenRef.id !== "OPENCLAW_GATEWAY_TOKEN" || !process.env.OPENCLAW_GATEWAY_TOKEN) process.exit(1);
+  authOverride = { token: await resolveRequiredConfiguredSecretRefInputString({
+    config, env: process.env, value: auth.token, path: "gateway.auth.token",
+  }) };
+}
+if ((auth?.mode === "token" || auth?.mode === "none") && hasPassword) process.exit(1);
+const ref = coerceSecretRef(auth?.password, defaults);
+if (ref) {
+  if (ref.source !== "env") process.exit(1);
+  const password = await resolveRequiredConfiguredSecretRefInputString({
+    config, env: process.env, value: auth.password, path: "gateway.auth.password",
+  });
+  authOverride = { password };
+}
+const resolved = resolveGatewayAuth({ authConfig: auth, authOverride });
+// Client credentials do not configure this listener or make its config empty.
+const remote = config.gateway?.remote ?? {};
+const hasRemoteCredential = Object.hasOwn(remote, "token") || Object.hasOwn(remote, "password");
+const noSharedCredential = !hasToken && !hasPassword && !resolved.password && !hasRemoteCredential;
+if (resolved.mode === "token" && resolved.token && !hasPassword) {
+  process.stdout.write(`token\n${resolved.token}`);
+} else if (resolved.mode === "password" && resolved.password) {
+  process.stdout.write("password");
+} else if (resolved.mode === "token" && noSharedCredential) {
+  process.stdout.write("unconfigured");
+} else if (resolved.mode === "none" && noSharedCredential && (config.gateway?.tailscale?.mode ?? "off") === "off") {
+  process.stdout.write("none");
+} else {
+  process.exit(1);
+}
+' <<<"$prestart_compose" 2>/dev/null)" || auth_mode=""
+  # A loopback Gateway with explicit auth=none ignores the setup token. Check the bind
+  # sync_gateway_config will apply, which can differ from the mounted config.
+  if [[ "$auth_mode" == none && "$OPENCLAW_GATEWAY_BIND" == loopback ]]; then
+    auth_mode=unconfigured
+  fi
+  case "$auth_mode" in
+    password) OPENCLAW_GATEWAY_TOKEN=""; echo "Using password authentication from the mounted Gateway config." ;;
+    unconfigured) ;;
+    token$'\n'*) OPENCLAW_GATEWAY_TOKEN="${auth_mode#*$'\n'}" ;;
+    *) fail "Cannot confirm authentication in the mounted Gateway config. Restore a valid config with working credentials or set OPENCLAW_GATEWAY_TOKEN explicitly." ;;
+  esac
+fi
+if [[ -z "$OPENCLAW_GATEWAY_TOKEN" && "${auth_mode:-}" != password ]]; then
+  if [[ -n "$UNREADABLE_CONFIG" ]]; then
+    fail "Cannot read $config_path after restoring data-directory permissions and no saved gateway token is available. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
+  else
+    generate_gateway_token
+  fi
+fi
+if contains_disallowed_chars "$OPENCLAW_GATEWAY_TOKEN"; then
+  fail "Gateway token contains unsupported control characters."
+fi
+COMPOSE_ARGS=()
+
+if [[ -n "$extra_compose" ]]; then
+  printf '%s\n' "$extra_compose" >"$EXTRA_COMPOSE_FILE"
   COMPOSE_FILES+=("$EXTRA_COMPOSE_FILE")
 fi
 for compose_file in "${COMPOSE_FILES[@]}"; do
@@ -676,6 +899,23 @@ COMPOSE_HINT="docker compose"
 for compose_file in "${COMPOSE_FILES[@]}"; do
   COMPOSE_HINT+=" -f ${compose_file}"
 done
+
+write_setup_env_value() {
+  local key="$1" value="$2"
+  if [[ "$key" != OPENCLAW_GATEWAY_TOKEN || "$value" =~ ^[a-zA-Z0-9_./:=,@%+-]*$ ]]; then
+    printf '%s=%s\n' "$key" "$value"
+    return
+  fi
+  # Double quoting protects whitespace/comments; Compose uses $$ for a literal
+  # dollar. Escape backslashes first so its dotenv decoder restores exact bytes.
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//\$/\$\$}"
+  value="${value//$'\n'/\\n}"
+  value="${value//$'\r'/\\r}"
+  value="${value//$'\t'/\\t}"
+  printf '%s="%s"\n' "$key" "$value"
+}
 
 upsert_env() {
   local file="$1"
@@ -693,7 +933,7 @@ upsert_env() {
       local replaced=false
       for k in "${keys[@]}"; do
         if [[ "$key" == "$k" ]]; then
-          printf '%s=%s\n' "$k" "${!k-}" >>"$tmp"
+          write_setup_env_value "$k" "${!k-}" >>"$tmp"
           seen="$seen$k "
           replaced=true
           break
@@ -707,7 +947,7 @@ upsert_env() {
 
   for k in "${keys[@]}"; do
     if [[ "$seen" != *" $k "* ]]; then
-      printf '%s=%s\n' "$k" "${!k-}" >>"$tmp"
+      write_setup_env_value "$k" "${!k-}" >>"$tmp"
     fi
   done
 
@@ -751,66 +991,6 @@ upsert_env "$ENV_FILE" \
   OTEL_SEMCONV_STABILITY_OPT_IN \
   OPENCLAW_OTEL_PRELOADED \
   OPENCLAW_SKIP_ONBOARDING
-
-if [[ -n "$OFFLINE_MODE" ]]; then
-  require_local_docker_image "$IMAGE_NAME"
-  echo "==> Using preloaded Docker image: $IMAGE_NAME"
-elif [[ "$IMAGE_NAME" == "openclaw:local" ]]; then
-  echo "==> Building Docker image: $IMAGE_NAME"
-  BUILD_GIT_COMMIT="$(openclaw_resolve_git_commit "$ROOT_DIR")"
-  BUILD_TIMESTAMP="$(openclaw_resolve_build_timestamp)"
-  PROVENANCE_BUILD_ARGS=(--build-arg "OPENCLAW_BUILD_TIMESTAMP=${BUILD_TIMESTAMP}")
-  if [[ "$BUILD_GIT_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
-    PROVENANCE_BUILD_ARGS+=(--build-arg "GIT_COMMIT=${BUILD_GIT_COMMIT}")
-  fi
-  docker_build_exec \
-    "${PROVENANCE_BUILD_ARGS[@]}" \
-    --build-arg "OPENCLAW_IMAGE_APT_PACKAGES=${OPENCLAW_IMAGE_APT_PACKAGES}" \
-    --build-arg "OPENCLAW_IMAGE_PIP_PACKAGES=${OPENCLAW_IMAGE_PIP_PACKAGES}" \
-    --build-arg "OPENCLAW_EXTENSIONS=${OPENCLAW_EXTENSIONS}" \
-    --build-arg "OPENCLAW_DOCKER_BUILD_NODE_OPTIONS=${OPENCLAW_DOCKER_BUILD_NODE_OPTIONS}" \
-    --build-arg "OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=${OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB}" \
-    --build-arg "OPENCLAW_DOCKER_BUILD_SKIP_DTS=${OPENCLAW_DOCKER_BUILD_SKIP_DTS}" \
-    --build-arg "OPENCLAW_INSTALL_BROWSER=${OPENCLAW_INSTALL_BROWSER}" \
-    --build-arg "OPENCLAW_INSTALL_DOCKER_CLI=${OPENCLAW_INSTALL_DOCKER_CLI:-}" \
-    -t "$IMAGE_NAME" \
-    -f "$ROOT_DIR/Dockerfile" \
-    "$ROOT_DIR"
-else
-  echo "==> Pulling Docker image: $IMAGE_NAME"
-  if ! run_docker_pull "$IMAGE_NAME"; then
-    echo "ERROR: Failed to pull image $IMAGE_NAME. Please check the image name and your access permissions." >&2
-    exit 1
-  fi
-fi
-
-if [[ -n "$TIMEZONE" ]] && ! is_valid_timezone_in_image "$TIMEZONE"; then
-  fail "OPENCLAW_TZ must be supported by $IMAGE_NAME (e.g. Asia/Shanghai)."
-fi
-
-
-
-
-
-
-echo ""
-echo "==> Fixing data-directory permissions"
-
-
-
-
-
-
-
-
-run_prestart_gateway --user root --entrypoint sh openclaw-gateway -c \
-  'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; \
-   /usr/bin/find -P /home/node/.openclaw -xdev \( ! -path /home/node/.openclaw/workspace -o -prune \) -execdir /usr/bin/chown -h node:node {} +; \
-   /usr/bin/chown -h node:node /home/node/.config; \
-   /usr/bin/find -P /home/node/.config/openclaw -xdev -execdir /usr/bin/chown -h node:node {} +; \
-   if [ -d /home/node/.openclaw/workspace/.openclaw ] && [ ! -L /home/node/.openclaw/workspace/.openclaw ]; then \
-     /usr/bin/find -P /home/node/.openclaw/workspace/.openclaw -xdev -execdir /usr/bin/chown -h node:node {} +; \
-   fi || true'
 
 echo ""
 if [[ -n "$SKIP_ONBOARDING" ]]; then
@@ -990,8 +1170,14 @@ fi
 echo "Access from tailnet devices via the host's tailnet IP."
 echo "Config: $OPENCLAW_CONFIG_DIR"
 echo "Workspace: $OPENCLAW_WORKSPACE_DIR"
-echo "Token: stored in Docker environment/config (not printed)."
+if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+  echo "Token: stored in Docker environment/config (not printed)."
+fi
 echo ""
 echo "Commands:"
 echo "  ${COMPOSE_HINT} logs -f openclaw-gateway"
-echo "  ${COMPOSE_HINT} exec openclaw-gateway sh -lc 'node dist/index.js gateway health --token \"\$OPENCLAW_GATEWAY_TOKEN\"'"
+if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+  echo "  ${COMPOSE_HINT} exec openclaw-gateway sh -lc 'node dist/index.js gateway health --token \"\$OPENCLAW_GATEWAY_TOKEN\"'"
+else
+  echo "  ${COMPOSE_HINT} exec openclaw-gateway node dist/index.js gateway health"
+fi
