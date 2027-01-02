@@ -41,6 +41,10 @@ it.each(["polling", "webhook"] as const)(
     });
     try {
       status.noteStart();
+      if (mode === "polling") {
+        status.noteFloodWait(500, 480_500);
+        expect(snapshot.activeTransportRequest).toEqual({ startedAt: 500, deadlineAt: 480_500 });
+      }
       status.noteReady();
       status.noteError("connection lost", "recovering");
       const firstDisconnect = snapshot.lastDisconnect;

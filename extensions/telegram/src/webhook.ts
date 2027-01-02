@@ -353,7 +353,11 @@ export async function startTelegramWebhook(opts: {
         maxBytes: TELEGRAM_WEBHOOK_MAX_BODY_BYTES,
         timeoutMs: Math.min(
           TELEGRAM_WEBHOOK_BODY_TIMEOUT_MS,
-          resolveTimeoutMs("plugin.telegram.webhook-read", TELEGRAM_WEBHOOK_BODY_TIMEOUT_MS),
+          resolveTimeoutMs(
+            "plugin.telegram.webhook-read",
+            TELEGRAM_WEBHOOK_BODY_TIMEOUT_MS,
+            opts.config ? readConfig() : undefined,
+          ),
         ),
         emptyObjectOnEmpty: false,
         destroyOnLimit: false,

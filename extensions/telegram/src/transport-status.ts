@@ -12,7 +12,7 @@ export function createTelegramStatusPublisher(
 ) {
   const resetPoll = mode === "polling" ? { activeTransportRequest: undefined } : {};
   const disconnected = { mode, connected: false, ...resetPoll };
-  let lastDisconnect: { at: number; error?: string } | undefined;
+  let lastDisconnect: { at: number; error?: string } | null | undefined;
   const disconnectPatch = (error?: string, at = Date.now()) => {
     lastDisconnect = {
       ...lastDisconnect,
@@ -38,17 +38,17 @@ export function createTelegramStatusPublisher(
     },
     noteFloodWait(startedAt: number, deadlineAt: number) {
       setStatus?.({
-        activeTransportRequest: lastDisconnect ? { startedAt, deadlineAt } : undefined,
+        activeTransportRequest: lastDisconnect === null ? undefined : { startedAt, deadlineAt },
       });
     },
     noteReady(at = Date.now()) {
-      lastDisconnect = undefined;
+      lastDisconnect = null;
       setStatus?.(
         channelReadyPatch({
           lastConnectedAt: at,
           ...resetPoll,
           lastEventAt: at,
-          lastDisconnect: null,
+          lastDisconnect,
           ...(mode === "polling" ? createTransportActivityStatusPatch(at) : {}),
           mode,
         }),

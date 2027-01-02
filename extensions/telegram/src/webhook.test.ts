@@ -1127,18 +1127,33 @@ describe("startTelegramWebhook", () => {
     });
   });
 
-  it("rejects unauthenticated requests before reading the request body", async () => {
-    await withWebhook(async ({ port }) => {
-      const response = await postWebhookHeadersOnly({
-        port,
-        path: TELEGRAM_WEBHOOK_PATH,
-        declaredLength: 1_024 * 1_024,
-        secret: "wrong-secret",
-      });
-
-      expect(response).toEqual({ statusCode: 401, body: "unauthorized" });
-      expect(handleUpdateSpy).not.toHaveBeenCalled();
-    });
+  it.each([
+    [
+      "rejects unauthenticated requests before reading the body",
+      "wrong-secret",
+      401,
+      "unauthorized",
+    ],
+    [
+      "limits authenticated body reads to the configured deadline",
+      TELEGRAM_SECRET,
+      408,
+      "Request body timeout",
+    ],
+  ] as const)("%s", async (_label, secret, statusCode, body) => {
+    await withWebhook(
+      async ({ port }) => {
+        const response = await postWebhookHeadersOnly({
+          port,
+          path: TELEGRAM_WEBHOOK_PATH,
+          declaredLength: 1_024 * 1_024,
+          secret,
+        });
+        expect(response).toEqual({ statusCode, body });
+        expect(handleUpdateSpy).not.toHaveBeenCalled();
+      },
+      { config: { timeouts: { "plugin.telegram.webhook-read": 1 } } },
+    );
   });
 
   it("rate limits repeated invalid secret guesses without throttling authenticated delivery", async () => {
