@@ -715,6 +715,8 @@ describe("renderUpdates", () => {
       expect(automatic.row.textContent).toContain(
         "Automatic dev updates require a source (git) install. This install is a package install — use stable or beta for automatic updates.",
       );
+    } else {
+      expect(automatic.row.textContent?.trim()).toBe("Automatic updates");
     }
   });
 
@@ -799,6 +801,41 @@ describe("renderUpdates", () => {
   });
 
   it.each([
+    undefined,
+    { kind: "git", upstreamRef: "origin/release", upstreamSha: "a".repeat(40), commitsBehind: 3 },
+  ] as const)("shows only the installed Git kind with target %j", (target) => {
+    renderUpdates({
+      update: {
+        updateSchedule: { channel: "stable", autoEnabled: false, install: { kind: "git" }, target },
+        updateAvailable: null,
+      },
+    });
+    if (target) {
+      expect(now().querySelector(".updates-event__title")?.textContent).toBe(
+        "3 new commits on release",
+      );
+    }
+    expect(row("Installed as").querySelector(".settings-row__control")?.textContent).toBe(
+      "Git checkout",
+    );
+  });
+
+  it("names the release when a Git checkout on Stable is current", () => {
+    renderUpdates({
+      update: {
+        updateSchedule: {
+          channel: "stable",
+          autoEnabled: false,
+          install: { kind: "git", git: { status: "current" } },
+        },
+        updateAvailable: null,
+      },
+    });
+    expect(now().textContent).toContain("2026.8.1 is the latest Stable release.");
+    expect(now().textContent).not.toContain("No new commits");
+  });
+
+  it.each([
     [{ status: "current" }, "Up to date"],
     [{ status: "behind", commitsBehind: 3 }, "3 new commits on main"],
     [{ status: "ahead", commitsAhead: 2 }, "2 commits ahead of tracked upstream"],
@@ -814,7 +851,9 @@ describe("renderUpdates", () => {
     });
 
     expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
-    expect(text("Installed as")).toContain("Git checkout on main");
+    expect(row("Installed as").querySelector(".settings-row__control")?.textContent).toBe(
+      "Git checkout",
+    );
   });
 
   it.each([

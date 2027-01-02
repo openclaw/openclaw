@@ -34,7 +34,7 @@ This page covers ordinary messages in `steer` mode. For the explicit command, se
 The agent reads a steer between steps, not in the middle of one:
 
 - The current model response finishes normally.
-- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process, but lets a foreground command finish. Other clients and channels can also end the wait for a foreground command; the command continues in the background.
+- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process. A foreground command can finish first. If a [Code Mode](/tools/code-mode) script waits for its command (`awaitResults`), that wait ends after 3 seconds and the command continues in the background. To change the 3 seconds, set `code-mode.steered-command` in the [timeout map](/gateway/configuration-reference#operation-timeouts). Other Code Mode scripts keep their own time limit, and a command run without Code Mode finishes first. Other clients and channels end the wait for a foreground command at once.
 - Tool calls that have not started can be skipped. The first tool call of a response always runs, and a steer never skips tools that were started in parallel before it arrived.
 - The model then sees the tool results and your message together, before it decides what to do next.
 
@@ -114,6 +114,13 @@ person's work separate.
 | Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                             |
 | A message from another bot account                                           | Queues as a separate turn.                                                                   |
 
+Setting the option to `false` separates distinct requester identities, not
+browsers: Control UI connections without a personal sign-in use the
+[shared owner profile](/concepts/user-model#the-shared-owner-profile) and can
+still steer each other's turns. On a Gateway without a login, a proxied connection
+needs `operator.admin` to steer. With the option `false`, proxied and direct
+connections there also stay separate from each other.
+
 OpenClaw does not judge whether two messages from the same person are about the
 same topic. Use `/followup <message>` for an unrelated request.
 
@@ -137,6 +144,7 @@ history.
 
 - A Gateway owner with `operator.admin` can steer an active automation, loop, or visible subagent turn in a session they can access.
 - When a subagent completion or a background command resumes your conversation, you can steer that turn from the channel it answers on. Other people and other channels wait for the next turn.
+- When another session started the turn with `sessions_send` and [does not wait for a reply](/concepts/session-tool#send-a-message), a message you type in web chat joins it. Your message waits for its own turn if the sender waits for the reply or spawned this chat as its subagent, if the result is posted to a channel, if you write from a messaging channel, the TUI, or a native app, or if the turn runs on an ACP agent.
 - In web chat, a message sent during a scheduled job waits for its own turn, even if the job normally announces results. This keeps your answer separate when the job has nothing to report.
 - In messaging channels, your message waits for its own reply during a silent job. Owners can still steer a job that announces its result.
 - Messages wait for a follow-up turn during private or silent wakes, recovery turns with no original requester, and turns that run with a narrower tool list than the conversation.

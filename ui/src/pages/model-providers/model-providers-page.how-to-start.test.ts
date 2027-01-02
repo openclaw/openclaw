@@ -24,7 +24,7 @@ import type { ModelProvidersRouteData } from "./route.ts";
 useMockCleanup({ clearBody: true });
 
 const question = "[data-models-how-to-start]";
-const catalogProvider = (id: string) => `[data-models-catalog-provider="${id}"]`;
+const catalogProvider = (id: string) => `[data-models-catalog-provider="account:${id}"]`;
 
 function startHarness() {
   vi.spyOn(window, "open").mockReturnValue(null);
@@ -120,6 +120,42 @@ async function answerQuestion(page: ModelProvidersPageTestElement, answer: strin
   await page.updateComplete;
 }
 
+it("keeps the initial loading state until the agent's saved model is known", async () => {
+  const { context, request } = startHarness();
+  const config = Promise.withResolvers<void>();
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method, ...args) => {
+    if (method === "config.get") {
+      await config.promise;
+      return {
+        config: { agents: { entries: { writer: { model: { primary: "example/existing" } } } } },
+        hash: "configured",
+        valid: true,
+      };
+    }
+    return original(method, ...args);
+  });
+  const page = appendPage(context);
+  const add = () => page.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+  try {
+    await waitForSolid(() =>
+      expect(page.view.props.authStatus?.providerCapabilities).toHaveLength(2),
+    );
+    await page.updateComplete;
+    expect(page.querySelector(question)).toBeNull();
+    expect(add()).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).not.toBeNull();
+    config.resolve();
+    await waitForSolid(() => expect(add()?.disabled).toBe(false));
+    expect(page.view.props.agentModelRef).toBe("example/existing");
+    expect(page.querySelector(question)).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).toBeNull();
+  } finally {
+    config.resolve();
+    unmountPage(page);
+  }
+});
+
 it("asks how to start before listing providers, and lets the person change the answer", async () => {
   const page = appendPage(startHarness().context);
   try {
@@ -128,7 +164,12 @@ it("asks how to start before listing providers, and lets the person change the a
     expect(page.querySelector(question)?.textContent).toContain("daily limit");
 
     await answerQuestion(page, "I have an API key");
-    await waitForSolid(() => expect(page.querySelector(catalogProvider("example"))).not.toBeNull());
+    await waitForSolid(() =>
+      expect(
+        page.querySelector(catalogProvider("example")),
+        page.renderRoot.textContent ?? "",
+      ).not.toBeNull(),
+    );
     expect(page.querySelector(catalogProvider("plan"))).toBeNull();
 
     page.querySelector<HTMLElement>("[data-models-start-back]")!.click();
@@ -162,6 +203,7 @@ it("asks again after a saved free sign-in fails its first reply, and retries dir
         "The model check failed.",
       ),
     );
+    expect(page.querySelector(".model-provider-flow__breadcrumbs button")).toBeNull();
     page.querySelector<HTMLElement>('.model-setup-wizard button[aria-label="Close"]')!.click();
     await waitForSolid(() => expect(page.querySelector(".model-setup-wizard")).toBeNull());
 
@@ -329,14 +371,68 @@ it.each([
     search.resolve();
     await waitForSolid(() =>
       expect(
-        container.querySelector(credentials ? catalogProvider("example") : question),
+        container.querySelector(credentials ? "[data-models-add-provider]" : question),
       ).not.toBeNull(),
     );
     expect(container.querySelector(question) === null).toBe(credentials === true);
+    if (credentials) {
+      container.querySelector<HTMLButtonElement>("[data-models-add-provider]")!.click();
+      await waitForSolid(() =>
+        expect(container.querySelector(catalogProvider("example"))).not.toBeNull(),
+      );
+    }
   } finally {
     unmount();
   }
 });
+
+it.each(["I have an API key", "Yes, use my subscription"])(
+  "can browse local runtimes from %s and return to the original choices",
+  async (answer) => {
+    const { context, request } = startHarness();
+    context.gateway.snapshot.hello!.features!.methods!.push(
+      "openclaw.setup.detect",
+      "openclaw.setup.prepare.start",
+    );
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method, ...args) => {
+      const response = await original(method, ...args);
+      return method === "openclaw.setup.detect"
+        ? {
+            ...(response as object),
+            prepareOptions: [{ id: "llama-app", brandId: "llama-app", label: "Llama.app" }],
+          }
+        : response;
+    });
+    const { container, load, unmount } = mountFirstRunPage(context);
+    try {
+      load();
+      await clickAnswer(container, answer);
+      const provider = () => container.querySelector(catalogProvider("example"));
+      const runtime = () => container.querySelector('[data-prepare-choice="llama-app"]');
+      const tab = (name: string) =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[data-models-catalog] [role="tab"]'),
+        ).find((t) => t.textContent === name)!;
+      await waitForSolid(() => expect(provider()).not.toBeNull());
+      expect(runtime()).toBeNull();
+      tab("Local models").click();
+      await waitForSolid(() => expect(runtime()).not.toBeNull());
+      expect(container.querySelector("[data-models-catalog]")?.textContent).not.toContain(
+        "Sign in with the account you pay for",
+      );
+      expect(provider()).toBeNull();
+      tab("All providers").click();
+      await waitForSolid(() => expect(provider()).not.toBeNull());
+      expect(runtime()).toBeNull();
+      expect(Boolean(container.querySelector(catalogProvider("plan")))).toBe(
+        answer.startsWith("Yes"),
+      );
+    } finally {
+      unmount();
+    }
+  },
+);
 
 it("does not repeat the free sign-in among the local models", async () => {
   const { context, request } = startHarness();
@@ -355,7 +451,13 @@ it("does not repeat the free sign-in among the local models", async () => {
               featured: true,
               free: true,
             },
-            { id: "other", label: "Example other setup", kind: "oauth", featured: true },
+            {
+              id: "other",
+              brandId: "ollama",
+              label: "Example other setup",
+              kind: "oauth",
+              featured: true,
+            },
           ],
         }
       : response;
@@ -366,9 +468,14 @@ it("does not repeat the free sign-in among the local models", async () => {
     await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
     await clickAnswer(container, "Run a model on this computer");
     // The local models open above the question, so closing them returns to it.
-    const localModels = () => container.querySelector(".model-setup-discovery")?.textContent;
+    const localModels = () => container.querySelector("[data-models-catalog]")?.textContent;
     await waitForSolid(() => expect(localModels()).toContain("Example other setup"));
     expect(localModels()).not.toContain("Example free models");
+    expect(
+      container.querySelector('[data-models-catalog] [role="tab"][aria-selected="true"]')
+        ?.textContent,
+    ).toBe("Local models");
+    expect(container.querySelector(catalogProvider("plan"))).toBeNull();
     expect(container.querySelector(question)).not.toBeNull();
   } finally {
     unmount();
@@ -388,7 +495,10 @@ it("offers a saved sign-in after a reload instead of asking again", async () => 
       ).toContain("example/free"),
     );
     expect(container.querySelector(question)).toBeNull();
-    expect(container.querySelector(catalogProvider("plan"))).not.toBeNull();
+    container.querySelector<HTMLButtonElement>("[data-models-add-provider]")!.click();
+    await waitForSolid(() =>
+      expect(container.querySelector(catalogProvider("plan"))).not.toBeNull(),
+    );
     expect(logins()).toEqual([]);
   } finally {
     unmount();

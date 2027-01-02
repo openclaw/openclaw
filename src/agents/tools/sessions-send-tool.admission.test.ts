@@ -65,7 +65,6 @@ import * as subagentRegistry from "../subagents/registry/subagent-registry.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
-import * as sessionsSendExecutor from "./sessions-send-executor.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
@@ -438,39 +437,6 @@ describe("sessions_send dispatch admission", () => {
         execute(createTool({ callGateway }), "invalid-description", { description }),
       ).rejects.toThrow();
       expect(callGateway).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([{ sessionKey: targetSessionKey }, { label: "synthetic-label" }])(
-    "returns a schema-valid result when admission outlives its deadline: %o",
-    async (target) => {
-      const execution = vi
-        .spyOn(sessionsSendExecutor, "executeSessionsSend")
-        .mockReturnValue(new Promise(() => {}));
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      try {
-        const tool = createTool();
-        const pending = tool.execute("admission-deadline", {
-          ...target,
-          message: "Continue the task",
-        });
-        await vi.advanceTimersByTimeAsync(30_000);
-        const { details } = await pending;
-        expect(details).toMatchObject({
-          runId,
-          status: "error",
-          error: expect.stringContaining("the message may have been accepted"),
-        });
-        expect(details).toEqual(
-          "sessionKey" in target
-            ? expect.objectContaining(target)
-            : expect.not.objectContaining({ sessionKey: expect.anything() }),
-        );
-        expect(Value.Check(tool.outputSchema!, details)).toBe(true);
-      } finally {
-        vi.useRealTimers();
-        execution.mockRestore();
-      }
     },
   );
 
@@ -984,7 +950,7 @@ describe("sessions_send dispatch admission", () => {
     expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
   });
 
-  it.each(["rejected", "revoked", "pending"] as const)(
+  it.each(["rejected", "revoked"] as const)(
     "does not start A2A when admission is %s",
     async (admission) => {
       const controller = new AbortController();
@@ -992,13 +958,10 @@ describe("sessions_send dispatch admission", () => {
       const callGateway = mockGateway(async (request) => {
         switch (request.method) {
           case "agent":
-            if (admission !== "pending") {
-              if (admission === "revoked") {
-                controller.abort(new Error(rejection));
-              }
-              throw new Error(rejection);
+            if (admission === "revoked") {
+              controller.abort(new Error(rejection));
             }
-            return { runId, status: "in_flight", admissionPending: true };
+            throw new Error(rejection);
           case "agent.wait":
             return { status: "timeout" };
           default:
@@ -1013,24 +976,33 @@ describe("sessions_send dispatch admission", () => {
         status: "error",
         runId,
         sessionKey: targetSessionKey,
-        error:
-          admission !== "pending"
-            ? rejection
-            : expect.stringMatching(/admission|unconfirmed|pending/i),
+        error: rejection,
       });
-      if (admission === "pending") {
-        expect.soft(result.details).toMatchObject({
-          sentBeforeError: true,
-          error: expect.stringMatching(/(?:inspect|check).*before.*retry/i),
-        });
-      } else {
-        expect.soft(result.details).not.toHaveProperty("sentBeforeError");
-      }
+      expect.soft(result.details).not.toHaveProperty("sentBeforeError");
       expect.soft(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect.soft(requestParams(callGateway, "agent")).toHaveLength(1);
       expect.soft(requestParams(callGateway, "agent.wait")).toHaveLength(0);
     },
   );
+
+  it("repeats a pending admission with the same run ID until it is accepted", async () => {
+    let calls = 0;
+    const callGateway = mockAgentGateway(async () => {
+      calls += 1;
+      return calls < 3
+        ? { runId, status: "in_flight", admissionPending: true }
+        : { runId, status: "accepted" };
+    }, true);
+    const result = await execute(createTool({ callGateway }), "pending-admission");
+    expect(result.details).toMatchObject({ runId, status: "accepted" });
+    const sends = requestParams(callGateway, "agent");
+    expect(sends).toHaveLength(3);
+    expect(sends.map((send) => (send as { idempotencyKey?: string }).idempotencyKey)).toEqual([
+      runId,
+      runId,
+      runId,
+    ]);
+  });
 
   async function runOperatorChildSend(params: {
     name: string;

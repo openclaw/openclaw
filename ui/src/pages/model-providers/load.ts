@@ -1,3 +1,4 @@
+import type { RouteLoaderOptions } from "@openclaw/uirouter";
 import type { UsageSummary } from "../../../../src/infra/provider-usage.types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
@@ -5,6 +6,7 @@ import type {
   ModelCatalogProviderOutcome,
   ModelCatalogResult,
 } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
@@ -54,6 +56,77 @@ function settleRequest<T>(promise: Promise<T>): Promise<RequestResult<T>> {
     (result) => ({ ok: true, result }),
     (error: unknown) => ({ ok: false, error }),
   );
+}
+
+export async function loadModelProvidersRoute(
+  context: Pick<ApplicationContext, "gateway" | "agents" | "runtimeConfig">,
+  options: RouteLoaderOptions,
+  entry: {
+    firstRun: boolean;
+    gatewaySnapshot: ApplicationContext["gateway"]["snapshot"];
+    selection: ApplicationContext["agentSelection"];
+    selectionIntentRevision: number;
+    agentId: string | null;
+  },
+) {
+  const { gateway } = context;
+  const { firstRun, gatewaySnapshot, selection, selectionIntentRevision } = entry;
+  let { agentId } = entry;
+  const search = new URLSearchParams(options.location.search);
+  const connect = search.get("connect") === "1";
+  const provider = search.get("provider")?.trim() ?? "";
+  const pluginId = connect ? search.get("plugin")?.trim() || undefined : undefined;
+  const connectProfile = connect ? search.get("connectProfile") : null;
+  const owner = () => ({
+    gateway,
+    gatewaySnapshot,
+    selectionIntentRevision,
+    connect:
+      connect &&
+      (connectProfile === null || (agentId !== null && search.get("connectAgent") === agentId)),
+    connectProfile: connectProfile ?? undefined,
+    firstRun,
+    provider,
+    ...(pluginId ? { pluginId } : {}),
+    agentId,
+  });
+  const client = gatewaySnapshot.phase === "connected" ? gatewaySnapshot.client : null;
+  const isCurrent = () => {
+    const current = gateway.snapshot;
+    return (
+      options.shouldRun() &&
+      current.phase === "connected" &&
+      current.client === gatewaySnapshot.client &&
+      current.hello === gatewaySnapshot.hello &&
+      selection.intentRevision === selectionIntentRevision &&
+      selection.state.selectedId === agentId
+    );
+  };
+  if (client && isCurrent()) {
+    void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
+    if (!agentId) {
+      await context.agents.ensureList();
+      agentId = selection.state.selectedId;
+    }
+    if (agentId && isCurrent()) {
+      const controller = new AbortController();
+      const read = startModelProvidersData(client, {
+        agentId,
+        signal: AbortSignal.any([options.signal, controller.signal]),
+      });
+      return {
+        ...owner(),
+        data: { ...EMPTY_MODEL_PROVIDERS_DATA, ...(await read.auth) },
+        catalog: { promise: read.catalog, controller },
+        client,
+      };
+    }
+  }
+  return {
+    ...owner(),
+    data: EMPTY_MODEL_PROVIDERS_DATA,
+    client: null,
+  };
 }
 
 export function startModelProvidersData(

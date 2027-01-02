@@ -7,6 +7,7 @@ import { captureSessionStoreReadCandidate } from "../config/sessions/session-sto
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
 import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -14,6 +15,8 @@ import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-
 import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import type { SessionTranscriptReadScope } from "./session-transcript-readers.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
+
+type ManagedImageSessionScope = SessionTranscriptReadScope & { sessionEntry: SessionEntry };
 
 export async function withManagedImageSessionRead<T>(
   params: {
@@ -25,7 +28,7 @@ export async function withManagedImageSessionRead<T>(
     unavailable?: T;
     propagateReadError?: (error: unknown) => boolean;
   },
-  consume: (scope: SessionTranscriptReadScope, assertCurrent: () => void) => Promise<T>,
+  consume: (scope: ManagedImageSessionScope, assertCurrent: () => void) => Promise<T>,
 ): Promise<T | null> {
   const { cfg, sessionKey, agentId, stateDir } = params;
   params.assertCurrent();
@@ -115,7 +118,7 @@ export async function withManagedImageSessionRead<T>(
             assertExistingDatabaseIdentity(pathname, identity);
           }
         };
-        let matched: SessionTranscriptReadScope | undefined;
+        let matched: ManagedImageSessionScope | undefined;
         for (const [index, { database }] of source.reads.entries()) {
           const scope = {
             agentId,

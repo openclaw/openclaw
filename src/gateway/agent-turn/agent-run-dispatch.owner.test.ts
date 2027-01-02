@@ -339,6 +339,22 @@ describe("Gateway dispatch run ownership", () => {
     },
   );
 
+  it.each([
+    async () => {
+      throw new Error("conflicts with the committed input");
+    },
+    async () => undefined,
+  ])("starts no runtime for a resend it cannot confirm (%#)", async (validateCommittedInput) => {
+    const { params } = createDispatch();
+    const loadMedia = vi.fn();
+    await dispatchAgentRunFromGateway({ ...params, loadMedia, validateCommittedInput });
+    expectCalls(0, mocks.agentCommand, loadMedia);
+    expect(params.io.emitFinal).toHaveBeenCalledWith(
+      expect.arrayContaining([false, expect.objectContaining({ status: "error" })]),
+      expect.anything(),
+    );
+  });
+
   it("keeps rejected pre-dispatch results with their admitted registration", async () => {
     const { runId, sessionKey, entry, params } = createDispatch();
     const successor = createSuccessor(entry, runId, {

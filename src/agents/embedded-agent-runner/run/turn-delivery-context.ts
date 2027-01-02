@@ -15,6 +15,7 @@ type TurnDeliveryFacts = {
   chatType?: ChatType;
   channel?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  privateCompletion?: boolean;
   requireExplicitMessageTarget?: boolean;
   messageToolFinalByDefault?: boolean;
 };
@@ -40,7 +41,10 @@ export function buildTurnDeliveryContextFragments(
   const session = resolveSessionPromptDelivery(facts);
   const turnMode = facts.sourceReplyDeliveryMode ?? "automatic";
   const lines: string[] = [];
-  if (turnMode !== session.sourceReplyDeliveryMode) {
+  if (
+    turnMode !== session.sourceReplyDeliveryMode &&
+    !(facts.privateCompletion && turnMode === "automatic")
+  ) {
     lines.push(
       turnMode === "message_tool_only"
         ? facts.messageToolAvailable

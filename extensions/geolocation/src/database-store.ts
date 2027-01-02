@@ -109,8 +109,9 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
 
   const openFromDisk = async (): Promise<GeolocationDatabase> => {
     const { Reader } = await import("maxmind");
-    const refreshDue = Date.now() > refreshAfter;
-    const age = await readFileAge(target, new Date());
+    const now = new Date();
+    const refreshDue = now.getTime() > refreshAfter;
+    const age = await readFileAge(target, now);
     let downloaded: DatabaseReader | undefined;
     if (age === undefined) {
       downloaded = await downloadDatabase(deps, target);
@@ -129,7 +130,10 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
     };
     opened = reader;
     if (refreshDue) {
-      refreshAfter = Date.now() + deps.settings.refreshMs;
+      refreshAfter =
+        age !== undefined && age <= deps.settings.refreshMs
+          ? now.getTime() + deps.settings.refreshMs - age
+          : Date.now() + deps.settings.refreshMs;
     }
     clearTimeout(idleTimer);
     idleTimer = cached ? setTimeout(releaseReader, READER_IDLE_MS).unref() : undefined;

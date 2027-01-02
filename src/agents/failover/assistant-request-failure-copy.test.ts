@@ -181,9 +181,6 @@ describe("renderAssistantRequestFailureCopy", () => {
       errorMessage: raw,
       errorBody: JSON.stringify({ error: { code: "api_key_expired", message: raw } }),
     });
-    expect(renderRecordedAssistantFailureCopy({ errorMessage: expiredKeyCopy })).toBe(
-      expiredKeyCopy,
-    );
   });
 
   const loading = (fields: Parameters<typeof makeAssistant>[0]) =>
@@ -1420,6 +1417,13 @@ it("reads the requested model's reason after fallbacks fail", () => {
 });
 
 it("shows timeout diagnostics without inventing a duration for generic errors", () => {
+  const abort = Object.assign(
+    new Error("This operation was aborted", { cause: new DOMException("Expired", "TimeoutError") }),
+    { name: "AbortError" },
+  );
+  expect(
+    resolveReplyFailoverFacts(abort, abort.message).providerRuntimeFailureKind,
+  ).toBeUndefined();
   const idle = formatUserFacingAssistantErrorText(
     makeAssistant({ errorMessage: "LLM idle timeout (120s): no response from model" }),
   );

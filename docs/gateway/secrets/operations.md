@@ -114,6 +114,7 @@ The migration is complete only when the re-audit is clean. Until then, agents ma
     - Unresolved refs, and `models.json` files that are unreadable, symlinked, or over 5 MiB (`REF_UNRESOLVED`).
     - Auth profiles that take priority over config refs.
     - Plaintext config values that match a stored secret.
+    - `singleValue` secret files that other users can read (`SECRET_FILE_READABLE`), with the command to restrict them.
 
     Audit skips exec SecretRefs so it does not run their commands. Add `--allow-exec` to check them.
 

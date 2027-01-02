@@ -410,6 +410,28 @@ describe("gateway server chat", () => {
         const predecessor = await startInterruptibleChatRun(oldRunId, releasePredecessor.promise);
         mockGetReplyFromConfigOnce(async () => ({ text: "Replacement completed." }));
         try {
+          if (method === "chat.send") {
+            const expired = await rpcReq(ws, method, {
+              sessionKey: "main",
+              queueMode: "interrupt",
+              message: "expired photo",
+              attachments: [
+                {
+                  type: "image",
+                  mimeType: "image/png",
+                  imageUploadId: "a".repeat(64),
+                  sha256: "b".repeat(64),
+                  sizeBytes: 128,
+                },
+              ],
+              idempotencyKey: `${newRunId}-photo`,
+            });
+            expect(expired).toMatchObject({
+              ok: false,
+              error: { details: { code: "PHOTO_UPLOAD_REQUIRED" } },
+            });
+            expect(predecessor.cancelled).toBe(false);
+          }
           await expect(
             rpcReq(ws, method, {
               ...(method === "chat.send"

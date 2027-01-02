@@ -447,7 +447,7 @@ describe("subagents info", () => {
         cfg: infoConfig,
         controllerSessionKey: "agent:main:main",
       });
-      expect(prompt).toContain(`run=${run.runId}; status=${status};`);
+      expect(prompt?.lists).toContain(`run=${run.runId}; status=${status};`);
     }
   });
 
@@ -574,6 +574,46 @@ describe("subagents info", () => {
       ["Invalid Date"],
     );
   });
+
+  it.each([
+    ["legacy", "delivered", undefined, "settled", undefined],
+    [
+      "consumed",
+      "delivered",
+      { state: "consumed", runId: "recipient" },
+      "settled",
+      "marked consumed",
+    ],
+    ["pending", "pending", { state: "waiting" }, "pending", "waiting"],
+    ["waiting", "in_progress", { state: "waiting" }, "in_progress", "waiting"],
+    ["discarded wait", "discarded", { state: "waiting" }, "discarded", undefined],
+    [
+      "discarded after consumption",
+      "discarded",
+      { state: "consumed", runId: "recipient" },
+      "discarded",
+      "marked consumed",
+    ],
+  ] as const)(
+    "reports only recorded completion and input state for %s",
+    async (id, status, requesterDelivery, handling, input) => {
+      const now = Date.now();
+      const run = timedRun(id, "inspect result", now - 1000, {
+        endedAt: now,
+        delivery: { status, requesterDelivery },
+      });
+      const text = await inspectRun(run);
+      expect(text).toContain(`Completion handling: ${handling}`);
+      if (input) {
+        expect(text).toContain(`Parent input: ${input}`);
+      } else {
+        expect(text).not.toContain("Parent input:");
+      }
+      expect(text).not.toContain("User-facing reply:");
+      expect(text).not.toContain("saved in the parent transcript");
+      expect(text).not.toContain("Delivery: delivered");
+    },
+  );
 
   it("sanitizes leaked task details in /subagents info", async () => {
     const now = Date.now();

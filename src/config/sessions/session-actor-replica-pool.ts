@@ -4,6 +4,7 @@ import type { ReplicaCell, ReplicaPool } from "./session-actor-replica.types.js"
 export const sessionActorReplicaPool = resolveGlobalSingleton<ReplicaPool>(
   Symbol.for("openclaw.sessionActorReplicas"),
   () => ({
+    postgresOwners: new WeakMap(),
     cells: new Map(),
     cellsBySessionKey: new Map(),
     sharedFields: new Map(),
@@ -16,6 +17,7 @@ export const sessionActorReplicaPool = resolveGlobalSingleton<ReplicaPool>(
     for (const cell of owner.cells.values()) {
       discard(cell);
     }
+    owner.postgresOwners = new WeakMap();
     owner.cells.clear();
     owner.cellsBySessionKey.clear();
     owner.snapshots = 0;

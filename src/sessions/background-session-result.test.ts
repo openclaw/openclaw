@@ -22,7 +22,12 @@ import {
 } from "../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { forkCliSessionBindings } from "../config/sessions/cli-session-binding.js";
+import {
+  forkSessionFromParentTranscript,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import {
   readTranscriptEventId,
@@ -302,7 +307,7 @@ it("places a GitHub publication receipt that lands during a tool call after the 
   expect(JSON.stringify(replay.slice(0, requests[1]!.length))).toBe(JSON.stringify(requests[1]));
 });
 
-it("hands results from a CLI turn to the next one, with or without a built-in turn between", async ({
+it("hands results from a CLI turn to resumes and forks, with or without a built-in turn between", async ({
   onTestFinished,
 }) => {
   const target = await createTarget();
@@ -356,7 +361,14 @@ it("hands results from a CLI turn to the next one, with or without a built-in tu
   const reopened = await SessionManager.openAsync(target.scope);
   await reopened.appendMessageAsync(
     attachSessionTranscriptRunId(
-      createAssistant({ ...testModel, provider: "claude-cli" }, "Done"),
+      {
+        ...createAssistant({ ...testModel, provider: "claude-cli" }, "Done"),
+        __openclaw: {
+          importedFrom: "claude-cli",
+          cliSessionId: "native",
+          externalId: "completed-checkpoint",
+        },
+      },
       transcriptCursor.runId,
     ),
   );
@@ -372,7 +384,50 @@ it("hands results from a CLI turn to the next one, with or without a built-in tu
         rawTranscriptReseedReason: "missing-transcript",
       })
     ).reseedMessages;
+  let forks = 0;
   const expectHandedOver = async () => {
+    const parentEntry = {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      cliSessionBindings: {
+        "claude-cli": {
+          sessionId: "native",
+          resumeCheckpointId: "completed-checkpoint",
+          transcriptCursor,
+        },
+      },
+    };
+    const sessionKey = `${target.sessionKey}-fork-${++forks}`;
+    const fork = await forkSessionFromParentTranscript({
+      ...target.scope,
+      parentEntry,
+      parentSessionKey: target.sessionKey,
+      sessionKey,
+    });
+    expect(fork.status).toBe("created");
+    if (fork.status !== "created") {
+      throw new Error("Expected a transcript fork");
+    }
+    const scope = { ...target.scope, sessionKey, sessionId: fork.transcript.sessionId };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const forked = await load({
+      ...scope,
+      sessionTarget: scope,
+      nativeSessionId: "native",
+      cliSessionBinding: forkCliSessionBindings(parentEntry, () => true, scope.sessionId)?.[
+        "claude-cli"
+      ],
+    });
+    expect(count(forked.resumeContext)).toEqual([2, 1]);
+    expect(forked.resumeContext).not.toContain('"content":"Go"');
+    expect(forked.resumeContext).not.toContain('"content":"Done"');
+    const continued = await load({
+      ...scope,
+      sessionTarget: scope,
+      nativeSessionId: "fork-native",
+      cliSessionBinding: { sessionId: "fork-native", transcriptCursor: forked.transcriptCursor },
+    });
+    expect(count(continued.resumeContext)).toEqual([0, 0]);
     const next = await resume();
     expect(count(next.resumeContext)).toEqual([2, 1]);
     expect(count((await resume(next.transcriptCursor)).resumeContext)).toEqual([0, 0]);

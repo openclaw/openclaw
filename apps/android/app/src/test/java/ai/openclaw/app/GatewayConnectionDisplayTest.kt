@@ -65,14 +65,13 @@ class GatewayConnectionDisplayTest {
   }
 
   @Test
-  fun shortDropStaysQuietWhileTheAppRetries() {
+  fun automaticRetriesStayQuietThenShowOneHint() {
     val retry = GatewayConnectionDisplay(false, "Gateway error: 503 Service Unavailable", null)
     val starting = problem("GATEWAY_STARTING").copy(pauseReconnect = false, retryable = true)
     assertEquals(ChatOfflineNoticeKind.None, resolveChatOfflineNotice(retry, 0))
     assertEquals(ChatOfflineNoticeKind.None, resolveChatOfflineNotice(retry.copy(problem = starting), 2_999))
     assertEquals(ChatOfflineNoticeKind.Reconnecting, resolveChatOfflineNotice(retry, 3_000))
-    assertEquals(ChatOfflineNoticeKind.Reconnecting, resolveChatOfflineNotice(retry.copy(statusText = "Reconnecting…"), 29_999))
-    assertEquals(ChatOfflineNoticeKind.Panel, resolveChatOfflineNotice(retry, 30_000))
+    assertEquals(ChatOfflineNoticeKind.Reconnecting, resolveChatOfflineNotice(retry.copy(statusText = "Reconnecting…"), 14_999))
     assertEquals(ChatOfflineNoticeKind.None, resolveChatOfflineNotice(retry.copy(isConnected = true), 30_000))
   }
 
@@ -81,6 +80,7 @@ class GatewayConnectionDisplayTest {
     val retry = GatewayConnectionDisplay(false, "Connecting…", null)
     val pairing = problem("PAIRING_REQUIRED").copy(pauseReconnect = false)
     assertEquals(ChatOfflineNoticeKind.Panel, resolveChatOfflineNotice(retry, null))
+    assertEquals(ChatOfflineNoticeKind.Panel, resolveChatOfflineNotice(retry.copy(statusText = "Reconnecting…"), 15_000))
     assertEquals(ChatOfflineNoticeKind.Panel, resolveChatOfflineNotice(retry.copy(statusText = "Offline"), 0))
     assertEquals(ChatOfflineNoticeKind.Panel, resolveChatOfflineNotice(retry.copy(problem = problem("AUTH_UNAUTHORIZED")), 0))
     assertEquals(ChatOfflineNoticeKind.Panel, resolveChatOfflineNotice(retry.copy(problem = pairing), 0))

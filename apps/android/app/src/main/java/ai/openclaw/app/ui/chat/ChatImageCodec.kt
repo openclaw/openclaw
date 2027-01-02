@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.AttachmentMetadataReadException
 import ai.openclaw.app.SharedAttachment
 import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.UnsupportedSharedAttachmentException
@@ -10,6 +11,7 @@ import ai.openclaw.app.node.JpegSizeLimiter
 import ai.openclaw.app.sharedAttachmentDisplayName
 import ai.openclaw.app.sharedAttachmentKindForMimeType
 import ai.openclaw.app.sharedAttachmentMimeTypeForAdmission
+import ai.openclaw.app.sharedAttachmentNameOrNull
 import ai.openclaw.app.takeUtf16Safe
 import ai.openclaw.app.ui.image.imageSampleSize
 import android.content.ContentResolver
@@ -30,7 +32,7 @@ import kotlin.math.roundToInt
 
 private const val CHAT_ATTACHMENT_MAX_WIDTH = 1600
 private const val CHAT_ATTACHMENT_START_QUALITY = 85
-private const val CHAT_DECODE_MAX_DIMENSION = 1600
+internal const val CHAT_DECODE_MAX_DIMENSION = 1600
 private const val CHAT_IMAGE_CACHE_BYTES = 16 * 1024 * 1024
 private const val VIDEO_THUMBNAIL_MAX_DIMENSION = 192
 private const val VIDEO_THUMBNAIL_QUALITY = 72
@@ -48,6 +50,60 @@ internal fun loadPickedMediaOrDocumentAttachment(
   uri: Uri,
 ): PendingAttachment = loadProviderAttachment(resolver, uri, shared = null)
 
+internal fun pickedAttachmentSource(
+  resolver: ContentResolver,
+  uri: Uri,
+  release: () -> Unit = {},
+): ChatAttachmentSource =
+  ChatAttachmentSource(
+    describe = { describePickedAttachment(resolver, uri) },
+    release = release,
+    read = { loadPickedMediaOrDocumentAttachment(resolver, uri) },
+  )
+
+internal fun sharedAttachmentSource(
+  resolver: ContentResolver,
+  attachment: SharedAttachment,
+): ChatAttachmentSource =
+  ChatAttachmentSource(
+    describe = {
+      ChatAttachmentLabel(
+        fileName = sharedAttachmentNameOrNull(attachment.uri) { sharedAttachmentDisplayName(resolver, it) }.orEmpty(),
+        mimeType = attachment.mimeType,
+        bytes = declaredAttachmentBytes(resolver, attachment.uri),
+        previewUri = if (attachment.kind == SharedAttachmentKind.Image) attachment.uri.toString() else null,
+      )
+    },
+    read = {
+      try {
+        loadSharedAttachment(resolver, attachment)
+      } catch (err: AttachmentMetadataReadException) {
+        when (val cause = err.cause) {
+          null -> throw UnsupportedSharedAttachmentException()
+          is SecurityException -> throw cause
+          else -> throw IllegalStateException(err)
+        }
+      }
+    },
+  )
+
+/** Names a picked file without opening it. Unsupported types are refused here, before anything is staged. */
+internal fun describePickedAttachment(
+  resolver: ContentResolver,
+  uri: Uri,
+): ChatAttachmentLabel {
+  val mimeType =
+    sharedAttachmentMimeTypeForAdmission(resolver.getType(uri), null) { sharedAttachmentDisplayName(resolver, uri) }
+      ?: throw UnsupportedSharedAttachmentException()
+  val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw UnsupportedSharedAttachmentException()
+  return ChatAttachmentLabel(
+    fileName = sharedAttachmentFileName(resolver, uri),
+    mimeType = mimeType,
+    bytes = declaredAttachmentBytes(resolver, uri),
+    previewUri = if (kind == SharedAttachmentKind.Image) uri.toString() else null,
+  )
+}
+
 /** Revalidates provider MIME metadata while the sender grant is live, then loads bounded bytes. */
 internal fun loadSharedAttachment(
   resolver: ContentResolver,
@@ -63,7 +119,7 @@ private fun loadProviderAttachment(
     sharedAttachmentMimeTypeForAdmission(resolver.getType(uri), shared?.mimeType) { sharedAttachmentDisplayName(resolver, uri) }
       ?: throw UnsupportedSharedAttachmentException()
   val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw UnsupportedSharedAttachmentException()
-  check(shared == null || (kind == shared.kind && mimeType == shared.mimeType)) { "attachment type changed" }
+  check(shared?.kind == null || (kind == shared.kind && mimeType == shared.mimeType)) { "attachment type changed" }
   if (kind == SharedAttachmentKind.Image) return loadSizedImageAttachment(resolver, uri)
 
   val maxBytes = chatComposerAttachmentDecodedByteLimit(mimeType)
@@ -111,19 +167,24 @@ private fun loadVideoThumbnailBase64(
     }
   }.getOrNull()
 
+private fun declaredAttachmentBytes(
+  resolver: ContentResolver,
+  uri: Uri,
+): Long? =
+  runCatchingCancellable {
+    resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+      val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+      if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) cursor.getLong(index) else null
+    }
+  }.getOrNull()
+
 private fun readBoundedAttachmentBytes(
   resolver: ContentResolver,
   uri: Uri,
   maxBytes: Long,
 ): ByteArray {
-  val declaredSize =
-    runCatchingCancellable {
-      resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-        val index = cursor.getColumnIndex(OpenableColumns.SIZE)
-        if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) cursor.getLong(index) else null
-      }
-    }.getOrNull()
-  if (declaredSize != null && declaredSize > maxBytes) throw IllegalStateException("attachment too large")
+  val declaredSize = declaredAttachmentBytes(resolver, uri)
+  if (declaredSize != null && declaredSize > maxBytes) throw AttachmentTooLargeException()
   val output = ByteArrayOutputStream()
   resolver.openInputStream(uri).use { input ->
     requireNotNull(input) { "attachment unavailable" }
@@ -133,7 +194,7 @@ private fun readBoundedAttachmentBytes(
       val count = input.read(buffer)
       if (count < 0) break
       total += count
-      if (total > maxBytes) throw IllegalStateException("attachment too large")
+      if (total > maxBytes) throw AttachmentTooLargeException()
       output.write(buffer, 0, count)
     }
   }
@@ -167,8 +228,8 @@ internal fun loadSizedImageAttachment(
 ): PendingAttachment {
   val fileName = normalizeAttachmentFileName(sharedAttachmentFileName(resolver, uri))
   val oriented =
-    decodeOrientedBitmap(CHAT_ATTACHMENT_MAX_WIDTH, Bitmap.Config.ARGB_8888) { resolver.openInputStream(uri) }
-      ?: throw IllegalStateException("unsupported attachment")
+    decodeOrientedBitmap(CHAT_ATTACHMENT_MAX_WIDTH, Bitmap.Config.ARGB_8888) { checkNotNull(resolver.openInputStream(uri)) { "attachment unavailable" } }
+      ?: throw UnsupportedSharedAttachmentException()
   val bitmap =
     oriented.scaleToMaxDimension(CHAT_ATTACHMENT_MAX_WIDTH).also { scaled ->
       if (scaled !== oriented) oriented.recycle()

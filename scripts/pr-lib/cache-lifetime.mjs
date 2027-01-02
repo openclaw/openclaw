@@ -857,6 +857,15 @@ export function recoverDependencyCache(planPath, planSha256) {
   );
 }
 
+function reportCacheMetadataWait(started, finished) {
+  const seconds = ((finished - started) / 1_000).toFixed(3);
+  console.error(`openclaw-pr-timing phase=dependency-cache-metadata-wait seconds=${seconds}`);
+}
+
+function isStorageExhausted(error) {
+  return error?.code === "ENOSPC" || error?.code === "EDQUOT";
+}
+
 function withCacheOwner(cache, operation, initialize, readOnly = false, recovery = false) {
   let created = false;
   if (initialize) {
@@ -872,6 +881,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
   }
   const cacheIdentity = directory(cache);
   const path = join(cache, ".metadata-lock");
+  const timeMetadataWait = process.env.OPENCLAW_PR_PHASE_TIMINGS === "1";
   const started = performance.now();
   let deadline = started + 1_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -905,6 +915,9 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     // Validation or a completed retirement may consume the wait budget without
     // contention. Bound failed acquisition, not the first admissible attempt.
     if (performance.now() >= deadline) {
+      if (timeMetadataWait) {
+        reportCacheMetadataWait(started, performance.now());
+      }
       const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
         ? `metadata is busy after ${Math.round(performance.now() - started)} ms`
         : "ledger is missing";
@@ -979,21 +992,33 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     const pollMs = now - started < 1_000 ? 10 : 100;
     Atomics.wait(pause, 0, 0, Math.max(0, Math.min(pollMs, deadline - now)));
   }
+  const acquired = timeMetadataWait ? performance.now() : started;
   assertCache();
   const identity = directory(path);
   const owner = join(path, `owner-${process.pid}-${randomUUID()}`);
-  mkdirSync(owner, { mode: 0o700 });
-  const ownerIdentity = directory(owner);
   const mutexPath = join(path, "lifetime");
-  const mutexFd = openSync(
-    mutexPath,
-    constants.O_CREAT | constants.O_EXCL | constants.O_RDWR,
-    0o600,
-  );
+  let ownerIdentity;
+  let mutexFd;
+  try {
+    mkdirSync(owner, { mode: 0o700 });
+    ownerIdentity = directory(owner);
+    mutexFd = openSync(mutexPath, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
+  } catch (error) {
+    if (isStorageExhausted(error) && same(directory(path), identity)) {
+      if (ownerIdentity && same(directory(owner), ownerIdentity)) {
+        rmdirSync(owner);
+      }
+      rmdirSync(path);
+    }
+    throw error;
+  }
   const lock = { cache, path, identity, owner };
   let context;
   try {
     processLifetime(["shared", "6"], null, mutexFd);
+    if (timeMetadataWait) {
+      reportCacheMetadataWait(started, acquired);
+    }
     if (created && readdirSync(cache).some((name) => name !== ".metadata-lock")) {
       throw new Error("New PR dependency namespace changed before initialization");
     }
@@ -1088,7 +1113,7 @@ export function stageDependencyCache(lock, entry, anchor) {
 export function publishDependencyCache(lock, stage, entry, anchor) {
   const context = ledger(lock);
   if (holdDependencyCache(lock, entry, anchor)) {
-    return;
+    return false;
   }
   if (dirname(stage) !== context.cache || !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))) {
     throw new Error("Frozen dependency stage is outside its owned namespace");
@@ -1098,6 +1123,98 @@ export function publishDependencyCache(lock, stage, entry, anchor) {
   // the explicit >24h orphan policy if they die between rename and commit.
   renameSync(stage, entry);
   acquire(context, entry, anchor, true, stage);
+  return true;
+}
+
+const dependencyTransitions = `
+    SELECT t.*, l.retired, l.lease_path, l.dev AS lease_dev, l.ino AS lease_ino,
+      l.uid AS lease_uid, l.mode AS lease_mode FROM dependency_transitions t
+    LEFT JOIN operation_lifetimes l ON l.anchor_path = t.anchor_path
+      AND l.anchor_dev = t.anchor_dev AND l.anchor_ino = t.anchor_ino`;
+
+function unpublishedStage(context, stage, anchor, requireLease) {
+  assertAnchor(anchor);
+  if (dirname(stage) !== context.cache || !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))) {
+    throw new Error("Frozen dependency stage is outside its owned namespace");
+  }
+  const row = context.db
+    .prepare(`${dependencyTransitions} WHERE t.path = ? AND t.kind = 'install'`)
+    .get(stage);
+  if (!row) {
+    return undefined;
+  }
+  if (
+    row.anchor_path !== anchor.path ||
+    row.anchor_dev !== String(anchor.dev) ||
+    row.anchor_ino !== String(anchor.ino)
+  ) {
+    throw new Error("Frozen dependency stage belongs to a different anchor");
+  }
+  if (!lstatSync(stage, { throwIfNoEntry: false })) {
+    return undefined;
+  }
+  if (
+    requireLease &&
+    (row.retired !== 0 ||
+      row.lease_path !== process.env.OPENCLAW_PR_LIFETIME_FILE ||
+      !hasStageLifetime(context.cache, row) ||
+      !rowMatches(row, "lease_", fstatSync(7, { bigint: true })))
+  ) {
+    throw new Error("PR operation lifetime changed");
+  }
+  const current = directory(stage);
+  if (!rowMatches(row, "", current)) {
+    throw new Error("PR dependency stage identity changed");
+  }
+  return current;
+}
+
+function discardableStage(cache, stage, anchor) {
+  try {
+    return withDependencyCacheLock(cache, (lock) =>
+      unpublishedStage(ledger(lock), stage, anchor, false),
+    );
+  } catch (error) {
+    if (!isStorageExhausted(error)) {
+      throw error;
+    }
+    const context = openLedger(cache, directory(cache), false, true);
+    try {
+      return unpublishedStage(context, stage, anchor, true);
+    } finally {
+      closeLedger(context);
+    }
+  }
+}
+
+export function discardDependencyCacheStage(cache, stage, anchor) {
+  const identity = discardableStage(cache, stage, anchor);
+  if (!identity) {
+    return false;
+  }
+  drainDependencyDirectory(stage, identity);
+  return withDependencyCacheLock(cache, (lock) => {
+    const context = ledger(lock);
+    assertAnchor(anchor);
+    if (lstatSync(stage, { throwIfNoEntry: false })) {
+      throw new Error("PR dependency stage identity changed after removal");
+    }
+    return (
+      context.db
+        .prepare(
+          `DELETE FROM dependency_transitions WHERE path = ? AND kind = 'install'
+         AND anchor_path = ? AND anchor_dev = ? AND anchor_ino = ?
+         AND dev = ? AND ino = ? AND uid = ? AND mode = ?`,
+        )
+        .run(
+          stage,
+          anchor.path,
+          String(anchor.dev),
+          String(anchor.ino),
+          ...identityValues(identity),
+        ).changes === 1
+    );
+  });
 }
 
 function assertDependencyTargets(targets, destination) {
@@ -1346,12 +1463,7 @@ function collectDependencyRetirements(lock, current, retired) {
   const eligibleInstallations = () =>
     eligible.all().filter((row) => join(context.cache, row.key) !== current);
   const registered = context.db.prepare("SELECT 1 FROM installations WHERE key = ?");
-  const transitions = `
-    SELECT t.*, l.retired, l.lease_path, l.dev AS lease_dev, l.ino AS lease_ino,
-      l.uid AS lease_uid, l.mode AS lease_mode FROM dependency_transitions t
-    LEFT JOIN operation_lifetimes l ON l.anchor_path = t.anchor_path
-      AND l.anchor_dev = t.anchor_dev AND l.anchor_ino = t.anchor_ino`;
-  const related = context.db.prepare(`${transitions} WHERE t.entry_key = ?`);
+  const related = context.db.prepare(`${dependencyTransitions} WHERE t.entry_key = ?`);
   const requestedKey = basename(current);
   const blocking = new Map();
   const publishers = new Set();
@@ -1493,7 +1605,7 @@ function collectDependencyRetirements(lock, current, retired) {
       budget--;
     }
   }
-  const ordered = context.db.prepare(`${transitions} ORDER BY t.path`).all();
+  const ordered = context.db.prepare(`${dependencyTransitions} ORDER BY t.path`).all();
   const removeTransition = context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?");
   const absentCompetitors = new Set();
   if (blocking.size || ordered.some(unrecordedStage)) {
@@ -2004,6 +2116,16 @@ export function retireAnchorDependencies(anchor, retire) {
   withCacheOwner(cache, (lock) => settleRetirement(ledger(lock), anchor, snapshot), false);
 }
 
+function drainDependencyDirectory(path, identity) {
+  if (!lstatSync(path, { throwIfNoEntry: false })) {
+    return;
+  }
+  if (!same(directory(path), identity)) {
+    throw new Error("PR dependency retirement identity changed after unlock");
+  }
+  rmSync(path, { recursive: true, force: true });
+}
+
 function collectAndDrain(cache, current, hold) {
   const retired = [];
   const failures = [];
@@ -2021,13 +2143,7 @@ function collectAndDrain(cache, current, hold) {
   });
   for (const { path, identity } of retired) {
     try {
-      if (!lstatSync(path, { throwIfNoEntry: false })) {
-        continue;
-      }
-      if (!same(directory(path), identity)) {
-        throw new Error("PR dependency retirement identity changed after unlock");
-      }
-      rmSync(path, { recursive: true, force: true });
+      drainDependencyDirectory(path, identity);
     } catch (error) {
       failures.push(error);
     }

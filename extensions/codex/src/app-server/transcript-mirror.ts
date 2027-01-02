@@ -27,6 +27,7 @@ import {
   type MirroredAgentMessage,
 } from "./transcript-mirror-attestation.js";
 import {
+  isSavedAnswerIdentity,
   mirror,
   readMirroredAssistantText,
   type CodexAppServerTranscriptMirrorResult,
@@ -146,8 +147,12 @@ async function mirrorBestEffort(params: {
               settlementWarning: params.settlementWarning,
             },
       prepareAssistantTranscriptMessage: contextHandoff
-        ? (message, sourceText) =>
-            withContextHandoff(prepare ? prepare(message, sourceText) : message, contextHandoff)
+        ? (message, sourceText) => {
+            const prepared = prepare ? prepare(message, sourceText) : message;
+            return isSavedAnswerIdentity(readMirrorIdentity(message), `${params.turnId}:`)
+              ? prepared
+              : withContextHandoff(prepared, contextHandoff);
+          }
         : prepare,
       config: params.params.config,
     });
@@ -185,10 +190,7 @@ async function mirrorBestEffort(params: {
     const assistantTranscriptMessage = mirroredMessages.find(
       (message) => readMirrorIdentity(message) === assistantMirrorIdentity,
     );
-    const assistantTranscriptOwned = Boolean(
-      assistantTranscriptMessage &&
-      mirrorResult.assistantMirrorIdentitiesOwned.includes(assistantMirrorIdentity),
-    );
+    const assistantTranscriptOwned = Boolean(assistantTranscriptMessage);
     const assistantTranscriptIdempotencyKey = normalizeOptionalString(
       (assistantTranscriptMessage as { idempotencyKey?: unknown } | undefined)?.idempotencyKey,
     );
@@ -356,7 +358,6 @@ async function deliverAsyncMessageBestEffort(params: {
     .join(":")}`;
   const target = params.params.sessionTarget;
   let text: string | undefined;
-  let unreadable = false;
   let omitted = params.omittedMirrorIdentities?.has(mirrorIdentity) === true;
   if (target && !omitted) {
     let result: CodexAppServerTranscriptMirrorResult;
@@ -386,10 +387,6 @@ async function deliverAsyncMessageBestEffort(params: {
     }
 
     omitted = result.omittedMirrorIdentities?.has(mirrorIdentity) === true;
-    unreadable = result.unreadableMirrorIdentities?.has(mirrorIdentity) === true;
-    if (!omitted && !result.assistantMirrorIdentitiesOwned.includes(mirrorIdentity)) {
-      return "retry";
-    }
     text = readMirroredAssistantText(
       result.messagesPresent.find((message) => readMirrorIdentity(message) === mirrorIdentity),
     );
@@ -402,9 +399,7 @@ async function deliverAsyncMessageBestEffort(params: {
 
   const replyText = omitted
     ? "OpenClaw couldn’t deliver a Codex update after a problem saving it to chat history."
-    : unreadable
-      ? "OpenClaw couldn’t load a saved Codex update to send it here."
-      : text;
+    : text;
   const onBlockReply = params.params.onBlockReply;
   if (onBlockReply && replyText !== undefined) {
     try {
@@ -417,16 +412,13 @@ async function deliverAsyncMessageBestEffort(params: {
       const warning = target
         ? "failed to deliver persisted codex async agent message"
         : "failed to deliver codex async agent message";
-      embeddedAgentLog.warn(
-        omitted || unreadable ? "failed to deliver codex async storage notice" : warning,
-        {
-          error: formatErrorMessage(error),
-          itemId: params.itemId,
-          runId: params.params.runId,
-          threadId: params.threadId,
-          turnId: params.turnId,
-        },
-      );
+      embeddedAgentLog.warn(omitted ? "failed to deliver codex async storage notice" : warning, {
+        error: formatErrorMessage(error),
+        itemId: params.itemId,
+        runId: params.params.runId,
+        threadId: params.threadId,
+        turnId: params.turnId,
+      });
       return "retry";
     }
   }

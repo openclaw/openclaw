@@ -24,7 +24,7 @@ openclaw plugins list --json
   Show details for each plugin: format, source, origin, version, and activation.
 </ParamField>
 <ParamField path="--json" type="boolean">
-  Machine-readable inventory with registry diagnostics. `dependencyStatus` shows whether the plugin's npm dependencies are present.
+  Machine-readable inventory with registry diagnostics. `runtimeChecked: false` means registration has not been checked, even when a plugin's inventory `status` is `loaded`. `dependencyStatus` shows whether the plugin's npm dependencies are present.
 </ParamField>
 
 This shows installed state, not what the running Gateway has loaded. For that, use

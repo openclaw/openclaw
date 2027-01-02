@@ -3,27 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.unit.dp
 
 internal enum class WorkedToolOutcome { Failed, Blocked, Skipped, Unknown }
 
@@ -71,7 +51,7 @@ internal fun prepareCompletedWorkSpans(
           item.turnBoundary
         }
 
-        is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice -> {
+        is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice, ChatTimelineItem.HistoryGap -> {
           true
         }
 
@@ -103,7 +83,7 @@ internal fun prepareCompletedWorkSpans(
 
   fun isOutput(item: ChatTimelineItem): Boolean =
     when (item) {
-      is ChatTimelineItem.ToolActivity -> {
+      is ChatTimelineItem.ToolActivity, is ChatTimelineItem.DelegationReceipt -> {
         true
       }
 
@@ -131,7 +111,8 @@ internal fun prepareCompletedWorkSpans(
 
   fun isCompletedReply(item: ChatTimelineItem): Boolean = item is ChatTimelineItem.Message && isOutput(item) && hasReplyContent(item.message) && item.message.phase != "commentary" && !hasUnresolvedWork(item)
 
-  fun isWork(item: ChatTimelineItem): Boolean = isOutput(item) && (item !is ChatTimelineItem.Message || (!hasMedia(item.message) && item.message.phase != "final_answer"))
+  // A delivered automation is a message of its own, not a step of the next reply.
+  fun isWork(item: ChatTimelineItem): Boolean = isOutput(item) && item !is ChatTimelineItem.DelegationReceipt && (item !is ChatTimelineItem.Message || (item.message.origin == null && !hasMedia(item.message) && item.message.phase != "final_answer" && !item.message.asksQuestion))
   // Steering messages continue an existing run; they are not completed-turn boundaries.
   val runTurns = mutableMapOf<String, Int>()
   val continuations = mutableMapOf<Int, Int>()
@@ -363,33 +344,14 @@ internal fun workedSummaryLabel(durationMs: Long?): String {
 @Composable
 internal fun ChatWorkedSummary(
   item: ChatTimelineItem.WorkedSummary,
-  onToggle: () -> Unit,
+  onOpen: (String) -> Unit,
 ) {
-  val color = ClawTheme.colors.textMuted
-  Column(modifier = Modifier.fillMaxWidth()) {
-    Column(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .semantics { stateDescription = if (item.expanded) nativeString("Expanded") else nativeString("Collapsed") }
-          .clickable(role = Role.Button, onClick = onToggle)
-          .padding(vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(workedSummaryLabel(item.durationMs), style = ClawTheme.type.body, color = color)
-        Icon(
-          if (item.expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-          contentDescription = null,
-          tint = color,
-          modifier = Modifier.size(16.dp),
-        )
-      }
-      val outcomes = WorkedToolOutcome.entries.mapNotNull { outcome -> item.outcomes[outcome]?.let { workedToolOutcomeLabel(outcome, it) } }
-      if (outcomes.isNotEmpty()) {
-        Text(outcomes.joinToString(" · "), style = ClawTheme.type.caption, color = ClawTheme.colors.warning)
-      }
-    }
-    HorizontalDivider(color = ClawTheme.colors.border)
-  }
+  // Failed attempts are read inside Activity; a screen reader also hears them here.
+  val outcomes = WorkedToolOutcome.entries.mapNotNull { outcome -> item.outcomes[outcome]?.let { workedToolOutcomeLabel(outcome, it) } }
+  ChatActivityLine(
+    label = item.tools?.let { completedToolGroupSummary(it, toolActivityLabels()) }?.ifEmpty { null } ?: workedSummaryLabel(item.durationMs),
+    expanded = null,
+    onClick = { item.activitySteps().firstOrNull()?.let { onOpen(it.key) } },
+    spokenDetail = outcomes.joinToString(". "),
+  )
 }

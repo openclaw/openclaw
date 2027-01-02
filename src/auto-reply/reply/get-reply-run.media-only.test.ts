@@ -2323,6 +2323,109 @@ describe("runPreparedReply media-only handling", () => {
     },
   );
 
+  it.each([
+    ["a waiting Control UI message", "control-ui", { replayed: true }, ["inline-widgets"]],
+    ["an interrupted Control UI turn", "control-ui", { interrupted: true }, undefined],
+    ["a waiting message from another client", "internal", { replayed: true }, undefined],
+    ["a turn that is neither", "control-ui", {}, undefined],
+    [
+      "a waiting Control UI message in a chat last used from the terminal",
+      "control-ui",
+      { replayed: true, caps: ["tool-events"] },
+      ["inline-widgets"],
+    ],
+    [
+      "a connected client",
+      "control-ui",
+      { replayed: true, client: ["tool-events"] },
+      ["tool-events"],
+    ],
+  ] as const)(
+    "keeps inline widgets after a restart for %s",
+    async (_name, ingress, turnFacts, caps) => {
+      const facts: {
+        replayed?: boolean;
+        interrupted?: boolean;
+        caps?: readonly string[];
+        client?: readonly string[];
+      } = turnFacts;
+      const scopes = ["operator.read", "operator.write"];
+      await runPrepared({
+        isNewSession: false,
+        sessionEntry: {
+          sessionId: "chart-session",
+          updatedAt: 1,
+          clientCapabilities: [...(facts.caps ?? ["inline-widgets", "ui-commands"])],
+        },
+        opts: {
+          operatorAuthority: runFixtures.createTestOperatorAuthority({
+            profileId: "chart-person",
+            scopes,
+            recoverySnapshot: {
+              profileId: "chart-person",
+              assignedRole: null,
+              githubLogin: null,
+              grant: null,
+              aliasBindingIds: [],
+              scopes,
+              authPolicy: {
+                generation: "",
+                grantGeneration: "chart",
+                role: "operator",
+                authMethod: "token",
+              },
+              controlUiAdmin: false,
+              localOperator: false,
+              sourceIngress: ingress,
+            },
+          }),
+          ...(facts.interrupted
+            ? {
+                internalEventExecution: {
+                  pinnedWidgetAuthoring: true,
+                  onStarted: vi.fn(),
+                  onTerminal: vi.fn(),
+                },
+              }
+            : {}),
+        },
+        ...turn("Draw a chart.", {
+          ...createProviderSurface("webchat"),
+          ReplayedUserInput: facts.replayed,
+          GatewayClientCaps: facts.client && [...facts.client],
+        }),
+      });
+      expect(requireRunReplyAgentCall(-1).followupRun.run.clientCaps).toEqual(caps);
+    },
+  );
+
+  it.each([
+    ["discord", "work", "Anna"],
+    ["discord", "home", undefined],
+    ["slack", "work", undefined],
+  ])("applies a saved sender on %s/%s only where it signed in", async (channel, account, name) => {
+    await runPrepared({
+      opts: {
+        internalEventExecution: {
+          turnSender: { messageProvider: "discord", accountId: "work", senderName: "Anna" },
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+        },
+      },
+      ...turn("The build is done.", {
+        ...createProviderSurface(channel),
+        InternalTurnSource: "event",
+        ChatType: "group",
+        OriginatingChannel: channel,
+        OriginatingTo: "group:1",
+        AccountId: account,
+      }),
+    });
+    const { requesterOrigin } = requireRunReplyAgentCall(-1).followupRun.run;
+    expect(requesterOrigin?.senderName).toBe(name);
+    expect(requesterOrigin).toMatchObject({ messageProvider: channel, accountId: account });
+  });
+
   it.each(["background-task", "exec-event"])(
     "keeps event metadata private and preserves %s provenance",
     async (sourceTool) => {

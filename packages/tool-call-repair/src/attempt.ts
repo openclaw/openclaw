@@ -2,8 +2,12 @@ import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
-import type { PlainTextToolCallNameMatcher } from "./contracts.js";
+import type {
+  PlainTextToolCallNameMatcher,
+  PlainTextToolCallProtectedRangeResolver,
+} from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks } from "./payload.js";
+import { extractStandaloneCandidate } from "./stream-normalizer-snapshot.js";
 
 type ToolCallShapedTextDetection = {
   kind: "json_tool_call" | "xml_tool_call" | "bracketed_tool_call" | "react_action";
@@ -16,6 +20,8 @@ const MAX_SCAN_CHARS = 20_000;
 const MAX_JSON_CANDIDATES = 20;
 const MAX_JSON_CANDIDATE_CHARS = 8_000;
 const MAX_ATTEMPT_CHARS = 256_000;
+const MAX_OPENERS = 16;
+const OPENER_RE = /(?:^|[\r\n])[ \t]*<function=([\w.:-]{1,120})>\s*<parameter=/gi;
 
 function readToolName(record: Record<string, unknown>): string | undefined {
   return (
@@ -233,6 +239,47 @@ export function detectToolCallShapedText(text: string): ToolCallShapedTextDetect
     detectJsonToolCall(trimmed) ??
     detectReactAction(trimmed)
   );
+}
+
+export function findOpenTextToolCallNames(
+  message: unknown,
+  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
+): string[] {
+  const text = extractStandaloneCandidate(message)?.text ?? "";
+  const close =
+    text.length <= MAX_ATTEMPT_CHARS && /([\r\n][ \t]*)?<\/parameter>\s*<\/function>/i.exec(text);
+  if (
+    !close ||
+    !close[1] ||
+    !/^\s*(?:<\/?tool_calls?>\s*)*$/i.test(text.slice(close.index + close[0].length))
+  ) {
+    return [];
+  }
+  const ranges = (resolveProtectedRanges?.(text) ?? []).toSorted((a, b) => a.start - b.start);
+  const endingStart = close.index + close[1].length;
+  if (ranges.some((range) => range.end > endingStart)) {
+    return [];
+  }
+  let nextRange = 0;
+  const isProtected = (offset: number) => {
+    while ((ranges[nextRange]?.end ?? Infinity) <= offset) {
+      nextRange += 1;
+    }
+    return (ranges[nextRange]?.start ?? Infinity) <= offset;
+  };
+  const names: string[] = [];
+  for (const { 0: raw, 1: name = "", index } of text.matchAll(OPENER_RE)) {
+    if (
+      isProtected(index + raw.indexOf("<")) ||
+      isProtected(index + raw.length - "<parameter=".length)
+    ) {
+      continue;
+    }
+    if (names.push(name) > MAX_OPENERS) {
+      return [];
+    }
+  }
+  return names;
 }
 
 function unwrapToolCallTag(text: string): string | undefined {

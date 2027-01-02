@@ -71,7 +71,7 @@ export function AdminRequired(props: CronProps) {
           <span aria-hidden="true">
             <Icon name="lock" />
           </span>
-          <span>{t("cron.adminRequired")}</span>
+          <span>{t(props.editingJob ? "cron.adminRequired" : "cron.adminRequiredCreate")}</span>
         </div>
       )}
     </>
@@ -126,15 +126,13 @@ export function JobMenu(props: CronJobActionProps & { job: CronJob }) {
 }
 export function EnabledSwitch(
   props: CronJobActionProps &
-    Pick<CronProps, "gateway" | "transferConflict"> & {
+    Pick<CronProps, "gateway"> & {
       job: CronJob;
       compact?: boolean;
     },
 ) {
   const canToggle = () =>
-    props.canManage &&
-    !props.transferConflict &&
-    (props.job.enabled || canExecuteCronJob(props.gateway, props.job));
+    props.canManage && (props.job.enabled || canExecuteCronJob(props.gateway, props.job));
   const stateLabel = () =>
     props.job.state?.autoDisabled
       ? t("cron.detail.autoDisabled")

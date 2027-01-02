@@ -220,11 +220,12 @@ it.each([
     env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
   });
 
-  expect(result.warnings).toContain(
-    `Old settings: these files are from before July 2026 and are no longer used: ${source}. Nothing was changed. To stop this message, move them out of the state folder.`,
-  );
-  expect(result.warningDisposition).toBe(row.stops ? undefined : "recoverable");
-  expect(fs.readFileSync(source, "utf8")).toBe("{}");
+  const kept = path.join(path.dirname(source), "retired-before-july-2026", path.basename(source));
+  expect(result.changes).toContainEqual(expect.stringContaining(kept));
+  expect(result.warningDisposition).toBeUndefined();
+  expect(result.warnings.length > 0).toBe(row.stops);
+  expect(fs.existsSync(source)).toBe(false);
+  expect(fs.readFileSync(kept, "utf8")).toBe("{}");
 });
 
 it("refuses pre-July shared schema before plugin migrations", async () => {
