@@ -6,18 +6,18 @@ import SwiftUI
 /// The last complete catalogs belong to the chat, not to a push onto the navigation stack.
 @MainActor @Observable
 final class ChatInfoCatalog {
-    struct Scope: Equatable {
+    struct Scope: Hashable {
         let target: OpenClawChatSessionTarget
         let isProfile: Bool
         let sessionID: String?
         let lifecycleRevision: String?
-        let accessRevision: UInt64
-        let allowsSavedThumbnails: Bool
         let profileID: String?
         let gatewayID: String?
     }
 
     let scope: Scope
+    let accessRevision: UInt64
+    let allowsSavedThumbnails: Bool
     let id = UUID()
     var media: ChatInfoRead<[ArtifactSummary]> = .loading
     var thumbnails: ChatInfoThumbnailStore?
@@ -38,6 +38,10 @@ final class ChatInfoCatalog {
         }
     }
 
+    func restorePreview(_ item: ArtifactSummary) {
+        self.missing.remove(item.id)
+    }
+
     func previewKey(_ item: ArtifactSummary) -> String {
         "\(self.previewID):\(item.id):\(item.sizebytes ?? -1):\(IOSMediaArtifactLoader.tilePreviewWidth)"
     }
@@ -53,8 +57,10 @@ final class ChatInfoCatalog {
         self.clearPreviews()
     }
 
-    init(scope: Scope) {
+    init(scope: Scope, accessRevision: UInt64, allowsSavedThumbnails: Bool) {
         self.scope = scope
+        self.accessRevision = accessRevision
+        self.allowsSavedThumbnails = allowsSavedThumbnails
     }
 }
 
@@ -62,12 +68,14 @@ final class ChatInfoCatalog {
 struct ChatInfoThumbnailStore {
     let cache: OpenClawChatMediaCache
     let scope: ChatInfoCatalog.Scope
+    let accessRevision: UInt64
     let binding: String
     let generation: UInt64
     let authority: UInt64
 
-    static func open(for visit: ChatInfoVisit, scope: ChatInfoCatalog.Scope, in app: NodeAppModel) async -> Self? {
-        guard scope.allowsSavedThumbnails, !app.isLocalChatFixtureEnabled,
+    static func open(for visit: ChatInfoVisit, catalog: ChatInfoCatalog, in app: NodeAppModel) async -> Self? {
+        let scope = catalog.scope
+        guard catalog.allowsSavedThumbnails, visit.model.allowsSavedSessionMedia, !app.isLocalChatFixtureEnabled,
               visit.model.activeSessionEntry()?.isIncognitoSession == false,
               let gatewayID = scope.gatewayID, let profileID = scope.profileID, let sessionID = scope.sessionID,
               let databases = await app.prepareClientDatabases(), let cache = databases.mediaCache,
@@ -79,6 +87,7 @@ struct ChatInfoThumbnailStore {
         return Self(
             cache: cache,
             scope: scope,
+            accessRevision: catalog.accessRevision,
             binding: binding,
             generation: app.chatPresentation.mediaGeneration,
             authority: app.operatorAuthorityGeneration)
@@ -87,7 +96,8 @@ struct ChatInfoThumbnailStore {
     func isCurrent(in app: NodeAppModel) -> Bool {
         self.generation == app.chatPresentation.mediaGeneration &&
             self.authority == app.operatorAuthorityGeneration &&
-            self.scope.accessRevision == app.chatPresentation.viewModel?.sessionAccessRevision &&
+            self.accessRevision == app.chatPresentation.viewModel?.sessionAccessRevision &&
+            app.chatPresentation.viewModel?.allowsSavedSessionMedia == true &&
             self.scope.profileID == app.sidebarProfileID && self.scope.gatewayID == app.chatTranscriptCacheGatewayID
     }
 

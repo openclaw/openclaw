@@ -9,7 +9,13 @@ struct ChatInfoGallery: View {
     enum Tab: Hashable { case media, files }
 
     let visit: ChatInfoVisit
-    let items: [ArtifactSummary]
+    @Environment(NodeAppModel.self) private var app
+    @Environment(ChatInfoCatalog.self) private var catalog
+    private var items: [ArtifactSummary] {
+        if case let .loaded(items) = self.catalog.media { return items }
+        return []
+    }
+
     @State private var tab = Tab.media
     @State private var requestedID: String?
     @Environment(\.colorScheme) private var colorScheme
@@ -41,6 +47,11 @@ struct ChatInfoGallery: View {
         .navigationTitle(Text("Media and files"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+        .task(id: self.catalog.id) {
+            if case .loading = self.catalog.media {
+                await self.catalog.refreshMedia(for: self.visit, in: self.app)
+            }
+        }
         .modifier(ChatInfoArtifactViewer(visit: self.visit, items: self.items, requestedID: self.$requestedID))
     }
 

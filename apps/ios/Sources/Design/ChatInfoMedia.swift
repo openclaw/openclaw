@@ -64,6 +64,7 @@ extension ChatInfoVisit {
     @MainActor func readArtifact(
         _ item: ArtifactSummary,
         thumbnail: Bool,
+        saved: OpenClawChatMediaData? = nil,
         in app: NodeAppModel) async throws -> OpenClawChatMediaData
     {
         let loader = IOSMediaArtifactLoader(connectionProvider: app.chatMediaConnection)
@@ -89,6 +90,7 @@ extension ChatInfoVisit {
         let data = try await gateway.request(method: "artifacts.download", paramsJSON: json, ifCurrentRoute: route)
         let result = try await GatewayPayloadDecoding.decode(ArtifactsDownloadResult.self, from: data)
         guard result.artifact.id == item.id, await gateway.currentRoute() == route else { throw CancellationError() }
+        if let saved { return saved }
         let payload: OpenClawChatMediaData
         if thumbnail {
             payload = try await loader.tileThumbnail(from: result, expectedGatewayID: gatewayID)
@@ -100,6 +102,36 @@ extension ChatInfoVisit {
         }
         guard await gateway.currentRoute() == route else { throw CancellationError() }
         return payload
+    }
+}
+
+extension ChatInfoCatalog {
+    @discardableResult
+    func refreshMedia(for visit: ChatInfoVisit, in app: NodeAppModel) async -> Bool {
+        let authority = app.operatorAuthorityGeneration
+        let generation = app.chatPresentation.mediaGeneration
+        let media: ChatInfoRead<[ArtifactSummary]>
+        do {
+            media = try await visit.loadMedia(in: app)
+        } catch {
+            guard !Task.isCancelled, authority == app.operatorAuthorityGeneration else { return false }
+            self.mediaRequestFailed(error)
+            return true
+        }
+        guard !Task.isCancelled, authority == app.operatorAuthorityGeneration else { return false }
+        switch media {
+        case .loaded:
+            let store = await ChatInfoThumbnailStore.open(for: visit, catalog: self, in: app)
+            guard !Task.isCancelled, authority == app.operatorAuthorityGeneration,
+                  self.accessRevision == visit.model.sessionAccessRevision,
+                  self.scope.lifecycleRevision == visit.model.activeSessionEntry()?.lifecycleRevision
+            else { return false }
+            self.thumbnails = generation == app.chatPresentation.mediaGeneration ? store : nil
+            self.media = media
+        case .failed: return true
+        case .loading: break
+        }
+        return false
     }
 }
 
@@ -139,36 +171,18 @@ struct ChatInfoMedia: View {
         } content: {
             self.card
         }
-        .task(id: [self.app.operatorAuthorityGeneration, self.attempt]) {
+        .task(id: [
+            self.app.operatorAuthorityGeneration,
+            self.attempt,
+            self.catalog.accessRevision,
+            self.catalog.allowsSavedThumbnails ? 1 : 0,
+        ]) {
             self.failed = false
-            let authority = self.app.operatorAuthorityGeneration
-            let generation = self.app.chatPresentation.mediaGeneration
-            let media: ChatInfoRead<[ArtifactSummary]>
-            do {
-                media = try await self.visit.loadMedia(in: self.app)
-            } catch {
-                guard !Task.isCancelled, authority == self.app.operatorAuthorityGeneration else { return }
-                self.catalog.mediaRequestFailed(error)
-                self.failed = true
-                return
-            }
-            guard !Task.isCancelled, authority == self.app.operatorAuthorityGeneration else { return }
-            switch media {
-            case .loaded:
-                let store = await ChatInfoThumbnailStore.open(for: self.visit, scope: self.catalog.scope, in: self.app)
-                guard !Task.isCancelled, authority == self.app.operatorAuthorityGeneration,
-                      self.catalog.scope.accessRevision == self.visit.model.sessionAccessRevision,
-                      self.catalog.scope.lifecycleRevision == self.visit.model.activeSessionEntry()?.lifecycleRevision
-                else { return }
-                self.catalog.thumbnails = generation == self.app.chatPresentation.mediaGeneration ? store : nil
-                self.catalog.media = media
-            case .failed: self.failed = true
-            case .loading: break
-            }
+            self.failed = await self.catalog.refreshMedia(for: self.visit, in: self.app)
         }
         .modifier(ChatInfoArtifactViewer(visit: self.visit, items: self.items, requestedID: self.$requestedID))
         .navigationDestination(isPresented: self.$showsGallery) {
-            ChatInfoGallery(visit: self.visit, items: self.items)
+            ChatInfoGallery(visit: self.visit)
                 .environment(self.catalog)
         }
     }
@@ -266,7 +280,7 @@ struct ChatInfoMediaButton: View {
         let available = !self.catalog.missing.contains(self.item.id)
         let current = { @MainActor in
             self.catalog.previewKey(self.item) == key && !self.catalog.missing.contains(self.item.id) &&
-                self.catalog.scope.accessRevision == self.visit.model.sessionAccessRevision
+                self.catalog.accessRevision == self.visit.model.sessionAccessRevision
         }
         Button(action: self.open) {
             ChatInfoMediaTile(
@@ -279,19 +293,30 @@ struct ChatInfoMediaButton: View {
                 guard current() else { throw CancellationError() }
                 let store = self.catalog.thumbnails
                 let diskKey = store?.isCurrent(in: self.app) == true ? store?.key(for: self.item.id) : nil
-                if let store, let diskKey, let saved = try? await store.cache.cachedMedia(diskKey),
-                   store.isCurrent(in: self.app),
-                   let image = try? await ChatInfoThumbnails.store(saved.data, for: key, isCurrent: {
-                       current() && store.isCurrent(in: self.app)
-                   })
+                var saved: OpenClawChatMediaData?
+                if let store, let diskKey { saved = try? await store.cache.cachedMedia(diskKey) }
+                guard current() else { throw CancellationError() }
+                let media: OpenClawChatMediaData
+                do {
+                    media = try await self.visit.readArtifact(self.item, thumbnail: true, saved: saved, in: self.app)
+                } catch let error as GatewayResponseError
+                    where error.details["type"]?.stringValue == "artifact_not_found"
                 {
-                    guard store.isCurrent(in: self.app) else { throw CancellationError() }
-                    return image
+                    if current() { await self.catalog.removePreview(self.item) }
+                    throw error
                 }
-                try Task.checkCancellation()
-                let media = try await self.visit.readArtifact(self.item, thumbnail: true, in: self.app)
-                let image = try await ChatInfoThumbnails.store(media.data, for: key, isCurrent: current)
-                if let store, let diskKey, store.isCurrent(in: self.app) {
+                let image: UIImage
+                do {
+                    image = try await ChatInfoThumbnails.store(media.data, for: key, isCurrent: {
+                        current() && (saved == nil || store?.isCurrent(in: self.app) == true)
+                    })
+                } catch {
+                    if saved != nil, let store, let diskKey, current(), store.isCurrent(in: self.app) {
+                        try? await store.cache.removeImages(for: diskKey)
+                    }
+                    throw error
+                }
+                if saved == nil, let store, let diskKey, store.isCurrent(in: self.app) {
                     try? await store.cache.storeMedia(media, for: diskKey)
                 }
                 guard current() else { throw CancellationError() }
@@ -326,14 +351,13 @@ struct ChatInfoArtifactViewer: ViewModifier {
                         try ChatDownloadedFile(data: data, fileName: item.title)
                     }.value
                     try Task.checkCancellation()
+                    self.catalog.restorePreview(item)
                     if item.type == "image" { self.imageFile = file
                         self.previewURL = file.url
                     } else { self.sharedFile = file }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    if (error as? GatewayResponseError)?.details["type"]?.stringValue == "artifact_not_found" ||
-                        (error as? IOSMediaArtifactLoader.LoadError) == .requestFailed(statusCode: 404)
-                    {
+                    if (error as? GatewayResponseError)?.details["type"]?.stringValue == "artifact_not_found" {
                         await self.catalog.removePreview(item)
                     }
                     self.app.toasts.post(.failure(String(localized: "Couldn’t open this file")))

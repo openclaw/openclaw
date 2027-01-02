@@ -200,6 +200,14 @@ public final class OpenClawChatViewModel {
     /// session rows and would otherwise stay stale until reconnect.
     public internal(set) var sessionGroupsRevision = 0
     public internal(set) var sessionAccessRevision: UInt64 = 0
+    private var confirmedAccessRevision: UInt64 = 0
+
+    public var allowsSavedSessionMedia: Bool {
+        guard self.confirmedAccessRevision == self.sessionAccessRevision,
+              let row = self.activeSessionEntry(), row.invitedAccess == nil else { return false }
+        return row.sharingRole == .owner || row.sharingRole == .admin
+    }
+
     public internal(set) var sessionBranches: [OpenClawChatSessionBranch] = []
     public internal(set) var isLoadingSessionBranches = false
     @ObservationIgnored
@@ -1515,6 +1523,7 @@ extension OpenClawChatViewModel {
                 return
             }
             let metadataGeneration = self.sessionMetadataGeneration
+            let accessRevision = self.sessionAccessRevision
             let settingsPatchRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
             let successfulSettingsPatchRequestID = self.lastSuccessfulSettingsPatchRequestIDsByTarget[target]
             let sidebarRead = self.sidebarData?.beginRead()
@@ -1540,7 +1549,9 @@ extension OpenClawChatViewModel {
             guard sessionsFetchRequestID > self.latestAppliedSessionsFetchRequestID else { return }
             // A list that straddles a patch or reconnect is stale. Retry in this
             // owner so bootstrap cannot discard its only authoritative refresh.
-            guard metadataGeneration == self.sessionMetadataGeneration else {
+            guard metadataGeneration == self.sessionMetadataGeneration,
+                  accessRevision == self.sessionAccessRevision
+            else {
                 overlappingSuccessfulSettingsPatchRequestID = nil
                 pendingSettingsPatchOverlapBaseline = nil
                 continue
@@ -1598,6 +1609,12 @@ extension OpenClawChatViewModel {
                 self.hasWholeRoster = true
             }
             self.readySessionMetadataGeneration = metadataGeneration
+            if self.confirmedAccessRevision != accessRevision, let row = self.currentSessionEntry(),
+               res.sessions
+                   .contains(where: { $0.key == row.key && $0.sessionId == row.sessionId && $0.agentId == row.agentId })
+            {
+                self.confirmedAccessRevision = accessRevision
+            }
             self.syncSessionReactions()
             if self.healthOK {
                 reconcilePendingOutboxBranchScopes()

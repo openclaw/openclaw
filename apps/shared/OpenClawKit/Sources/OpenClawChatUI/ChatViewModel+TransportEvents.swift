@@ -327,7 +327,6 @@ extension OpenClawChatViewModel {
     }
 
     private func handleSessionsChangedEvent(_ change: OpenClawChatSessionsChangedEvent) -> Task<Void, Never>? {
-        if change.reason == "sharing" { self.sessionAccessRevision &+= 1 }
         // Broad subscribers see every agent's canonical global row. Gate
         // ownership before the shared-key projection can replace local state.
         let eventSessionKey = change.sessionKey ?? change.session?.key
@@ -339,6 +338,10 @@ extension OpenClawChatViewModel {
         let matchesCurrentSession = { (key: String?) in
             key.map { self.matchesCurrentSessionKey(incoming: $0, agentId: change.agentId, current: self.sessionKey) }
                 ?? false
+        }
+        if change.reason == "sharing", eventSessionKey == nil || matchesCurrentSession(eventSessionKey) {
+            self.sessionAccessRevision &+= 1
+            self.refreshSessions(limit: 50, openChatOnly: true)
         }
         let swarmEvent = self.observeSwarmEvent(change)
         let ownedSwarmActivityNote = swarmEvent && SelfContainedSwarmHelpers.isActivityNote(change)
