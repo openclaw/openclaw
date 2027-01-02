@@ -570,19 +570,16 @@ export function createConfigWriteCoordinator({
       let current = false;
       for (let failures = 0; !current;) {
         await (state.connected || connectionEnded() || connectionWake.promise);
-        if (
-          isDisposed() ||
-          connectionEnded() ||
-          failures > 3 ||
-          (state.connected && state.client !== client)
-        ) {
+        if (isDisposed() || connectionEnded() || state.client !== client) {
           return false;
         }
         if (state.connected) {
           const read = failures === 0 && currentConfigRead(state);
-          current = read ? (await read.settled).ok : await refreshSnapshot();
+          current =
+            (read ? (await read.settled).ok : await refreshSnapshot()) &&
+            state.configSnapshot?.valid !== false;
           if (!current) {
-            await sleepWithAbort(++failures * 500);
+            await sleepWithAbort(Math.min(++failures * 500, 5_000));
           }
         }
       }
