@@ -198,6 +198,71 @@ it("hydrates a connection replacement while an old child page is pending", async
   }
 });
 
+it.each(["manual", "spawned"] as const)(
+  "keeps the expanded %s child list live while no chat matches Running sessions",
+  async (placement) => {
+    vi.useFakeTimers();
+    const key = "agent:main:follow";
+    const manual = placement === "manual";
+    const link = manual ? { sidebarParentKey: parentKey } : { spawnedBy: parentKey };
+    const parent: GatewaySessionRow = {
+      key: parentKey,
+      kind: "direct",
+      sessionId: "review-session",
+      label: "Review notes",
+      ...(manual ? { sidebarMoves: { added: [key], removed: [] } } : { childSessions: [key] }),
+    };
+    let active = false;
+    const read = vi.fn(() =>
+      result([
+        {
+          key,
+          kind: "direct",
+          sessionId: "follow-session",
+          label: "Follow up",
+          ...link,
+          updatedAt: Date.now(),
+          hasActiveRun: active,
+          status: active ? "running" : "done",
+        },
+      ]),
+    );
+    const mounted = await mountChildren(parent, read);
+    const { sidebar, harness, sessions } = mounted;
+    try {
+      expandCollapsed(sidebar);
+      await waitForFast(() => expect(rowElement(sidebar, key)).not.toBeNull());
+      sidebar.toggleRunningSessions();
+      await settleLitElement(sidebar);
+      expect(rowElement(sidebar, key)).toBeNull();
+      expect(read).toHaveBeenCalledTimes(1);
+      for (const [index, running] of [true, false, true, false].entries()) {
+        active = running;
+        harness.publishEvent("sessions.changed", {
+          sessionKey: key,
+          agentId: "main",
+          reason: "patch",
+          ...link,
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        await settleLitElement(sidebar);
+        expect(Boolean(rowElement(sidebar, key))).toBe(running);
+        expect(rowElement(sidebar, parentKey)).toBeNull();
+        expect(sessions.state.result?.sessions.map((row) => row.key)).toEqual([parentKey]);
+        expect(read).toHaveBeenCalledTimes(index + 2);
+      }
+      sidebar.toggleRunningSessions();
+      await settleLitElement(sidebar);
+      expect(childToggle(sidebar, parentKey)?.getAttribute("aria-expanded")).toBe("true");
+      expect(rowElement(sidebar, key)?.textContent).toContain("Follow up");
+      expect(read).toHaveBeenCalledTimes(5);
+    } finally {
+      disposeRoster(mounted);
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("keeps a selected child query across unrelated publications", async () => {
   vi.useFakeTimers();
   const queryChildKey = "agent:main:selected-child";

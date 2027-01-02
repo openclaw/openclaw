@@ -128,6 +128,7 @@ export type SidebarVisibleSections = {
   needsListButton?: boolean;
   grouped?: SidebarVisibleSections;
   runningChildParents?: readonly RunningChildParent[];
+  runningSources?: SidebarRecentSession[];
   /** The route kept a row the ordinary page window would not have shown. */
   routeShapedWindow?: boolean;
 };
@@ -721,8 +722,8 @@ export class SidebarSessionProjection {
       ? []
       : undefined;
     const running: SidebarRecentSession[] | undefined = input.runningOnly ? [] : undefined;
-    const pending = [...input.rows, ...(input.referencedRows ?? [])];
-    for (const session of pending) {
+    const sources = [...input.rows, ...(input.referencedRows ?? [])];
+    for (const session of sources) {
       if (observed.has(session.key)) {
         continue;
       }
@@ -754,7 +755,7 @@ export class SidebarSessionProjection {
       } else {
         this.#heldSubtitles.delete(session.key);
       }
-      pending.push(...session.children);
+      sources.push(...session.children);
     }
     const pinnedKeys = input.pinnedKeys ?? new Set<string>();
     const pinsSettled =
@@ -915,6 +916,7 @@ export class SidebarSessionProjection {
       ],
       visibleRows: running,
       runningChildParents,
+      runningSources: sources,
       needsListButton: roster?.hasMore === true,
     };
   }
