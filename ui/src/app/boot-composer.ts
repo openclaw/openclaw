@@ -133,18 +133,19 @@ export function confirmBootComposer(
   if (!element) {
     return null;
   }
+  const pending = profileId === undefined;
   const viewer = profileId || (recoveryScope && `scope:${recoveryScope}`);
   if (
     element.scope !== gatewayCredentialScope(gatewayUrl) ||
-    (profileId === undefined
+    (pending
       ? profileFailed && !element.writer && (!restoredWriter || "bootInput" in element)
       : (element.writer ? profileId !== element.writer : "bootInput" in element) ||
         (element.value && element.bootInput !== true && (!viewer || viewer !== restoredWriter)))
   ) {
     retireBootComposer();
-  } else if (profileId !== undefined || element.value) {
+  } else if (!pending || (element.value && (element.writer || !element.bootInput))) {
     bootCopyHint()?.remove();
-    element.hidden = profileId === undefined;
+    element.hidden = pending;
   }
   return element;
 }

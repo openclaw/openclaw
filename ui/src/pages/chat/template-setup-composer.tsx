@@ -1,6 +1,7 @@
 import { createMemo, lazy, Show, type Element } from "solid-js";
 import { hasBootDraft } from "../../app/boot-composer.ts";
 import { BootComposer } from "../../components/solid/loading-skeleton.tsx";
+import { projectGateway } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import type { ChatProps } from "./chat-view-frame.ts";
@@ -22,7 +23,11 @@ export function TemplateSetupComposer(props: { chat: ChatProps; children: Elemen
   const composer = createMemo(() =>
     creations?.read().readSessionSetupComposer(props.chat.sessionKey),
   );
-  const writing = () => !props.chat.connected && props.chat.ownsRouteComposer?.() && hasBootDraft();
+  const gateway = application && projectGateway(application.gateway);
+  const writing = () =>
+    props.chat.ownsRouteComposer?.() &&
+    (!props.chat.connected || (gateway && gateway.read().snapshot.selfUser === undefined)) &&
+    hasBootDraft();
   return (
     <Show when={composer()} keyed fallback={writing() ? <BootComposer /> : props.children}>
       {(owner) => (

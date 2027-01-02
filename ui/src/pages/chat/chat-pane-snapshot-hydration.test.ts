@@ -3,8 +3,9 @@ import { IDBFactory } from "fake-indexeddb";
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { loadSettings } from "../../app/settings.ts";
+import { createGatewayRequestMock } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -12,8 +13,8 @@ import {
   createGatewayBrowserClientFixture,
 } from "./chat-application-context.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
-import { loadChatHistory } from "./chat-history.ts";
+import { getAcceptedChatHistorySession } from "./chat-history-state.ts";
+import { loadChatHistory, resumePendingChatHistoryLoad } from "./chat-history.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import {
   createPaneTestHost,
@@ -22,7 +23,6 @@ import {
   type TestChatPane,
 } from "./chat-pane.test-support.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
 import { createTestTranscript } from "./chat-view.test-helpers.ts";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { mountChatThread } from "./components/chat-thread.test-support.ts";
@@ -51,7 +51,7 @@ describe("stored chat snapshot hydration", () => {
   function createMountedPane(
     targetSessionKey: string,
     sharedMessages: ChatMessageCache,
-    client?: GatewayBrowserClient,
+    context: ApplicationContext,
   ) {
     // SAFETY: The fixture uses the real pane runtime and its forwarded test surface.
     const pane = createPaneTestHost(
@@ -60,71 +60,65 @@ describe("stored chat snapshot hydration", () => {
     ) as unknown as TestChatPane;
     pane.sessionKey = targetSessionKey;
     pane.chatMessagesBySession = sharedMessages;
-    pane.context = createInitializationContext(
-      client ??
-        createGatewayBrowserClientFixture({
-          offlineRecoveryScope: "test-recovery-scope",
-          recoveryScopeReady: false,
-        }),
-    );
+    pane.context = context;
     pane.context.gateway.snapshot.hello = transcriptOnlyHello;
     vi.spyOn(pane.context.sessions, "listBranches").mockResolvedValue([]);
     return pane;
   }
 
-  function startPane(pane: TestChatPane, attach?: (state: ChatPageHost) => void) {
+  function connectPane(pane: TestChatPane) {
+    pane.context.gateway.snapshot.phase = "connected";
+    pane.connectionGeneration += 1;
+    pane.state.connectionEpoch = pane.connectionGeneration;
+    pane.state.connected = true;
+  }
+
+  function startPane(pane: TestChatPane) {
     const stopAfterAttach = new Error("stop after attach");
-    let attachedState: ChatPageHost | undefined;
-    vi.spyOn(pane.chatState, "attach").mockImplementation((state) => {
-      attachedState = state;
-      attach?.(state);
+    vi.spyOn(pane.chatState, "attach").mockImplementation(() => {
       throw stopAfterAttach;
     });
     expect(() => getPaneTestRuntime(pane).start()).toThrow(stopAfterAttach);
-    return expectDefined(attachedState, "attached pane state");
+    if (pane.context.gateway.snapshot.phase === "connected") {
+      connectPane(pane);
+    }
+    return pane.state;
   }
 
-  function networkHydration(sessionKey: string, client: GatewayBrowserClient) {
-    const memory: ChatMessageCache = new Map();
-    const store = new SessionSnapshotStore(memory);
-    store.connect();
-    observeChatCache(memory, store);
-    const pane = createMountedPane(sessionKey, memory, client);
-    pane.sessionSnapshotStore = store;
+  function history(sessionKey: string, messages: unknown[], sessionId: string) {
     return {
-      pane,
-      start: () =>
-        startPane(pane, (state) => {
-          Object.assign(state, { client, connected: true, connectionEpoch: 1 });
-          void loadChatHistory(state);
-        }),
-      dispose: async () => {
-        pane.disconnectedCallback();
-        store.disconnect();
-        await store.whenIdle();
-        await clearStoredChatSnapshots();
-      },
-    };
+      messages,
+      sessionId,
+      sessionInfo: { key: sessionKey, kind: "direct", sessionId, updatedAt: 1 },
+    } satisfies ChatHistoryResult;
+  }
+
+  function heldHistoryPane(sessionKey: string) {
+    const response = createDeferred<ChatHistoryResult>();
+    const request = createGatewayRequestMock(() => response.promise);
+    const client = createGatewayBrowserClientFixture({ request });
+    const memory: ChatMessageCache = new Map();
+    const pane = createMountedPane(sessionKey, memory, createInitializationContext(client));
+    return { pane, memory, client, request, response };
   }
 
   async function writeStoredSnapshot(
-    targetSessionKey: string,
+    sessionKey: string,
     messages: ReturnType<typeof nativeHistoryMessage>[],
   ) {
     const writer = new SessionSnapshotStore();
-    writeSnapshotFixture(
-      writer,
-      resolveChatSnapshotKey(
-        { settings: loadSettings(), client: { offlineRecoveryScope: "test-recovery-scope" } },
-        { sessionKey: targetSessionKey },
-      ),
-      {
-        messages,
-        pagination: { hasMore: false, completeSnapshot: true },
-        sessionId: "persistent-session",
-      },
+    const key = resolveChatSnapshotKey(
+      { settings: loadSettings(), client: { offlineRecoveryScope: "test-recovery-scope" } },
+      { sessionKey },
     );
+    writeSnapshotFixture(writer, key, {
+      messages,
+      pagination: { hasMore: false, completeSnapshot: true },
+      sessionId: "persistent-session",
+      deltaCursor: "saved-cursor",
+    });
     await writer.flush();
+    return key;
   }
 
   it.each([
@@ -132,69 +126,90 @@ describe("stored chat snapshot hydration", () => {
     { phase: "connected", socketBlocked: false },
     { phase: "connecting", socketBlocked: true },
   ] as const)(
-    "adopts stored history without waiting for connection or paint ($phase, blocked=$socketBlocked)",
+    "withholds ready history until the current read succeeds ($phase, blocked=$socketBlocked)",
     async ({ phase, socketBlocked }) => {
-      const client = createGatewayBrowserClientFixture();
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      const sessionKey = "agent:main:first-paint";
+      const cached = [nativeHistoryMessage(1, "cached first paint")];
+      const key = await writeStoredSnapshot(sessionKey, cached);
+      const { pane, client, request, response } = heldHistoryPane(sessionKey);
+      const connect = createDeferred<boolean>();
       if (socketBlocked) {
-        Object.defineProperty(client, "connectSent", { get: () => new Promise(() => {}) });
+        vi.spyOn(client, "connectSent", "get").mockReturnValue(connect.promise);
       }
-      const pane = createMountedPane("agent:main:first-paint", new Map(), client);
       pane.context.gateway.snapshot.phase = phase;
-      const snapshot = {
-        messages: [nativeHistoryMessage(1, "cached first paint")],
-        sessionId: "saved-session",
-        pagination: { hasMore: false as const },
-      };
-      const read = createDeferred<typeof snapshot>();
       const store = new SessionSnapshotStore();
-      vi.spyOn(store, "read").mockReturnValue(read.promise);
       pane.sessionSnapshotStore = store;
       try {
+        expect((await store.warm(key))?.messages).toEqual(cached);
         const state = startPane(pane);
-        read.resolve(snapshot);
-        await chatHistoryRequests(state).initialSnapshotHydration?.promise;
-        expect(state.chatMessages).toEqual(snapshot.messages);
-        if (socketBlocked) {
+        expect(state.chatMessages).toEqual([]);
+        if (phase === "connecting") {
+          await loadChatHistory(state);
           expect(state.connected).toBe(false);
+          expect(request).not.toHaveBeenCalled();
+          expect(state.chatMessages).toEqual([]);
+          connect.resolve(true);
+          connectPane(pane);
         }
+        const pending =
+          phase === "connecting" ? resumePendingChatHistoryLoad(state) : loadChatHistory(state);
+        expect(request).toHaveBeenCalledExactlyOnceWith(
+          "chat.history",
+          expect.objectContaining({ sessionKey }),
+          { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+        );
+        expect(request.mock.calls[0]?.[1]).not.toHaveProperty("cursor");
+        expect(getAcceptedChatHistorySession(state)).toBeUndefined();
+        expect(state.chatMessages).toEqual([]);
+        const current = history(sessionKey, [nativeHistoryMessage(1, "live first paint")], "live");
+        response.resolve(current);
+        await pending;
+        expect(getAcceptedChatHistorySession(state)).toEqual(current.sessionInfo);
+        expect(state.chatMessages).toEqual(current.messages);
       } finally {
         pane.disconnectedCallback();
-        store.disconnect();
+        await clearStoredChatSnapshots();
       }
     },
   );
 
   it.each([
-    { next: "agent:main:main:thread:$ab", accepts: false },
-    { next: "AGENT:MAIN:MAIN:THREAD:$Ab", accepts: true },
-  ])("fences a held opaque Matrix snapshot for $next", async ({ next, accepts }) => {
+    { next: "agent:main:main:thread:$ab", sameThread: false },
+    { next: "AGENT:MAIN:MAIN:THREAD:$Ab", sameThread: true },
+    { next: "agent:main:main:thread:$Ab", sameThread: true },
+  ])("fences held Matrix history for $next", async ({ next, sameThread }) => {
     const originalKey = "agent:main:main:thread:$Ab";
-    const snapshot = {
-      messages: [nativeHistoryMessage(1, "Original thread reply")],
-      sessionId: "original-session",
-      pagination: { hasMore: false as const },
-    };
-    const read = createDeferred<typeof snapshot>();
-    const store = new SessionSnapshotStore();
-    vi.spyOn(store, "read").mockReturnValue(read.promise);
-    const pane = createMountedPane(originalKey, new Map());
-    pane.sessionSnapshotStore = store;
-    let pending: Promise<void> | undefined;
+    const { pane, memory, request, response } = heldHistoryPane(originalKey);
     try {
       const state = startPane(pane);
-      pending = expectDefined(
-        chatHistoryRequests(state).initialSnapshotHydration,
-        "held snapshot hydration",
-      ).promise;
-      state.sessionKey = next;
-      read.resolve(snapshot);
-      await pending;
-      expect(state.chatMessages).toEqual(accepts ? snapshot.messages : []);
+      const pending = loadChatHistory(state);
+      expect(request.mock.calls[0]?.[1]).toMatchObject({ sessionKey: originalKey });
+      if (next === originalKey) {
+        connectPane(pane);
+      } else {
+        pane.setPaneSessionKey(next);
+      }
+      response.resolve(history(originalKey, [nativeHistoryMessage(1, "Obsolete reply")], "old"));
+      await expect(pending).resolves.toBeUndefined();
+      expect(state.chatMessages).toEqual([]);
+      expect(memory.size).toBe(0);
+      const current = history(next, [nativeHistoryMessage(1, "Current thread reply")], "current");
+      request.mockResolvedValue(current);
+      await loadChatHistory(state);
+      expect(request.mock.calls.filter(([method]) => method === "chat.history")).toMatchObject([
+        ["chat.history", { sessionKey: originalKey }, expect.anything()],
+        ["chat.history", { sessionKey: next }, expect.anything()],
+      ]);
+      expect(getAcceptedChatHistorySession(state)).toEqual(current.sessionInfo);
+      expect(state.chatMessages).toEqual(current.messages);
+      const saved = readChatSessionSnapshot(memory, state, { sessionKey: next });
+      expect(saved?.messages).toEqual(current.messages);
+      expect(readChatSessionSnapshot(memory, state, { sessionKey: originalKey })).toBe(
+        sameThread ? saved : null,
+      );
     } finally {
-      read.resolve(snapshot);
-      await pending;
       pane.disconnectedCallback();
-      store.disconnect();
     }
   });
 
@@ -215,21 +230,14 @@ describe("stored chat snapshot hydration", () => {
       const targetSessionKey = "agent:main:cached-initial";
       const runId = "cached-initial-send";
       const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
-      const request = vi.fn().mockResolvedValue({
-        messages: [],
-        sessionId: "cached-initial-session",
-        sessionInfo: {
-          key: targetSessionKey,
-          kind: "direct",
-          updatedAt: 1,
-          hasActiveRun: true,
-          status: "running",
-        },
-      } satisfies ChatHistoryResult);
+      const initial = history(targetSessionKey, [], "cached-initial-session");
+      const active = {
+        ...initial,
+        sessionInfo: { ...initial.sessionInfo, hasActiveRun: true, status: "running" },
+      } satisfies ChatHistoryResult;
+      const request = createGatewayRequestMock(async () => active);
       const client = createGatewayBrowserClientFixture({ request });
       const context = createInitializationContext(client);
-      context.gateway.snapshot.hello = transcriptOnlyHello;
-      vi.spyOn(context.sessions, "listBranches").mockResolvedValue([]);
       context.chatSubmissions.retain(
         buildInitialChatSubmission(
           targetSessionKey,
@@ -247,12 +255,11 @@ describe("stored chat snapshot hydration", () => {
       const store = new SessionSnapshotStore(sharedMessages);
       observeChatCache(sharedMessages, store);
       const mount = (stored = false) => {
-        const pane = createMountedPane(targetSessionKey, sharedMessages);
-        pane.context = context;
+        const pane = createMountedPane(targetSessionKey, sharedMessages, context);
         if (stored) {
           pane.sessionSnapshotStore = store;
         }
-        startPane(pane, (state) => Object.assign(state, { client, connected: true }));
+        startPane(pane);
         return pane;
       };
       const first = mount();
@@ -270,6 +277,11 @@ describe("stored chat snapshot hydration", () => {
       await store.flush();
       if (cacheMode === "stored") {
         sharedMessages.clear();
+        const key = resolveChatSnapshotKey(
+          { settings: loadSettings(), client },
+          { sessionKey: targetSessionKey },
+        );
+        expect((await store.warm(key))?.messages).toHaveLength(1);
       }
       const remounted = mount(cacheMode === "stored");
       const transcript = createTestTranscript();
@@ -279,7 +291,7 @@ describe("stored chat snapshot hydration", () => {
           ...threadProps("cached-initial-pane", targetSessionKey, remounted.state.chatMessages),
           pendingInputs: getChatPendingInputs(remounted.state)?.page.items,
           assistantAttachmentAuthToken: "test-auth-token",
-          connectionEpoch: 1,
+          connectionEpoch: remounted.state.connectionEpoch,
           mediaOwner: renderPane,
         };
         if (view) {
@@ -291,13 +303,18 @@ describe("stored chat snapshot hydration", () => {
         return view;
       };
       try {
-        await vi.waitFor(() =>
-          expect(
-            readChatSessionSnapshot(sharedMessages, remounted.state, {
-              sessionKey: targetSessionKey,
-            }),
-          ).not.toBeNull(),
-        );
+        const response = createDeferred<ChatHistoryResult>();
+        request.mockReturnValueOnce(response.promise);
+        const pending = loadChatHistory(remounted.state);
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(getAcceptedChatHistorySession(remounted.state)).toBeUndefined();
+        response.resolve(active);
+        await pending;
+        expect(getAcceptedChatHistorySession(remounted.state)).toEqual(active.sessionInfo);
+        const cached = readChatSessionSnapshot(sharedMessages, remounted.state, {
+          sessionKey: targetSessionKey,
+        });
+        expect(cached?.messages).toEqual(remounted.state.chatMessages);
         const { container } = renderPane();
         transcript.start();
         flush();
@@ -362,7 +379,7 @@ describe("stored chat snapshot hydration", () => {
           },
         };
         request.mockResolvedValue({
-          sessionId: "cached-initial-session",
+          ...initial,
           messages: [canonicalMessage],
           pendingInputs: { items: [], total: 0 },
         });
@@ -384,122 +401,120 @@ describe("stored chat snapshot hydration", () => {
   );
 
   it.each(["delayed", "immediate"] as const)(
-    "hydrates persistent history without overwriting its %s network refresh",
+    "keeps persistent history private through a %s network refresh",
     async (timing) => {
       vi.stubGlobal("indexedDB", new IDBFactory());
-      const targetSessionKey = "agent:main:persistent";
-      const cachedMessages = [nativeHistoryMessage(1, "persistent history")];
-      const networkMessages = [nativeHistoryMessage(1, "network history")];
-      await writeStoredSnapshot(targetSessionKey, cachedMessages);
-      const response = createDeferred<Record<string, unknown>>();
-      const request = vi.fn(() => response.promise);
-      const hydration = networkHydration(
-        targetSessionKey,
-        timing === "delayed"
-          ? createGatewayBrowserClientFixture({ request })
-          : ({ request } as unknown as GatewayBrowserClient),
+      const sessionKey = "agent:main:persistent";
+      const cached = [nativeHistoryMessage(1, "persistent history")];
+      const key = await writeStoredSnapshot(sessionKey, cached);
+      const current = history(
+        sessionKey,
+        [nativeHistoryMessage(1, "network history")],
+        "network-session",
       );
-      if (timing === "immediate") {
-        response.resolve({ messages: networkMessages, sessionId: "network-session" });
-      }
+      const { pane, memory, response, request } = heldHistoryPane(sessionKey);
+      const store = new SessionSnapshotStore(memory);
+      store.connect();
+      observeChatCache(memory, store);
+      pane.sessionSnapshotStore = store;
       try {
-        const state = hydration.start();
-        if (timing === "delayed") {
-          await vi.waitFor(() => expect(state.chatMessages).toEqual(cachedMessages));
-          expect(request).toHaveBeenCalledWith(
-            "chat.history",
-            expect.objectContaining({ sessionKey: targetSessionKey }),
-            { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
-          );
-          response.resolve({ messages: networkMessages, sessionId: "network-session" });
-        }
-        await vi.waitFor(() => expect(state.chatMessages).toEqual(networkMessages));
+        const warming = store.warm(key);
         if (timing === "immediate") {
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, 0);
-          });
-          expect(state.chatMessages).toEqual(networkMessages);
+          response.resolve(current);
         }
+        const state = startPane(pane);
+        expect(state.chatMessages).toEqual([]);
+        const pending = loadChatHistory(state);
+        expect(request).toHaveBeenCalledExactlyOnceWith(
+          "chat.history",
+          expect.objectContaining({ sessionKey }),
+          { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+        );
+        if (timing === "delayed") {
+          expect((await warming)?.messages).toEqual(cached);
+          expect(state.chatMessages).toEqual([]);
+          expect(getAcceptedChatHistorySession(state)).toBeUndefined();
+          response.resolve(current);
+        }
+        await pending;
+        expect(getAcceptedChatHistorySession(state)).toEqual(current.sessionInfo);
+        expect(state.chatMessages).toEqual(current.messages);
+        await warming;
+        await store.flush();
+        expect(state.chatMessages).toEqual(current.messages);
+        expect((await store.read(key))?.messages).toEqual(current.messages);
       } finally {
-        await hydration.dispose();
+        pane.disconnectedCallback();
+        store.disconnect();
+        await store.whenIdle();
+        await clearStoredChatSnapshots();
       }
     },
   );
 
-  it("merges stored history with an admitted prompt when hydration resolves late", async () => {
-    vi.useFakeTimers();
-    const targetSessionKey = "agent:main:first-turn-retry";
-    const client = {
-      addEventListener: vi.fn(() => vi.fn()),
-      request: vi.fn(),
-    } as unknown as GatewayBrowserClient;
-    const sharedMessages: ChatMessageCache = new Map();
-    const pane = createMountedPane(targetSessionKey, sharedMessages);
-    const context = pane.context;
-    context.gateway.snapshot.client = client;
-    let deliverStoredSnapshot: ((snapshot: unknown) => void) | undefined;
-    pane.sessionSnapshotStore = {
-      readReady: () => undefined,
-      read: () =>
-        new Promise((resolve) => {
-          deliverStoredSnapshot = resolve;
-        }),
-    } as never;
-    context.chatSubmissions.retain(
+  it("merges an admitted prompt only with current Gateway history", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const sessionKey = "agent:main:first-turn-retry";
+    const cached = [nativeHistoryMessage(1, "stored transcript")];
+    const key = await writeStoredSnapshot(sessionKey, cached);
+    const { pane, memory, client, request, response } = heldHistoryPane(sessionKey);
+    const store = new SessionSnapshotStore();
+    pane.sessionSnapshotStore = store;
+    pane.context.chatSubmissions.retain(
       buildInitialChatSubmission(
-        targetSessionKey,
+        sessionKey,
         { attachments: [], createdAt: 1, text: "retry the rejected prompt" },
         client,
         "initial-run",
       ),
     );
+    const prompt = expect.objectContaining({
+      role: "user",
+      content: [expect.objectContaining({ type: "text", text: "retry the rejected prompt" })],
+    });
     try {
-      const attachedState = startPane(pane);
-      expect(attachedState?.chatMessages).toEqual([
-        expect.objectContaining({
-          role: "user",
-          content: [expect.objectContaining({ type: "text", text: "retry the rejected prompt" })],
-        }),
-      ]);
-      const storedMessage = nativeHistoryMessage(1, "stored transcript");
-      const storedPagination = { hasMore: true as const, nextOffset: 1, totalMessages: 3 };
-      deliverStoredSnapshot?.({
-        deltaCursor: "stored-cursor",
-        displayedLeafEntryId: "stored-leaf",
-        messages: [storedMessage],
-        pagination: storedPagination,
-        sessionId: "stored-session",
+      const state = startPane(pane);
+      expect(state.chatMessages).toEqual([prompt]);
+      const pending = loadChatHistory(state);
+      expect(request).toHaveBeenCalledOnce();
+      expect((await store.warm(key))?.messages).toEqual(cached);
+      expect(state.chatMessages).toEqual([prompt]);
+      expect(getAcceptedChatHistorySession(state)).toBeUndefined();
+      const message = nativeHistoryMessage(1, "current transcript");
+      const current = history(sessionKey, [message], "current-session");
+      const pagination = { hasMore: true as const, nextOffset: 1, totalMessages: 3 };
+      response.resolve({
+        ...current,
+        ...pagination,
+        deltaCursor: "current-cursor",
+        sessionInfo: {
+          ...current.sessionInfo,
+          activeLeafEntryId: "current-leaf",
+          hasActiveRun: true,
+        },
       });
-      await vi.advanceTimersByTimeAsync(0);
-      vi.advanceTimersToNextFrame();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(deliverStoredSnapshot).toBeDefined();
-      expect(attachedState?.chatMessages).toEqual([
-        storedMessage,
-        expect.objectContaining({
-          role: "user",
-          content: [expect.objectContaining({ type: "text", text: "retry the rejected prompt" })],
-        }),
-      ]);
-      expect(attachedState).toMatchObject({
-        chatDisplayedLeafEntryId: "stored-leaf",
-        chatHistoryPagination: storedPagination,
-        currentSessionId: "stored-session",
+      await pending;
+      expect(state.chatMessages).toEqual([message, prompt]);
+      expect(state).toMatchObject({
+        chatDisplayedLeafEntryId: "current-leaf",
+        chatHistoryPagination: pagination,
+        currentSessionId: "current-session",
       });
-      expect(
-        readChatSessionSnapshot(sharedMessages, pane.state, {
-          sessionKey: targetSessionKey,
+      expect(readChatSessionSnapshot(memory, state, { sessionKey })).toEqual({
+        deltaCursor: "current-cursor",
+        displayedLeafEntryId: "current-leaf",
+        messages: [message, prompt],
+        pagination,
+        sessionId: "current-session",
+        sessionState: expect.objectContaining({ runActive: true }),
+        transcriptMetadata: expect.objectContaining({
+          key: sessionKey,
+          sessionId: "current-session",
         }),
-      ).toEqual({
-        deltaCursor: "stored-cursor",
-        displayedLeafEntryId: "stored-leaf",
-        messages: attachedState?.chatMessages,
-        pagination: storedPagination,
-        sessionId: "stored-session",
       });
     } finally {
       pane.disconnectedCallback();
-      vi.useRealTimers();
+      await clearStoredChatSnapshots();
     }
   });
 });

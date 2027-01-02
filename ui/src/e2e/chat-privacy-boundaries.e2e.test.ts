@@ -345,6 +345,71 @@ suite.define(() => {
     },
   );
 
+  it("keeps fresh text copyable in the original editor until profile confirmation", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page, context }) => {
+        const gateway = await installMockGateway(page, {
+          authMethod: "trusted-proxy",
+          authMode: "trusted-proxy",
+          presenceUsers: [],
+          sessionKey: first.key,
+          sessions: [first],
+          sessionTranscripts: { [first.key]: transcript(firstBody) },
+          heldMethods: ["connect", "users.self"],
+          subscriptionInitialHistory: false,
+          awaitInitialRoster: false,
+        });
+        await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+          origin: new URL(suite.server.baseUrl).origin,
+        });
+        await page.goto(suite.server.baseUrl + "chat/main/12345678", {
+          waitUntil: "domcontentloaded",
+        });
+        await gateway.waitForRequest("connect");
+        const boot = page.locator("#openclaw-boot-composer");
+        const hint = page.getByText("Copy before sign-in", { exact: true });
+        await boot.fill(draft);
+        const original = await boot.elementHandle();
+        expect(await hint.isVisible()).toBe(true);
+        await gateway.resolveDeferred("connect");
+        await gateway.waitForRequest("users.self");
+        await page.getByText(firstBody, { exact: true }).waitFor();
+        await twoFrames(page);
+        expect(await boot.isVisible()).toBe(true);
+        expect(await boot.evaluate((current, initial) => current === initial, original)).toBe(true);
+        expect(await boot.inputValue()).toBe(draft);
+        expect(await hint.isVisible()).toBe(true);
+        await boot.press("End");
+        await boot.pressSequentially(" while waiting");
+        await boot.press("ControlOrMeta+a");
+        await boot.press("ControlOrMeta+c");
+        await polledClipboard(page).toBe(draft + " while waiting");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await gateway.resolveDeferred("users.self", {
+          profile: { id: "account-b", displayName: "Next viewer", emails: [], updatedAt: 1 },
+        });
+        await expect
+          .poll(() => evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.selfUser?.id))
+          .toBe("account-b");
+        const editor = page.locator(
+          ".chat-pane-cache__pane--active .agent-chat__composer-combobox textarea",
+        );
+        await editor.waitFor();
+        expect(await editor.inputValue()).toBe("");
+        expect(await boot.count()).toBe(0);
+        expect(await hint.count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(JSON.stringify(await context.storageState({ indexedDB: true }))).not.toContain(
+          draft,
+        );
+        expect(
+          await page.evaluate(() => JSON.stringify(Object.entries(sessionStorage))),
+        ).not.toContain(draft);
+      },
+    );
+  });
+
   it("never paints the previous chat title, body or draft through an incoming link", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },

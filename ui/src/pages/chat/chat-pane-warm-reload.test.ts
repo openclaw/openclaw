@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { loadSettings } from "../../app/settings.ts";
 import { transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
@@ -10,7 +11,8 @@ import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
 } from "./chat-application-context.test-support.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { getAcceptedChatHistorySession } from "./chat-history-state.ts";
 import { loadChatHistory, resumePendingChatHistoryLoad } from "./chat-history.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import {
@@ -19,12 +21,11 @@ import {
   nativeHistoryMessage,
   type TestChatPane,
 } from "./chat-pane.test-support.ts";
-import { createTestTranscript } from "./chat-view.test-helpers.ts";
-import { mountChatThread } from "./components/chat-thread.test-support.ts";
+import { resetChatViewState } from "./chat-view-state.test-support.ts";
+import { disposeChatView, renderChatInto, renderChatView } from "./chat-view.test-helpers.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
-  threadProps,
 } from "./components/chat-transcript.test-support.ts";
 import { observeChatCache, type ChatMessageCache } from "./session-message-cache.ts";
 import {
@@ -50,7 +51,7 @@ describe("chat pane warm reload", () => {
       empty: false,
     },
   ])(
-    "restores $name through its admitted projection and cursor",
+    "withholds $name until startup succeeds and uses only the returned cursor",
     async ({ priorProjection, empty }) => {
       installTranscriptDomMocks();
       vi.stubGlobal("indexedDB", new IDBFactory());
@@ -115,14 +116,27 @@ describe("chat pane warm reload", () => {
       const memory: ChatMessageCache = new Map();
       const store = new SessionSnapshotStore(memory);
       observeChatCache(memory, store);
-      const read = vi.spyOn(store, "read");
+      const warming = store.warm(snapshotKey);
       // SAFETY: The fixture uses the real pane runtime and its forwarded test surface.
       const pane = createPaneTestHost(
         "openclaw-chat-runtime-test",
         ChatPaneRuntime,
       ) as unknown as TestChatPane;
+      const sessionInfo = {
+        key: sessionKey,
+        kind: "direct",
+        sessionId: snapshot.sessionId,
+        updatedAt: 1,
+      } as const;
+      const response = createDeferred<ChatHistoryResult>();
+      const request = createGatewayRequestMock(async (_method, params) =>
+        asOptionalRecord(params)?.cursor
+          ? { kind: "delta", messages: [], deltaCursor: "warm-reload-delta-cursor", sessionInfo }
+          : response.promise,
+      );
       const context = createInitializationContext(
         createGatewayBrowserClientFixture({
+          request,
           offlineRecoveryScope: "test-recovery-scope",
           recoveryScopeReady: false,
         }),
@@ -136,80 +150,107 @@ describe("chat pane warm reload", () => {
       vi.spyOn(pane.chatState, "attach").mockImplementation(() => {
         throw attached;
       });
-      const sessionInfo = {
-        key: sessionKey,
-        kind: "direct",
-        sessionId: snapshot.sessionId,
-        updatedAt: 1,
-      };
-      const request = createGatewayRequestMock(async (_method, params) =>
-        asOptionalRecord(params)?.cursor
-          ? { kind: "delta", messages: [], deltaCursor: "warm-reload-next-cursor", sessionInfo }
-          : {
-              messages: currentMessages,
-              sessionId: snapshot.sessionId,
-              hasMore: false,
-              deltaCursor: "warm-reload-next-cursor",
-              sessionInfo,
-            },
-      );
       const client = createGatewayBrowserClientFixture({ request });
-      const transcript = createTestTranscript();
-      let view: ReturnType<typeof mountChatThread> | undefined;
-
+      const props = () => ({
+        paneId: "warm-reload-pane",
+        sessionKey,
+        historyState: pane.state,
+        connected: pane.state.connected,
+        loading: pane.state.chatLoading,
+        messages: pane.state.chatMessages,
+        mediaReadAllowed: pane.state.connected,
+        replyMessageAccess: {
+          revision: 0,
+          navigationId: null,
+          read: pane.readReplyMessage,
+          open: pane.openReplyMessage,
+        },
+      });
+      let container: HTMLElement | undefined;
       try {
         expect(() => getPaneTestRuntime(pane).start()).toThrow(attached);
         await loadChatHistory(pane.state, { startup: true });
-        await read.mock.results[0]?.value;
-        await chatHistoryRequests(pane.state).initialSnapshotHydration?.promise;
-        expect(pane.state.chatMessages).toEqual(priorProjection ? [] : messages);
+        if (priorProjection) {
+          expect(await warming).toBeNull();
+        } else {
+          expect(await warming).toMatchObject(snapshot);
+        }
         expect(pane.state.connected).toBe(false);
         expect(request).not.toHaveBeenCalled();
-        view = mountChatThread(
-          {
-            ...threadProps("warm-reload-pane", sessionKey, pane.state.chatMessages),
-            mediaReadAllowed: false,
-          },
-          transcript,
-        );
-        const { container } = view;
-        transcript.start();
-        transcript.update();
-        expect(container.querySelector(".chat-thread")?.hasAttribute("inert")).toBe(false);
-        if (!empty && !priorProjection) {
-          await waitForSolid(() =>
-            expect(container.textContent).toContain("The browser remembers this conversation."),
-          );
-        }
-        await store.flush();
-        Object.assign(pane.state, { client, connected: true, connectionEpoch: 1 });
-        await resumePendingChatHistoryLoad(pane.state);
-
-        expect(pane.state.chatMessages).toEqual(priorProjection ? currentMessages : messages);
-        view.update(threadProps("warm-reload-pane", sessionKey, pane.state.chatMessages));
-        transcript.update();
-        if (priorProjection && !empty) {
-          await waitForSolid(() =>
-            expect(container.textContent).toContain("A newer turn is present on the Gateway."),
-          );
-        }
+        const view = renderChatView(props());
+        container = view;
+        const expectWithheld = () => {
+          expect(getAcceptedChatHistorySession(pane.state)).toBeUndefined();
+          expect(pane.state.chatMessages).toEqual([]);
+          expect(view.querySelector(".chat-thread")?.hasAttribute("inert")).toBe(false);
+          expect(
+            view.querySelector('.chat-thread [role="status"][aria-busy="true"]'),
+          ).not.toBeNull();
+          expect(view.textContent).not.toContain("The browser remembers this conversation.");
+          expect(view.textContent).not.toContain("Original reply preview");
+          expect(view.textContent).not.toContain("A newer turn is present on the Gateway.");
+        };
+        expectWithheld();
+        pane.connectionGeneration += 1;
+        Object.assign(context.gateway.snapshot, { client, phase: "connected" });
+        Object.assign(pane.state, {
+          client,
+          connected: true,
+          connectionEpoch: pane.connectionGeneration,
+        });
+        const pending = resumePendingChatHistoryLoad(pane.state);
         expect(request).toHaveBeenCalledExactlyOnceWith(
           "chat.startup",
-          priorProjection
-            ? expect.not.objectContaining({ cursor: expect.anything() })
-            : expect.objectContaining({ sessionKey, cursor: "warm-reload-cursor" }),
+          expect.objectContaining({ sessionKey }),
           { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
         );
+        expect(request.mock.calls[0]?.[1]).not.toHaveProperty("cursor");
+        renderChatInto(view, props());
+        expectWithheld();
+        response.resolve({
+          messages: currentMessages,
+          sessionId: snapshot.sessionId,
+          hasMore: false,
+          deltaCursor: "warm-reload-next-cursor",
+          sessionInfo,
+        });
+        await pending;
+        expect(getAcceptedChatHistorySession(pane.state)).toEqual(sessionInfo);
+        expect(pane.state.chatMessages).toEqual(currentMessages);
+        renderChatInto(view, props());
+        const expectCurrent = () => {
+          expect(view.querySelector(".chat-thread")?.hasAttribute("inert")).toBe(false);
+          expect(view.querySelector(".chat-thread-inner")).not.toBeNull();
+          if (empty) {
+            expect(view.querySelector(".agent-chat__empty")?.textContent).toBe("No messages yet");
+            expect(view.querySelector(".chat-bubble")).toBeNull();
+          } else {
+            expect(view.textContent).toContain("The browser remembers this conversation.");
+            expect(view.textContent).toContain("A newer turn is present on the Gateway.");
+          }
+          if (priorProjection) {
+            expect(view.querySelector(".chat-reply-attribution__excerpt")?.textContent).toContain(
+              "Original reply preview",
+            );
+          }
+        };
+        await waitForSolid(expectCurrent);
         await loadChatHistory(pane.state, { startup: true, deferBranches: true });
+        expect(request).toHaveBeenCalledTimes(2);
         expect(request).toHaveBeenLastCalledWith(
           "chat.startup",
           expect.objectContaining({ sessionKey, cursor: "warm-reload-next-cursor" }),
           { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
         );
-        expect(pane.state.chatMessages).toEqual(priorProjection ? currentMessages : messages);
+        expect(getAcceptedChatHistorySession(pane.state)).toEqual(sessionInfo);
+        expect(pane.state.chatMessages).toEqual(currentMessages);
+        renderChatInto(view, props());
+        expectCurrent();
       } finally {
-        view?.unmount();
-        transcript.dispose();
+        if (container) {
+          disposeChatView(container);
+        }
+        resetChatViewState();
         pane.disconnectedCallback();
         pane.context.sessions.dispose();
         await store.flush();

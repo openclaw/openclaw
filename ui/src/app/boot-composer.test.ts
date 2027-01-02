@@ -169,6 +169,8 @@ describe("boot composer", () => {
 
   it("keeps a blank startup editor local and editable while sign-in is pending", async () => {
     const textarea = bootDocument();
+    const hint = document.createElement("small");
+    textarea.after(hint);
     onTestFinished(rememberWriter("scope:account-a-scope"));
     const root = process.cwd();
     const html = await readFile(
@@ -195,7 +197,11 @@ describe("boot composer", () => {
       value: "",
     });
     Object.assign(textarea, { bootInput: true, value: "Typed without a writer" });
+    confirmBootComposer(undefined, gatewayUrl);
+    expect(textarea.hidden).toBe(false);
+    expect(hint.isConnected).toBe(true);
     expect(takeBootComposer(null, gatewayUrl, "account-a-scope")).toBeNull();
+    expect(hint.isConnected).toBe(false);
   });
 
   it.each(["account-a", "account-b"])(

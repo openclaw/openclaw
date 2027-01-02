@@ -70,7 +70,7 @@ async function seedBoundaryQueue(
 
 suite.define(() => {
   it.each(["archived", "read-only", "active", "deleted-parent"] as const)(
-    "restores %s session presentation before reconnect and accepts changed live state",
+    "withholds saved history and restores %s controls after a current read",
     async (mode) => {
       await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
         const archived = mode === "archived" || mode === "deleted-parent";
@@ -91,8 +91,10 @@ suite.define(() => {
           },
         );
         const text = "Synthetic archived conversation content.";
+        const current = "Current authorized conversation content.";
         const gateway = await installMockGateway(page, {
           sessionKey: session.key,
+          subscriptionInitialHistory: false,
           sessions: [parent, session],
           historyMessages: [{ role: "assistant", content: text }],
           authMethod: "trusted-proxy",
@@ -147,44 +149,75 @@ suite.define(() => {
           await expect.poll(() => breadcrumb.count()).toBe(0);
           await flushSnapshot();
         }
-        await page.addInitScript(() => {
-          const frames: SessionStatePaint[] = [];
-          let active = true;
-          const sample = () => {
-            if (!active) {
-              return;
-            }
-            const cachedPane = document.querySelector(".chat-pane-cache__pane--active");
-            const composer = cachedPane?.querySelector(".agent-chat__composer-shell");
-            if (composer?.checkVisibility()) {
-              frames.push({
-                archived: Boolean(
-                  cachedPane?.querySelector(".agent-chat__disabled-banner--replacement"),
-                ),
-                readOnly:
-                  cachedPane?.textContent?.includes(
-                    "Only the session owner and members can act in this session.",
-                  ) === true,
-                parent:
-                  cachedPane?.querySelector(".chat-pane__parent-session")?.textContent ?? null,
-                height: composer.getBoundingClientRect().height,
-              });
-            }
+        await page.addInitScript(
+          ({ saved, admitted }) => {
+            const frames: SessionStatePaint[] = [];
+            let sawSaved = false;
+            let active = true;
+            const sample = () => {
+              if (!active) {
+                return;
+              }
+              const cachedPane = document.querySelector(".chat-pane-cache__pane--active");
+              const composer = cachedPane?.querySelector(".agent-chat__composer-shell");
+              const transcript = cachedPane?.querySelector(".chat-thread")?.textContent;
+              sawSaved ||= transcript?.includes(saved) === true;
+              if (composer?.checkVisibility() && transcript?.includes(admitted)) {
+                frames.push({
+                  archived: Boolean(
+                    cachedPane?.querySelector(".agent-chat__disabled-banner--replacement"),
+                  ),
+                  readOnly:
+                    cachedPane?.textContent?.includes(
+                      "Only the session owner and members can act in this session.",
+                    ) === true,
+                  parent:
+                    cachedPane?.querySelector(".chat-pane__parent-session")?.textContent ?? null,
+                  height: composer.getBoundingClientRect().height,
+                });
+              }
+              requestAnimationFrame(sample);
+            };
+            Reflect.set(window, "cachedSessionStatePaints", () => {
+              active = false;
+              return { frames, sawSaved };
+            });
             requestAnimationFrame(sample);
-          };
-          Reflect.set(window, "cachedSessionStatePaints", () => {
-            active = false;
-            return frames;
-          });
-          requestAnimationFrame(sample);
-        });
+          },
+          { saved: text, admitted: current },
+        );
         await page.reload();
         await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
-        const paints = await page.evaluate(async () => {
+        await page.locator(".loading-skeleton").first().waitFor();
+        expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+        expect(await breadcrumb.count()).toBe(0);
+        expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
+        const match = { sessionKey: session.key };
+        await gateway.deferNext("chat.startup", match);
+        await gateway.resolveDeferred("connect");
+        await gateway.waitForRequest("chat.startup", { match });
+        await pane.locator(".chat-thread .loading-skeleton").first().waitFor();
+        expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+        expect(await page.getByText(current, { exact: true }).count()).toBe(0);
+        await gateway.resolveDeferred(
+          "chat.startup",
+          {
+            sessionId: session.sessionId,
+            sessionInfo: session,
+            messages: [{ role: "assistant", content: current }],
+          },
+          { match },
+        );
+        await pane.locator(".chat-thread-inner").getByText(current, { exact: true }).waitFor();
+        const { frames: paints, sawSaved } = await page.evaluate(async () => {
           await new Promise(requestAnimationFrame);
-          return Reflect.get(window, "cachedSessionStatePaints")() as SessionStatePaint[];
+          await new Promise(requestAnimationFrame);
+          return Reflect.get(window, "cachedSessionStatePaints")() as {
+            frames: SessionStatePaint[];
+            sawSaved: boolean;
+          };
         });
+        expect(sawSaved).toBe(false);
         expect(paints.length).toBeGreaterThan(0);
         expect(paints.every((paint) => paint.archived === archived)).toBe(true);
         expect(paints.every((paint) => paint.readOnly === (mode === "read-only"))).toBe(true);
@@ -207,13 +240,19 @@ suite.define(() => {
         }
         if (mode === "deleted-parent") {
           expect(await breadcrumb.count()).toBe(0);
-          await gateway.resolveDeferred("connect");
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           return;
         }
         expect(await breadcrumb.textContent()).toBe(parent.displayName);
         if (archived) {
           expect(await appearance()).toEqual(liveAppearance);
-          expect(await unarchive.getAttribute("aria-disabled")).toBe("true");
+        }
+        const after = await gateway.deferNext("connect");
+        await gateway.setOnline(false);
+        await pane.locator(".chat-thread .loading-skeleton").first().waitFor();
+        expect(await pane.getByText(current, { exact: true }).count()).toBe(0);
+        if (archived) {
+          await browserExpect(unarchive).toBeDisabled();
           await page.screenshot({ path: `${suite.artifactDir}/archived-cached.png` });
           await unarchive.click({ force: true });
           await unarchive.press("Enter");
@@ -229,6 +268,8 @@ suite.define(() => {
         };
         await gateway.setSessionsListResponse({ sessions: [live] });
         await gateway.setMethodResponse("sessions.describe", { session: live });
+        await gateway.setOnline(true);
+        await gateway.waitForRequest("connect", { after });
         await gateway.resolveDeferred("connect");
         await expect.poll(() => unarchive.count()).toBe(mode === "active" ? 1 : 0);
         await expect.poll(() => breadcrumb.count()).toBe(0);
@@ -252,6 +293,7 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey: first.key,
         sessions: [first, second, other],
+        subscriptionInitialHistory: false,
         sessionTranscripts: {
           [first.key]: { messages: [message("Original first-thread reply", "first")] },
           [second.key]: { messages: [message("Original second-thread reply", "second")] },
@@ -324,18 +366,25 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));
       await gateway.waitForRequest("connect");
-      try {
-        expect(await gateway.getRequests("connect")).toHaveLength(1);
-        await expectReply("Original first-thread reply");
-        expect(await pane.getByText("New second-thread reply", { exact: true }).count()).toBe(0);
-        expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
-        await page.screenshot({
-          path: join(suite.artifactDir, "matrix-cached-first-thread.png"),
-          fullPage: true,
-        });
-      } finally {
-        await gateway.resolveDeferred("connect");
-      }
+      expect(await gateway.getRequests("connect")).toHaveLength(1);
+      await page.locator(".loading-skeleton").first().waitFor();
+      expect(await page.getByText("Original first-thread reply", { exact: true }).count()).toBe(0);
+      expect(await page.getByText("New second-thread reply", { exact: true }).count()).toBe(0);
+      expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
+      const match = { sessionKey: first.key };
+      await gateway.deferNext("chat.startup", match);
+      await gateway.resolveDeferred("connect");
+      await gateway.waitForRequest("chat.startup", { match });
+      await pane.locator(".chat-thread .loading-skeleton").first().waitFor();
+      expect(await pane.getByText("Original first-thread reply", { exact: true }).count()).toBe(0);
+      expect(await pane.getByText("New second-thread reply", { exact: true }).count()).toBe(0);
+      await gateway.resolveDeferred("chat.startup", undefined, { match });
+      await expectReply("Original first-thread reply");
+      expect(await pane.getByText("New second-thread reply", { exact: true }).count()).toBe(0);
+      await page.screenshot({
+        path: join(suite.artifactDir, "matrix-admitted-first-thread.png"),
+        fullPage: true,
+      });
       await expect
         .poll(async () => (await getInitialHistoryRequests(gateway, first.key)).length)
         .toBeGreaterThan(0);
@@ -494,7 +543,7 @@ suite.define(() => {
             requests,
             first: first.key,
             second: second.key,
-            restoredBeforeReconnect: true,
+            restoredBeforeReconnect: false,
             foregroundEventBarrier: "other-final",
             foreignFinalAbsent: true,
             foreignCompactionAbsent: true,
@@ -1118,7 +1167,8 @@ suite.define(() => {
       let connected = false;
       let acknowledged = false;
       try {
-        await expect.poll(async () => (await readStableState()).oldProjectionPresent).toBe(false);
+        await page.locator(".loading-skeleton").first().waitFor();
+        expect(await freshHistory.count()).toBe(0);
         expect(await page.getByText("OLD V19 SENTINEL", { exact: true }).count()).toBe(0);
         expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
         expect(await readStableState()).toMatchObject({
@@ -1163,6 +1213,10 @@ suite.define(() => {
         await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
         await expectFreshHistory();
         const pane = page.locator(".chat-pane-cache__pane--active");
+        await pane.evaluate(async (element) =>
+          Reflect.get(element, "sessionSnapshotStore").flush(),
+        );
+        await expect.poll(async () => (await readStableState()).oldProjectionPresent).toBe(false);
         await browserExpect(
           pane.getByRole("textbox", { name: "Chat composer", exact: true }),
         ).toHaveValue("Stable unsent draft");
