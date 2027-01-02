@@ -243,6 +243,38 @@ it("resolves image references across ordered lists in bounded Markdown work", ()
   expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(source.length * 3);
 });
 
+it("releases buffered block whitespace when a nested marker starts indented code", () => {
+  const block = createAssistantVisibleStreamText("final_answer", {
+    preserveTrailingWhitespace: true,
+  });
+  const prefix = "    log\n\nA\n\n- 1)";
+  expect(block.append("    log\n\nA\n\nA\n\n- 1)").text).toBe(prefix);
+  expect(block.append("\t\t\t")).toEqual({ text: prefix, delta: "" });
+  const delta = "\t\t\t\u00a0";
+  expect(block.append("\u00a0")).toEqual({ text: prefix + delta, delta });
+});
+
+it("bounds Markdown work as prose grows after images in ordered lists", () => {
+  const prefix = "    log\n2. Build\n\nProse.\n\n    log2\n\n~~~text\n\nEcho\n\nEcho\n\n~~~\n\n";
+  const streams = ["![label `a b`](/image)", "![label `a b`][id]"].map((image) => {
+    const stream = createTextProjection([duplicateParagraphTextFilter]);
+    const first = prefix + image + "\n\nNext ";
+    expect(stream.append(first).text).toBe(first);
+    return { stream, first };
+  });
+  const before = markdownOwnershipWork.scannedCharacters;
+  const chunk = "abcd";
+  for (let i = 0; i < 64; i++) {
+    for (const { stream, first } of streams) {
+      expect(stream.append(chunk)).toEqual({
+        text: first + chunk.repeat(i + 1),
+        delta: chunk,
+      });
+    }
+  }
+  expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+});
+
 it.each(["~~~text\nlog\n~~~\n\n", "[x](u)\n\n`lit`\n\n"])(
   "buffers whitespace without rescanning settled prose %#",
   (prefix) => {

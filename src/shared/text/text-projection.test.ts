@@ -297,6 +297,18 @@ it.each([
   }
 });
 
+it("rechecks earlier list images when a definition arrives after growing prose", () => {
+  const first = "    log\n2. Build\n\n   - ![label `a  b`][id]";
+  const pair = first + "\n\n    - ![label `a b`][id]";
+  const tail = "\n\n    log2\n3. Ship\n\nNext ";
+  const stream = project(text.duplicateParagraphTextFilter);
+  stream.append(pair + tail);
+  expectUpdate(stream.append("word"), pair + tail + "word", "word");
+  const definition = "\n\n[id]: /image";
+  expectUpdate(stream.append(definition), first + tail + "word" + definition, null);
+  expectUpdate(stream.replace(pair + tail), pair + tail, null);
+});
+
 it("resolves image references when a split definition title closes after the list", () => {
   const first = "    log\n10) Build\n\n    - ![label `a  b`][id]";
   const pair = first + "\n\n     - ![label `a b`][id]";
@@ -306,10 +318,10 @@ it("resolves image references when a split definition title closes after the lis
   expectUpdate(stream.append('"'), first + title + '"', null);
 });
 
-it("preserves indented code after a split list marker while buffering whitespace", () => {
+it.each(["1", "- 1", "1. - 1"])("preserves indented code after a split %s) marker", (marker) => {
   const stream = project(text.duplicateParagraphTextFilter);
-  const prefix = "    log\n\nA\n\n1)";
-  stream.append("    log\n\nA\n\nA\n\n1");
+  const prefix = "    log\n\nA\n\n" + marker + ")";
+  stream.append("    log\n\nA\n\nA\n\n" + marker);
   expectUpdate(stream.append(")"), prefix, ")");
   expectUpdate(stream.append("\t\t\t"), prefix, "");
   expectUpdate(stream.append("\u00a0"), prefix + "\t\t\t\u00a0", "\t\t\t\u00a0");

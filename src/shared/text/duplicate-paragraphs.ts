@@ -169,6 +169,7 @@ function collapseProtectedParagraphs(
 }
 
 const listMarker = /^([ \t>]*(?:[-+*]|\d{1,9}[.)]))(?:[ \t\r\n]+|$)/u;
+const markerOnlyLine = /^(?:[ \t>]|(?:[-+*]|\d{1,9}[.)])[ \t])*(?:[-+*>]|\d{1,9}[.)])$/u;
 const paragraphListMarker = new RegExp(listMarker, "mu");
 
 function continuationColumn(line: string) {
@@ -324,15 +325,16 @@ export function createDuplicateParagraphProjector(
     tail: createCodeRegionResolver(),
   };
   const projectPlain = createPlainParagraphProjection(new Map());
-  let protectedProse = false;
-  const projectProtected = (value: string, { regions, definitions } = resolveRegions(value)) => {
-    const ranges = listCodeRegions(value, regions, definitions, scans);
+  let protectedProse: { ranges: CodeRegions; collapsed: boolean } | undefined;
+  const resolveRanges = (value: string, { regions, definitions } = resolveRegions(value)) =>
+    listCodeRegions(value, regions, definitions, scans);
+  const projectProtected = (value: string, ranges = resolveRanges(value)) => {
     const projected = collapseProtectedParagraphs(value, ranges, projectPlain);
     const last = ranges.at(-1);
     protectedProse =
-      projected !== value &&
-      (!last?.block || last.end < value.length - pending.length) &&
-      !/[\r\n]/u.test(pending);
+      (!last?.block || last.end < value.length - pending.length) && !/[\r\n]/u.test(pending)
+        ? { ranges, collapsed: projected !== value }
+        : undefined;
     return projected;
   };
   let nonlocalMarkersSeen = false;
@@ -517,10 +519,10 @@ export function createDuplicateParagraphProjector(
     const pendingMarker =
       buffering &&
       /[-+*>.)]/u.test(paragraph.slice(-1)) &&
-      /^[ \t>]*(?:[-+*>]|\d{1,9}[.)])$/u.test(paragraph.slice(paragraph.lastIndexOf("\n") + 1));
+      markerOnlyLine.test(paragraph.slice(paragraph.lastIndexOf("\n") + 1));
     const bufferProse =
       buffering &&
-      protectedProse &&
+      protectedProse?.collapsed &&
       wasCollapsed &&
       Boolean(paragraph) &&
       !newlines &&
@@ -565,7 +567,17 @@ export function createDuplicateParagraphProjector(
       refreshOwnership ||
       (codeProtectionRequired && nonlocalMarkersSeen && backticksSeen)
     ) {
-      const projected = projectProtected(input.text, refreshOwnership ? ownership : undefined);
+      let ranges: CodeRegions | undefined;
+      if (refreshOwnership) {
+        ranges = resolveRanges(input.text, ownership);
+      } else if (
+        protectedProse &&
+        /[\p{L}\p{N}] ?$/u.test(previousSource.slice(-3)) &&
+        /^[\p{L}\p{N} ]+$/u.test(appended)
+      ) {
+        ranges = protectedProse.ranges;
+      }
+      const projected = projectProtected(input.text, ranges);
       delta =
         input.delta !== null && projected.startsWith(text) ? projected.slice(text.length) : null;
       text = projected;
