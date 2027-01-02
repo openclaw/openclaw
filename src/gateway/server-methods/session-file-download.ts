@@ -1,8 +1,11 @@
-import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget } from "./session-file-read.js";
 import { getSessionWorkspaceFile, type LoadedSessionFiles } from "./workspace-files.js";
-import { literalWorkspaceRelativePath, openWorkspaceRoot } from "./workspace-fs.js";
+import {
+  literalWorkspaceRelativePath,
+  openWorkspaceRoot,
+  readLocalWorkspaceFileWindow,
+} from "./workspace-fs.js";
 
 export async function readSessionFileDownloadWindow(
   params: LoadedSessionFiles & {
@@ -32,12 +35,17 @@ export async function readSessionFileDownloadWindow(
   if ("access" in root) {
     throw new Error("This workspace host does not support streaming downloads.");
   }
-  const opened = await root.open(target.path);
-  await using handle = opened.handle;
-  params.assertCurrent();
-  const { stat } = opened;
+  const { buffer, realPath, stat } = await readLocalWorkspaceFileWindow(
+    root,
+    target.path,
+    {
+      position: params.offset ?? 0,
+      length: params.offset === undefined ? 0 : WORKSPACE_DOWNLOAD_CHUNK_BYTES,
+    },
+    params.assertCurrent,
+  );
   const identity = JSON.stringify([
-    opened.realPath,
+    realPath,
     stat.dev,
     stat.ino,
     stat.size,
@@ -47,14 +55,10 @@ export async function readSessionFileDownloadWindow(
   if (params.identity !== undefined && params.identity !== identity) {
     throw new Error("Session file changed during download; retry the download.");
   }
-  const bytes = Buffer.alloc(
-    params.offset === undefined
-      ? 0
-      : Math.min(WORKSPACE_DOWNLOAD_CHUNK_BYTES, Math.max(0, stat.size - params.offset)),
-  );
   if (
     params.offset !== undefined &&
-    (await readFileWindowFully(handle, bytes, params.offset)) !== bytes.length
+    buffer.length !==
+      Math.min(WORKSPACE_DOWNLOAD_CHUNK_BYTES, Math.max(0, stat.size - params.offset))
   ) {
     throw new Error("Session file changed during download; retry the download.");
   }
@@ -64,6 +68,6 @@ export async function readSessionFileDownloadWindow(
     filename: file.name,
     size: stat.size,
     identity,
-    data: bytes.toString("base64"),
+    data: buffer.toString("base64"),
   };
 }
