@@ -22,15 +22,25 @@ enum SessionListGroup: String, CaseIterable, Hashable {
 }
 
 struct SessionListSection: Identifiable, Equatable {
-    enum ID: Hashable {
+    enum ID: Hashable, Sendable {
         case group(SessionListGroup)
         /// A user-made session group; its header keeps the existing rename and delete menu.
         case category(String)
+        case project(ChatSessionSidebarModel.ProjectIdentity)
     }
 
     let id: ID
     /// Top-level sessions in order, each carrying its children.
     let nodes: [ChatSessionSidebarModel.Node]
+    var projectTitle: String?
+
+    var title: String {
+        switch self.id {
+        case let .group(group): group.title
+        case let .category(name): name
+        case let .project(project): self.projectTitle ?? project.name
+        }
+    }
 
     /// Every session the section lists, children included.
     var sessions: [OpenClawChatSessionEntry] {
@@ -114,6 +124,7 @@ enum SessionListGrouping {
         _ sessions: [OpenClawChatSessionEntry],
         knownCategories: [String],
         needsApproval: (OpenClawChatSessionEntry) -> Bool,
+        groupByProject: Bool = false,
         held: [String: SessionListSection.ID]? = nil,
         personalPins: IOSSidebarPins? = nil,
         homeKeys: Set<String> = []) -> [SessionListSection]
@@ -122,15 +133,21 @@ enum SessionListGrouping {
         let projected = personalPins.map { sessions.map($0.project) } ?? sessions
         let roots = ChatSessionSidebarModel.familyTree(from: projected, homeKeys: homeKeys)
         for root in roots {
-            let id = held?[root.id] ?? self.placement(family: root, needsApproval: needsApproval)
+            let id = held?[root.id] ?? self.placement(
+                family: root, needsApproval: needsApproval, groupByProject: groupByProject)
             buckets[id, default: []].append(root)
         }
         let categories = OpenClawChatSessionGroupCatalog.names(
             catalog: nil,
             local: knownCategories,
             sessions: projected.filter { $0.pinned != true })
+        let projects = buckets.keys.compactMap { id -> ChatSessionSidebarModel.ProjectIdentity? in
+            if case let .project(project) = id { return project }
+            return nil
+        }.sorted()
+        let projectTitles = self.disambiguatedProjectTitles(projects)
         let order: [SessionListSection.ID] = [.group(.needsYou), .group(.working), .group(.pinned)]
-            + categories.map { .category($0) } + [.group(.recent)]
+            + projects.map { .project($0) } + categories.map { .category($0) } + [.group(.recent)]
         return order.compactMap { id in
             let nodes = buckets[id] ?? []
             // Stored groups stay as move targets after their last member leaves; the fixed groups show only with rows.
@@ -140,8 +157,36 @@ enum SessionListGrouping {
                     (positions[$0.id] ?? .max) < (positions[$1.id] ?? .max)
                 })
             }
-            return SessionListSection(id: id, nodes: self.sortByFamilyActivity(nodes))
+            return SessionListSection(id: id, nodes: self.sortByFamilyActivity(nodes), projectTitle: projectTitles[id])
         }
+    }
+
+    private static func disambiguatedProjectTitles(
+        _ projects: [ChatSessionSidebarModel.ProjectIdentity]) -> [SessionListSection.ID: String]
+    {
+        var titles: [SessionListSection.ID: String] = [:]
+        for matches in Dictionary(grouping: projects, by: \.name).values where matches.count > 1 {
+            let candidates = Dictionary(grouping: matches) { project in
+                project.path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).suffix(2).joined(separator: "/")
+            }
+            for (candidate, matchingPaths) in candidates {
+                let projectsByPath = Dictionary(grouping: matchingPaths, by: \.path)
+                for project in matchingPaths {
+                    var title = matchingPaths.count == 1 ? candidate : project.path
+                    let samePath = projectsByPath[project.path, default: []]
+                    if let deviceID = project.deviceID, samePath.count > 1 {
+                        let prefix = String(deviceID.prefix(8))
+                        let sharesPrefix = samePath.contains {
+                            $0.deviceID != deviceID && $0.deviceID?.hasPrefix(prefix) == true
+                        }
+                        let qualifier = sharesPrefix || prefix == deviceID ? deviceID : "\(prefix)…"
+                        title += " · \(qualifier)"
+                    }
+                    titles[.project(project)] = title
+                }
+            }
+        }
+        return titles
     }
 
     private static func sortByFamilyActivity(
@@ -160,12 +205,19 @@ enum SessionListGrouping {
     /// Where a whole family sits: its own state first, then the top-level session's pin or group.
     static func placement(
         family: ChatSessionSidebarModel.Node,
-        needsApproval: (OpenClawChatSessionEntry) -> Bool) -> SessionListSection.ID
+        needsApproval: (OpenClawChatSessionEntry) -> Bool,
+        groupByProject: Bool = false) -> SessionListSection.ID
     {
         let members = SessionFamilyRows.members(family)
         if members.contains(where: { needsApproval($0) || self.isUnseenFailure($0) }) { return .group(.needsYou) }
         if members.contains(where: self.isWorking) { return .group(.working) }
-        return self.placement(family.session, needsApproval: false)
+        let session = family.session
+        if session.pinned != true, groupByProject,
+           let project = ChatSessionSidebarModel.projectIdentity(for: session, preferDeviceFolder: true)
+        {
+            return .project(project)
+        }
+        return self.placement(session, needsApproval: false)
     }
 
     private static func latestFamilyActivity(_ root: ChatSessionSidebarModel.Node) -> Double {

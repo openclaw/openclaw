@@ -28,6 +28,7 @@ final class ChatSessionSidebarCacheTests: ClientDatabaseTestSuite, @unchecked Se
         for index in sessions.indices {
             sessions[index].lastRunId = "previous"
             sessions[index].yieldWaitReasons = ["children"]
+            sessions[index].deviceFolder = .init(deviceId: "device-a", path: "/device/project")
         }
         await self.store.storeSessions(sessions, agentID: "research")
         let stored = try await self.databases.cacheQueue.read { db in

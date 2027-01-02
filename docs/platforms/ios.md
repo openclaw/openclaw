@@ -172,6 +172,8 @@ The sidebar shows pins and 15 recent chats. Eligible chats preload for offline r
 
 **All Sessions…** lists **Active**, **Snoozed**, **Automations**, and **Archived**. Automation sessions appear only under **Automations** and in search. Once a chat stops, tap **Chat actions** (•••) → **Archive**.
 
+In **Active**, toggle **Group by Project**.
+
 Long-press a session:
 
 - **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local if over an hour away), **Tomorrow** (09:00), or **Next week** (Monday 09:00, unavailable Sundays). The session wakes at the deadline, on an incoming message or run completion, or via **Wake session**. Snooze hides sessions without stopping runs or automations. Protected main and archived sessions cannot snooze.

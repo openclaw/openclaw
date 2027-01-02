@@ -5,6 +5,42 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatSessionSidebarFieldsTests {
+    @Test func `device folder updates preserve omitted bindings and clear explicit nulls`() throws {
+        let decoder = JSONDecoder()
+        let original = try decoder.decode(OpenClawChatSessionEntry.self, from: Data(#"""
+        {"key":"s","deviceFolder":{"deviceId":"a","path":"/old"}}
+        """#.utf8))
+        let changed = try decoder.decode(OpenClawChatSessionEntry.self, from: Data(#"""
+        {"key":"s","deviceFolder":{"deviceId":"b","path":"/new"}}
+        """#.utf8))
+        let cleared = try decoder.decode(OpenClawChatSessionEntry.self, from: Data(#"""
+        {"key":"s","deviceFolder":null}
+        """#.utf8))
+
+        #expect(ChatSessionSidebarModel.mergingSessionFields(cleared, fields: [], into: original).deviceFolder?.path
+            == "/old")
+        #expect(ChatSessionSidebarModel.mergingSessionFields(changed, fields: ["deviceFolder"], into: original)
+            .deviceFolder?.path == "/new")
+        #expect(ChatSessionSidebarModel.mergingSessionFields(cleared, fields: ["deviceFolder"], into: original)
+            .deviceFolder == nil)
+    }
+
+    @Test func `linked folders keep explicit paths and ordinary worktrees group by repository`() throws {
+        let sessions = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
+        [
+          {"key":"linked-a","deviceFolder":{"deviceId":"device-a","path":"/srv/atlas/.claude/worktrees/a"}},
+          {"key":"linked-b","deviceFolder":{"deviceId":"device-a","path":"/srv/atlas/.claude/worktrees/b"}},
+          {"key":"checkout","spawnedCwd":"/srv/atlas/.claude/worktrees/a"}
+        ]
+        """#.utf8))
+        let projects = sessions.map { ChatSessionSidebarModel.projectIdentity(for: $0, preferDeviceFolder: true) }
+
+        #expect(projects.map { $0?.path } == [
+            "/srv/atlas/.claude/worktrees/a", "/srv/atlas/.claude/worktrees/b", "/srv/atlas",
+        ])
+        #expect(projects.map { $0?.deviceID } == ["device-a", "device-a", nil])
+    }
+
     static let rosterFixture = Data(#"""
     {
       "count": 1, "totalCount": 202, "offset": 200, "nextOffset": 201, "hasMore": true,

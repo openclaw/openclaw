@@ -7197,6 +7197,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaControls.kt","kind":"ui-call","surface":"android","id":"native.android.03c3f8d232ec11b0","source":"Video position"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaControls.kt","kind":"ui-call","surface":"android","id":"native.android.d53afeda8d69d1cf","source":"Video unavailable"},
     {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.7268647819d8cb50","source":"Filter sessions"},
+    {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.70ff158803464d25","source":"Group by Project"},
     {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3032c9a934a24421","source":"Active"},
     {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ba6d42821bf02f25","source":"Archived"},
     {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4bf05e4bdc096680","source":"Archived sessions"},
