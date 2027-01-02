@@ -13,6 +13,7 @@ import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -81,7 +82,7 @@ class PluginsSettingsScreenTest {
       }
 
       await("Built-in · Enabled")
-      composeRule.onNodeWithText("Search plugins").performTextInput("needs setup")
+      composeRule.onNode(hasSetTextAction()).performTextInput("needs setup")
       composeRule.onNodeWithText("Diffs").assertDoesNotExist()
       composeRule.onNodeWithText("Slack").performClick()
       composeRule.onNodeWithText("Connect a Slack account on the computer running", substring = true).assertExists()

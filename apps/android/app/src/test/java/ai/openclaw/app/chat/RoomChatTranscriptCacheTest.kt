@@ -764,6 +764,16 @@ class RoomChatTranscriptCacheTest {
     }
 
   @Test
+  fun replyWithOnlyPluginRecommendationsSurvivesOfflineReopen() =
+    runTest {
+      val recommendation = ChatPluginRecommendation("ch_github", "GitHub", official = true)
+      val content = listOf(ChatMessageContent(type = "clawhub", pluginRecommendation = recommendation))
+      saveTranscript(messages = listOf(ChatMessage(id = "reply", role = "assistant", content = content, timestampMs = 1)))
+
+      assertEquals(content, loadTranscript().single().content)
+    }
+
+  @Test
   fun transcriptRoundTripKeepsBoundedToolRowsAndDropsInternalRoles() =
     runTest {
       saveTranscript(

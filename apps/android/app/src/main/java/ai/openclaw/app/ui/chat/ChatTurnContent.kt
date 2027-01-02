@@ -152,6 +152,10 @@ internal fun ChatBubble(
           normalizedRole == "assistant" && part.widget != null
         }
 
+        "clawhub" -> {
+          normalizedRole == "assistant" && part.pluginRecommendation != null
+        }
+
         else -> {
           part.type == "file" || part.isAudioAttachment() || part.isVideoAttachment()
         }
@@ -249,7 +253,9 @@ internal fun ChatBubble(
     val reference = @Composable { repliesTo?.let { ChatReplyReference(it, agentName, onOpenOriginal) } }
     if (repliesTo != null && firstText == null) ChatMessageTextSurface(isUser, peer != null) { reference() }
     groups.forEach { parts ->
-      if (parts.first().isDetachedChatAttachment()) {
+      if (parts.first().pluginRecommendation != null) {
+        PluginRecommendations(parts.mapNotNull { it.pluginRecommendation })
+      } else if (parts.first().isDetachedChatAttachment()) {
         ChatMessageAttachmentGroup(
           modifier = if (delivery?.mediaPending == true) Modifier.alpha(CHAT_PENDING_MEDIA_ALPHA) else Modifier,
           parts = parts,
