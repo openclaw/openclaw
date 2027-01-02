@@ -5,6 +5,7 @@ import path, { delimiter, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
+import { runUpgradeSurvivorOpenClawStep } from "../../scripts/e2e/lib/upgrade-survivor/config-recipe.mts";
 import { cronOwnerHardeningEntrypoints } from "../../src/cron/owner-hardening-runtime.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -12,6 +13,51 @@ import { readUpgradeSurvivorPaths } from "./upgrade-survivor-paths.test-support.
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const runner = path.resolve("scripts/e2e/lib/upgrade-survivor/run.sh");
+
+it.skipIf(process.platform === "win32").each([
+  ["configured-plugin-installs", "validated", "warning: validated"],
+  ["configured-plugin-installs", undefined, "fresh"],
+  ["configured-plugin-installs", "x".repeat(10000), "fresh"],
+  ["base", "validated", "fresh"],
+] as const)("keeps complete validation evidence for %s (%#)", (scenario, stdout, expected) => {
+  const root = tempDirs.make("survivor-validation-");
+  const source = readFileSync(runner, "utf8");
+  const validate = source.slice(
+    source.indexOf("validate_baseline_config()"),
+    source.indexOf("run_mobile_pairing_client()"),
+  );
+  const recipe = join(root, "recipe.json");
+  const log = join(root, "validate.log");
+  const step =
+    stdout === undefined
+      ? { id: "validate", ok: true, stdout: "unknown completeness", stderr: "" }
+      : runUpgradeSurvivorOpenClawStep(
+          { id: "validate", intent: "validate", argv: ["config", "validate"] },
+          { spawnSyncCommand: () => ({ status: 0, signal: null, stdout, stderr: "warning: " }) },
+        );
+  writeFileSync(recipe, JSON.stringify({ scenario, steps: [step] }));
+  const result = spawnSync(
+    "bash",
+    [
+      "-euc",
+      `${validate}
+    openclaw_e2e_maybe_timeout() { echo fresh; }
+    validate_baseline_config "$1"`,
+      "validate",
+      recipe,
+    ],
+    {
+      env: {
+        ...process.env,
+        SCENARIO: scenario,
+        BASELINE_CONFIG_VALIDATE_LOG: log,
+        COMMAND_TIMEOUT: "5s",
+      },
+    },
+  );
+  expect(result.status, result.stderr.toString()).toBe(0);
+  expect(readFileSync(log, "utf8").trim()).toBe(expected);
+});
 
 it.each([
   { scenario: "feishu-channel", version: "2026.12.1", repair: true },
