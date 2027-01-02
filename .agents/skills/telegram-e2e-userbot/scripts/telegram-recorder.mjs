@@ -569,14 +569,9 @@ class TelegramRecorder {
     return { replyTo: latest.id, quote: inputQuote(latest.target, request) };
   }
 
-  #callback({ messageText, buttonText }) {
-    let best;
+  *#callbacks({ messageText, buttonText }) {
     for (const [id, { text, markup }] of this.#targets) {
-      if (
-        id <= (best?.id ?? 0) ||
-        !text.includes(messageText) ||
-        markup?.["@type"] !== "replyMarkupInlineKeyboard"
-      ) {
+      if (!text.includes(messageText) || markup?.["@type"] !== "replyMarkupInlineKeyboard") {
         continue;
       }
       for (const row of markup.rows) {
@@ -587,23 +582,28 @@ class TelegramRecorder {
             typeof type.data === "string",
         );
         if (button) {
-          best = { id, data: button.type.data };
+          yield { id, data: button.type.data };
           break;
         }
       }
     }
-    return best;
   }
 
   async observeClick(action, deadline, signal) {
     const expires = Math.min(this.startedAt + action.atMs + action.timeoutMs, deadline);
     const fields = { actionType: "click", buttonText: action.buttonText };
-    await this.observeUntil(expires, signal, undefined, () => this.#callback(action));
+    await this.observeUntil(expires, signal, undefined, () => !this.#callbacks(action).next().done);
     signal?.throwIfAborted();
-    // A previous send can outlast the button wait. Apply edits and deletions
-    // already received before choosing the callback payload to dispatch.
+    // A slow send can outlast the button wait. Apply queued edits and deletions
+    // to eligible messages without admitting a new keyboard after the cutoff.
+    const eligible = new Set(Array.from(this.#callbacks(action), ({ id }) => id));
     this.#drainReceived(deadline);
-    const match = this.#callback(action);
+    let match;
+    for (const button of this.#callbacks(action)) {
+      if (eligible.has(button.id) && button.id > (match?.id ?? 0)) {
+        match = button;
+      }
+    }
     if (!match || this.#closed || this.#clock() >= deadline) {
       this.#append(
         "action",

@@ -1085,6 +1085,7 @@ test("rechecks the keyboard after an earlier send ran past the button wait", asy
       if (n === 1) {
         add(message(8, "pick", { reply_markup: keyboard("b2xk") }));
         now += click.timeoutMs + 1;
+        add(message(9, "pick", { reply_markup: keyboard("bGF0ZQ==") }));
         options.client.emit(
           "update",
           deleted
