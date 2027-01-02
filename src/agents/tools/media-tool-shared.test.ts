@@ -35,6 +35,7 @@ import {
   resolveCapabilityModelConfigForTool,
   resolveMediaToolReferenceAccess,
   resolveMediaToolSandboxConfig,
+  resolveSelectedCapabilityProvider,
 } from "./media-tool-shared.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -76,6 +77,23 @@ it.each([
   } else {
     expect(() => resolveGenerateAction(args)).toThrowError(expected);
   }
+});
+
+it("distinguishes explicit Google Flash from saved Flash and OpenRouter shortcuts", () => {
+  const flash = "google/gemini-3.1-flash-image";
+  const shortcut = "openai/gpt-5.4-image-2";
+  const openrouter = { ...asyncProvider("openrouter", flash), models: [flash, shortcut] };
+  const select = (modelOverride?: string) =>
+    resolveSelectedCapabilityProvider({
+      capability: "image",
+      providers: [openrouter],
+      modelConfig: { primary: flash, fallbacks: [] },
+      modelOverride,
+    });
+  expect(select(flash)).toBeUndefined();
+  expect(select()).toBe(openrouter);
+  expect(select(shortcut)).toBe(openrouter);
+  expect(select(`openrouter/${flash}`)).toBe(openrouter);
 });
 
 describe("resolveMediaToolLocalRoots", () => {

@@ -12,6 +12,7 @@ import { parseGenerationModelRef } from "../../../packages/media-generation-core
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
+import { resolveExplicitImageOverride } from "../../media-generation/model-ref.js";
 import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { resolveChannelInboundAttachmentRootsForChannel } from "../../media/channel-inbound-roots.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
@@ -184,7 +185,16 @@ export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(
   providers: readonly T[];
   modelConfig: ToolModelConfig;
   modelOverride?: string;
+  capability?: "image";
 }): T | undefined {
+  const override = resolveExplicitImageOverride(params);
+  if (override) {
+    return findCapabilityProviderById({
+      providers: params.providers,
+      providerId: override.provider,
+      normalizeProviderId,
+    });
+  }
   for (const raw of [params.modelOverride, params.modelConfig.primary]) {
     const selectedRef = resolveCapabilityModelRefForProviders({
       providers: params.providers,

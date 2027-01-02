@@ -35,9 +35,13 @@ type ImageRequest = Parameters<
   ReturnType<typeof buildOpenRouterImageGenerationProvider>["generateImage"]
 >[0];
 function generateImage(overrides: Partial<ImageRequest> = {}) {
-  return buildOpenRouterImageGenerationProvider().generateImage({
+  const provider = buildOpenRouterImageGenerationProvider();
+  if (!provider.defaultModel) {
+    throw new Error("expected an OpenRouter default image model");
+  }
+  return provider.generateImage({
     provider: "openrouter",
-    model: "google/gemini-3.1-flash-image-preview",
+    model: provider.defaultModel,
     prompt: "draw a sticker",
     cfg: {},
     ...overrides,
@@ -61,6 +65,12 @@ function respondWithChat(message: Record<string, unknown>) {
 describe("openrouter image generation provider", () => {
   beforeEach(() => {
     resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openrouter-key" });
+  });
+
+  it("advertises stable Flash without claiming Google preview selections", () => {
+    const { models } = buildOpenRouterImageGenerationProvider();
+    expect(models).toContain("google/gemini-3.1-flash-image");
+    expect(models).not.toContain("google/gemini-3.1-flash-image-preview");
   });
 
   it.each([
@@ -103,7 +113,7 @@ describe("openrouter image generation provider", () => {
       url: "https://custom.openrouter.test/api/v1/chat/completions",
       headers,
       body: {
-        model: "google/gemini-3.1-flash-image-preview",
+        model: "google/gemini-3.1-flash-image",
         messages: [{ role: "user", content }],
         modalities: ["image", "text"],
         n: 2,
@@ -165,7 +175,11 @@ describe("openrouter image generation provider", () => {
 
     const request = postRequest();
     expect(request.url).toBe("https://openrouter.ai/api/v1/images");
-    expect(request.body).toMatchObject({ aspect_ratio: "16:9", resolution: "2K" });
+    expect(request.body).toMatchObject({
+      model: "google/gemini-3.1-flash-image",
+      aspect_ratio: "16:9",
+      resolution: "2K",
+    });
     expect((request.body as Record<string, unknown>).input_references).toEqual([
       {
         type: "image_url",

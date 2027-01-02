@@ -52,6 +52,84 @@ function imageRuntime(...fixtures: ProviderFixture[]) {
 }
 
 describe("image-generation runtime", () => {
+  const flash = "google/gemini-3.1-flash-image";
+  const openrouter = {
+    id: "openrouter",
+    defaultModel: flash,
+    models: [flash],
+    capabilities: { generate: {}, edit: { enabled: true } },
+    isConfiguredAsync: async () => true,
+  };
+
+  it.each([
+    ["fal", "fal-ai/flux/dev"],
+    ["openrouter", "openai/gpt-5.4-image-2"],
+    ["fal", "openai/gpt-image-2.5/flare/text-to-image"],
+  ])("routes %s model-only shortcut %s", async (provider, model) => {
+    const { run, requests } = imageRuntime({ id: provider, models: [model] });
+    await run({ modelOverride: model });
+    expect(requests).toMatchObject([{ provider, model }]);
+  });
+
+  it.each([undefined, [referenceImage]])(
+    "keeps an explicit Google image request off OpenRouter (%#)",
+    async (inputImages) => {
+      const { run, requests } = imageRuntime(openrouter);
+      await expect(
+        run({ cfg: imageConfig(`openrouter/${flash}`), modelOverride: flash, inputImages }),
+      ).rejects.toThrow("No image-generation provider registered for google");
+      expect(requests).toHaveLength(0);
+    },
+  );
+
+  it.each([flash, `${flash}-preview`])(
+    "routes fully qualified OpenRouter model %s",
+    async (model) => {
+      const { run, requests } = imageRuntime(openrouter);
+      await run({ modelOverride: `openrouter/${model}` });
+      expect(requests).toMatchObject([{ provider: "openrouter", model }]);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps registered saved routes in configured order with auto fallback %s",
+    async (autoProviderFallback) => {
+      const fal = "fal/fal-ai/flux/dev";
+      const { run, requests } = imageRuntime(openrouter, { id: "google" }, { id: "fal" });
+      await run({ cfg: imageConfig(flash, [fal]), autoProviderFallback });
+      await run({ cfg: imageConfig("missing/model", [fal, flash]), autoProviderFallback });
+      expect(requests).toMatchObject([
+        { provider: "google", model: "gemini-3.1-flash-image" },
+        { provider: "fal", model: "fal-ai/flux/dev" },
+      ]);
+    },
+  );
+
+  it.each([
+    { autoProviderFallback: false, stable: ["fal", "fal-ai/flux/dev"] },
+    { autoProviderFallback: true, stable: ["openrouter", flash] },
+  ])(
+    "preserves saved Flash primary and fallback routes with auto fallback $autoProviderFallback",
+    async ({ autoProviderFallback, stable }) => {
+      const preview = `${flash}-preview`;
+      const fal = "fal/fal-ai/flux/dev";
+      const { run, requests } = imageRuntime(
+        { ...openrouter, isConfiguredAsync: async () => false },
+        { id: "fal" },
+      );
+      await run({ cfg: imageConfig(flash, [fal]), autoProviderFallback });
+      await run({ cfg: imageConfig("missing/model", [flash, fal]), autoProviderFallback });
+      await run({ cfg: imageConfig(preview, [fal]), autoProviderFallback });
+      await run({ cfg: imageConfig("missing/model", [preview, fal]), autoProviderFallback });
+      expect(requests.map(({ provider, model }) => [provider, model])).toEqual([
+        stable,
+        stable,
+        ["fal", "fal-ai/flux/dev"],
+        ["fal", "fal-ai/flux/dev"],
+      ]);
+    },
+  );
+
   it.each(["grok-imagine-image-unknown", "xai/"])(
     "rejects unknown explicit model %s",
     async (modelOverride) => {

@@ -436,6 +436,7 @@ export function createImageGenerateTool(
               providers: imageGenerationProviders,
               modelConfig: imageGenerationModelConfig,
               modelOverride: model,
+              capability: "image",
             });
             const explicitModelRef = parseImageGenerationModelRef(model);
             const primaryModelRef = parseImageGenerationModelRef(
