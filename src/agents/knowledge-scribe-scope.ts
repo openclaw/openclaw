@@ -22,21 +22,27 @@ export function readConversationScribeScope(prompt: string) {
     offset = fence.end;
   }
   parts.push(prompt.slice(offset));
-  const text = parts.join("\n");
-  const block = /^[ \t]*Settings:[ \t]*\r?\n((?:[ \t]*\r?\n|[ \t]*-[^\r\n]*(?:\r?\n|$))*)/m.exec(
-    text,
-  );
-  const lines = (block?.[1] ?? text)
-    .split(/\r?\n/)
-    .filter((line) => line.trimStart().startsWith("- Conversations:"));
+  const lines = parts.join("\n").split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === "Settings:");
+  const end = lines.findIndex((line, i) => i > start && line.trim() === "Steps:");
+  const section = lines.slice(start + 1, end < 0 ? undefined : end);
+  const scopes = section.filter((line) => line.trimStart().startsWith("- Conversations:"));
   const settings =
     /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
-      lines.length === 1 ? lines[0] : "",
+      scopes.length === 1 ? scopes[0] : "",
     );
   if (!settings) {
     throw new ConversationScribeScopeError();
   }
-  return settings;
+  const batch = /^[ \t]*- Each run: learn up to (\d+) pending conversations\.[ \t]*$/m.exec(
+    section.join("\n"),
+  );
+  return {
+    activeOnly: settings[1] === "active only",
+    range: settings[2],
+    days: settings[3],
+    batch: Number(batch?.[1] ?? 0),
+  };
 }
 
 export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(

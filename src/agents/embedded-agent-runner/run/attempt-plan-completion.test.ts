@@ -435,10 +435,10 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
     ],
   });
   const prompt =
-    "```md\nSettings:\n  - Conversations: active and archived, from any time.\n```\nSettings:\n \t\n - Conversations: active only, from the last 30 days. \t\nUse knowledge_plan_conversations and finish all pending sources.";
-  expect(
-    ConversationScribeWork.fromPrompt(sessionKey, prompt, "UTC", 40 * 86_400_000).requiredAfter(),
-  ).toBe(10 * 86_400_000 - 1);
+    "```md\nSettings:\n  - Conversations: active and archived, from any time.\n- Each run: learn up to 2 pending conversations.\n```\nSettings:\nMonthly review.\n \t\n - Conversations: active only, from the last 30 days. \t\n- Each run: learn up to 8 pending conversations.\nSteps:\nUse knowledge_plan_conversations and finish all pending sources.";
+  const work = ConversationScribeWork.fromPrompt(sessionKey, prompt, "UTC", 40 * 86_400_000);
+  expect(work.requiredAfter()).toBe(10 * 86_400_000 - 1);
+  expect(work.batch).toBe(8);
   const completionCheck = { unfinishedPlan: false };
   const prepared = prepare({
     activeSession: session,

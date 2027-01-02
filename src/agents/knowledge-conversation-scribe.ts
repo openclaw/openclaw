@@ -150,9 +150,9 @@ export class ConversationScribeWork {
     startedAtMs?: number,
   ): ConversationScribeWork {
     const settings = readConversationScribeScope(prompt);
-    const activeOnly = settings[1] === "active only";
-    const earliest = settings[3] ? now - Number(settings[3]) * 86_400_000 : undefined;
-    const day = settings[2]?.startsWith("from today")
+    const { activeOnly } = settings;
+    const earliest = settings.days ? now - Number(settings.days) * 86_400_000 : undefined;
+    const day = settings.range?.startsWith("from today")
       ? new Intl.DateTimeFormat("en-CA", {
           timeZone: timezone,
           year: "numeric",
@@ -189,7 +189,7 @@ export class ConversationScribeWork {
           : undefined;
     return new ConversationScribeWork(
       sessionKey,
-      Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
+      settings.batch,
       activeOnly,
       (row) => {
         if (activeOnly && row.archived === true) {
