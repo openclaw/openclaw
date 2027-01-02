@@ -90,15 +90,29 @@ export async function matchesSandboxWorkspaceRoot(workspaceDir: string, roots: I
   return false;
 }
 
-export async function isLegacySharedWorkspace(
-  entry: { workspaceDir?: string; sharedWorkspaceAccess?: string },
-  agentDirs: readonly string[],
+type SharedWorkspaceRegistration = {
+  sessionKey: string;
+  workspaceDir?: string;
+  sharedWorkspaceAccess?: string;
+};
+
+export function legacySharedWorkspaceSource(entry: SharedWorkspaceRegistration | null | undefined) {
+  return entry?.sessionKey === "shared" && !entry.sharedWorkspaceAccess
+    ? entry.workspaceDir
+    : undefined;
+}
+
+export async function assertSharedWorkspaceReplacement(
+  entry: SharedWorkspaceRegistration | null | undefined,
+  workspaceDir: string,
+  browser = false,
 ) {
-  return Boolean(
-    entry.workspaceDir &&
-    !entry.sharedWorkspaceAccess &&
-    !(await matchesSandboxWorkspaceRoot(entry.workspaceDir, agentDirs)),
-  );
+  const legacy = legacySharedWorkspaceSource(entry);
+  if (legacy && (await matchesSandboxWorkspaceRoot(legacy, [workspaceDir]))) {
+    throw new Error(
+      `The older shared ${browser ? "browser" : "sandbox"} has different settings. Restore the original settings and open a chat before switching. ${sharedSandboxRecovery(browser)}`,
+    );
+  }
 }
 
 export async function isSandboxWorkspaceLink(dir: string): Promise<boolean> {

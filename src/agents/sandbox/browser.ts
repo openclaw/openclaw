@@ -75,7 +75,11 @@ import {
   updateBrowserRegistry,
   withSandboxRegistryEntryLock,
 } from "./registry.js";
-import { buildSandboxContainerName, sandboxContainerSlug } from "./shared.js";
+import {
+  assertSharedWorkspaceReplacement,
+  buildSandboxContainerName,
+  sandboxContainerSlug,
+} from "./shared.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import {
   validateNetworkMode,
@@ -358,6 +362,10 @@ async function ensureSandboxBrowserContainer(
     managedMounts: mountPlan.binds,
   });
 
+  if (previous && state.exists && state.configHash !== expectedHash) {
+    await assertSharedWorkspaceReplacement(previous, params.workspaceDir, true);
+    params.assertCurrent?.();
+  }
   const now = Date.now();
   let hasContainer = state.exists;
   let running = state.running;

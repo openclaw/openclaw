@@ -967,6 +967,62 @@ case "$cmd" in *openclaw-sandbox-publish*) exit 33;; esac
     return { root, command, workspaceRoot, manager, runtimeRootDir, remoteWorkspaceDir, runtimeId };
   }
 
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "finishes shared SSH removal after interruption at the last marker without adopting a replacement",
+    async () => {
+      const { command, root, runtimeRootDir, runtimeId, workspaceRoot } =
+        await createSharedSshWorkspace();
+      const original = (await readRegistryEntry(runtimeId))!;
+      const mode = (await fs.stat(runtimeRootDir)).mode & 0o777;
+      const transport = await fs.readFile(command, "utf8");
+      await fs.writeFile(
+        path.join(root, "sitecustomize.py"),
+        `import os
+rmdir = os.rmdir
+def interrupt(path, *args, **kwargs):
+    rmdir(path, *args, **kwargs)
+    if os.path.basename(path) == ${JSON.stringify(original.instanceId)}:
+        os._exit(33)
+os.rmdir = interrupt
+`,
+      );
+      await fs.writeFile(
+        command,
+        transport.replace("exec /bin/sh", 'export PYTHONPATH="$(dirname "$0")"\nexec /bin/sh'),
+      );
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/33/);
+      await fs.writeFile(command, transport);
+      await closeStateDatabaseForTest();
+      await expectRuntime(runtimeId, { runtimeState: "removing", instanceId: original.instanceId });
+      const [name] = await fs.readdir(workspaceRoot);
+      const retired = path.join(workspaceRoot, name!);
+      const backup = path.join(root, "original");
+      for (const dir of [runtimeRootDir, retired]) {
+        if (dir === retired) {
+          await fs.rename(retired, backup);
+        }
+        await fs.mkdir(dir, { mode });
+        const replacement = await fs.stat(dir);
+        await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+        expect((await fs.stat(dir)).ino).toBe(replacement.ino);
+        expect(await fs.readdir(dir)).toEqual([]);
+        await fs.rmdir(dir);
+        if (dir === retired) {
+          await fs.rename(backup, retired);
+        }
+      }
+      await removeSandboxContainer(runtimeId);
+      await expectAbsent(runtimeId);
+      expect(await fs.readdir(workspaceRoot)).toEqual([]);
+      using next = disposeContext(await resolve());
+      const result = await next.context!.backend!.runShellCommand({
+        script: 'printf fresh > "$1" && cat "$1"',
+        args: [path.join(runtimeRootDir, "workspace", "note")],
+      });
+      expect(result.stdout.toString()).toBe("fresh");
+    },
+  );
+
   it.runIf(
     (process.platform === "linux" || process.platform === "darwin") && process.getuid?.() !== 0,
   )("resumes partial shared SSH removal only for the original directory", async () => {

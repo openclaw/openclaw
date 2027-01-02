@@ -311,10 +311,21 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     },
   );
 
+  it("keeps an unclassified shared runtime when the checkout now requests direct access", async () => {
+    spawnState.labelHash = "old";
+    spawnState.inspectRunning = false;
+    const alias = path.join(tempDirs.make("openclaw-shared-alias-"), "checkout");
+    fs.symlinkSync(workspaceDir, alias, "junction");
+    recordContainer(cfg, { configHash: "old", workspaceDir: alias });
+    await expect(ensure()).rejects.toThrow(/container-only/);
+    expectNoMutation();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
   it("reopens a daemon-bound shared primary through the same Unix daemon", async () => {
     const configHash = await computeTestSandboxHash(hashInput(cfg, workspaceDir));
     spawnState.labelHash = configHash;
-    recordContainer(cfg, { instanceId: "c".repeat(64), configHash });
+    recordContainer(cfg, { instanceId: "c".repeat(64), configHash, workspaceDir });
     await ensure({
       dockerDaemonId: undefined,
       dockerTarget: { kind: "docker", daemonId: "fixture", endpoint: "unix:///tmp/fixture.sock" },

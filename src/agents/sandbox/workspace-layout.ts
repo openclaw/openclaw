@@ -46,7 +46,7 @@ import {
 } from "./registry.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
-  isLegacySharedWorkspace,
+  legacySharedWorkspaceSource,
   isSandboxWorkspaceLink,
   matchesSandboxWorkspaceRoot,
   resolveSandboxWorkspaceLayoutPaths,
@@ -172,11 +172,11 @@ export async function resolveSandboxWorkspaceRefusal(
   if (!options.direct && (await isSandboxWorkspaceLink(dir))) {
     return `The sandbox workspace at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`;
   }
-  const agentDirs = [
-    ...listAgentWorkspaceDirs(options.config ?? {}),
-    ...(options.agentWorkspaceDir ? [options.agentWorkspaceDir] : []),
-  ];
   if (scopeKey === "shared" && !options.direct) {
+    const agentDirs = [
+      ...listAgentWorkspaceDirs(options.config ?? {}),
+      ...(options.agentWorkspaceDir ? [options.agentWorkspaceDir] : []),
+    ];
     const [first, ...others] = agentDirs;
     if (first && (await sharedSourcesOverlapWorkspace([dir], first, false, "local", others))) {
       return "Keep the shared sandbox folder separate from agent workspaces. Choose a different workspaceRoot before retrying.";
@@ -212,13 +212,19 @@ export async function resolveSandboxWorkspaceRefusal(
       ? AbortSignal.any([options.abortSignal, deadline])
       : deadline;
     try {
-      const legacy =
-        scopeKey === "shared" && (await isLegacySharedWorkspace(runtime.entry, agentDirs));
-      if (options.direct && !legacy) {
+      const legacy = scopeKey === "shared" ? legacySharedWorkspaceSource(runtime.entry) : undefined;
+      if (
+        options.direct &&
+        (!legacy ||
+          (options.agentWorkspaceDir &&
+            (await matchesSandboxWorkspaceRoot(legacy, [options.agentWorkspaceDir])) &&
+            !(await matchesSandboxWorkspaceRoot(legacy, [path.dirname(dir)]))))
+      ) {
         continue;
       }
       const covers = await racePromiseWithAbortSignal(
-        () => sharedMountCoversWorkspace(runtime, dir, scopeKey === "shared", signal, legacy),
+        () =>
+          sharedMountCoversWorkspace(runtime, dir, scopeKey === "shared", signal, Boolean(legacy)),
         signal,
       );
       assertSandboxRegistryRetirementCurrent(runtime.kind, runtime.entry);

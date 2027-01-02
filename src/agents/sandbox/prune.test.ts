@@ -488,24 +488,49 @@ describe("maybePruneSandboxes", () => {
   );
 });
 
-it("keeps an expired Podman parent recorded through an alias before the first shared chat", async () => {
-  const root = roots.make("sandbox-prune-parent-");
-  const alias = path.join(roots.make("sandbox-prune-alias-"), "parent");
-  await fs.symlink(root, alias, "junction");
-  const team = path.join(root, "team");
-  await fs.mkdir(team);
-  const shared = { sessionKey: "shared", backendId: "podman", configHash: "original" };
-  registryMocks.readRegistry.mockResolvedValue({
-    entries: [
-      entry("parent", "main", { ...shared, workspaceDir: alias }),
-      entry("ordinary", "main", { ...shared, workspaceDir: team, sharedWorkspaceAccess: "none" }),
-    ],
-  });
-  await maybePruneSandboxes({
-    agents: { defaults: { sandbox: { workspaceRoot: root, prune: prunePolicy } } },
-  });
-  expect(registryMocks.removeRegistryEntry.mock.calls).toEqual([["ordinary"]]);
-});
+it.each(["separate", "alias"] as const)(
+  "preserves expired native parents before the first chat with the agent checkout (%s)",
+  async (checkout) => {
+    const root = roots.make("sandbox-prune-parent-");
+    const alias = path.join(roots.make("sandbox-prune-alias-"), "parent");
+    await fs.symlink(root, alias, "junction");
+    const team = path.join(root, "team");
+    await fs.mkdir(team);
+    const shared = { sessionKey: "shared", configHash: "original", workspaceDir: alias };
+    const docker = { ...shared, dockerDaemonId: "original" };
+    registryMocks.readRegistry.mockResolvedValue({
+      entries: [
+        entry("podman-parent", "main", { ...shared, backendId: "podman" }),
+        entry("docker-parent", "main", docker),
+        entry("ordinary", "main", {
+          ...shared,
+          backendId: "podman",
+          workspaceDir: team,
+          sharedWorkspaceAccess: "none",
+        }),
+        entry("direct", "main", { ...shared, backendId: "podman", sharedWorkspaceAccess: "rw" }),
+      ],
+    });
+    registryMocks.readBrowserRegistry.mockResolvedValue({
+      entries: [{ ...browserEntry(), ...docker }],
+    });
+    const cached = cacheBrowser();
+    const agent = checkout === "alias" ? root : roots.make("sandbox-prune-agent-");
+    using inspect = vi
+      .spyOn(await import("./container-engine.js"), "execContainer")
+      .mockRejectedValue(new Error("unexpected browser inspection"));
+    await maybePruneSandboxes({
+      agents: {
+        defaults: { workspace: agent, sandbox: { workspaceRoot: root, prune: prunePolicy } },
+      },
+    });
+    expect(registryMocks.removeRegistryEntry.mock.calls).toEqual([["ordinary"], ["direct"]]);
+    expect(inspect).not.toHaveBeenCalled();
+    expect(BROWSER_BRIDGES.get("agent:coder:main")).toBe(cached);
+    expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
+    expect(runtimeMocks.error).not.toHaveBeenCalled();
+  },
+);
 
 it.each([true, false])(
   "keeps expired shared parents before and after the switch (retained=%s)",

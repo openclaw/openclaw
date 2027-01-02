@@ -57,7 +57,11 @@ import {
   updateRegistry,
 } from "./registry.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
-import { buildSandboxContainerName, sandboxContainerSlug } from "./shared.js";
+import {
+  assertSharedWorkspaceReplacement,
+  buildSandboxContainerName,
+  sandboxContainerSlug,
+} from "./shared.js";
 import type { SandboxConfig } from "./types.js";
 import { validateSandboxBindsBeforeRestart } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
@@ -345,6 +349,8 @@ async function ensureSandboxContainerLifecycle<T>(
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
     if (hashMismatch) {
+      await assertSharedWorkspaceReplacement(registryEntry, params.workspaceDir);
+      params.assertCurrent?.();
       const lastUsedAtMs = registryEntry?.lastUsedAtMs;
       phases.mark("attempt.setup.sandbox.backend.persistent_import");
       const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");

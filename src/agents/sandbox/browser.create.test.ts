@@ -299,8 +299,30 @@ it.each(["none", "rw"] as const)(
     const row = reuseCreatedBrowser(workspaceAccess !== "rw");
     if (workspaceAccess === "rw") {
       registryMocks.readBrowserRegistry.mockResolvedValue({
-        entries: [{ ...row, backendTarget: undefined, dockerDaemonId: target.daemonId }],
+        entries: [
+          {
+            ...row,
+            sharedWorkspaceAccess: undefined,
+            backendTarget: undefined,
+            dockerDaemonId: target.daemonId,
+          },
+        ],
       });
+      dockerMocks.execDocker.mockClear();
+      const changed = buildConfig(false);
+      await expect(
+        ensureTestSandboxBrowser({
+          scopeKey: "shared",
+          cfg: {
+            ...changed,
+            scope: "shared",
+            workspaceAccess,
+            browser: { ...changed.browser, image: "other:image" },
+          },
+          workspaceDir: testWorkspaceDir,
+        }),
+      ).rejects.toThrow(/container-only/);
+      expect(dockerMocks.execDocker).not.toHaveBeenCalled();
     } else {
       capture.mockResolvedValueOnce({ ...target, endpoint: "unix:///tmp/different.sock" });
       await expect(create()).rejects.toThrow(/original Docker/i);
