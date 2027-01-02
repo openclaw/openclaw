@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -919,10 +919,14 @@ describe("native app i18n inventory", () => {
     await write(translationsDir, { [kept!.id]: "current" });
     await write(refreshedDir, { [kept!.id]: "refreshed", [renamed!.id]: "old copy" });
 
-    for (const [force, expected] of [
-      [false, "current"],
-      [true, "refreshed"],
+    for (const [force, expected, newLocale] of [
+      [false, "current", false],
+      [true, "refreshed", false],
+      [false, "refreshed", true],
     ] as const) {
+      if (newLocale) {
+        await rm(path.join(translationsDir, "sv.json"));
+      }
       await mergeNativeLocales(refreshedDir, entries, { force, translationsDir });
       const artifact = JSON.parse(await readFile(path.join(translationsDir, "sv.json"), "utf8"));
       expect(artifact.translations).toEqual({ [kept!.id]: expected });

@@ -1477,14 +1477,19 @@ export async function mergeNativeLocales(
       };
     };
     const [current, refreshed] = await Promise.all([
-      readArtifact(translationsDir),
+      readArtifact(translationsDir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      }),
       readArtifact(refreshedDir),
     ]);
     const [preferred, fallback] = options.force ? [refreshed, current] : [current, refreshed];
     const translations: Record<string, string> = {};
     const pending: string[] = [];
     for (const { id } of entries) {
-      const translated = preferred.translations.get(id) ?? fallback.translations.get(id);
+      const translated = preferred?.translations.get(id) ?? fallback?.translations.get(id);
       if (translated === undefined) {
         pending.push(id);
       } else {
