@@ -626,7 +626,6 @@ export function createKeptControlReader(
         : undefined;
     }
     const control = parseSessionTranscriptTreeEntry(JSON.parse(leaf.event_json));
-    // Import can index the ID of a malformed leaf. Tree replay ignores it entirely.
     if (!control) {
       return undefined;
     }

@@ -99,8 +99,6 @@ function* readRewriteLabels(
     resolved: { sessionId },
     state,
   } = projection;
-  // Older imports can have gaps in the identity index. Skip known non-labels,
-  // then check navigation before decoding a payload from the remaining rows.
   const labels = selectTranscriptNavigationRows(database, sessionId)
     .select("seq")
     .where("seq", ">=", fromSeq)

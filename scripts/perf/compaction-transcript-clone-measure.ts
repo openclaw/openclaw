@@ -177,10 +177,10 @@ try {
     await waitForSessionTranscriptProjection(target);
     const manager = await SessionManager.openAsync(target, directory, { compaction: true });
     const prepare = manager.prepareTranscriptRewriteAsync.bind(manager);
-    manager.prepareTranscriptRewriteAsync = async () => {
-      const prepared = await measure("prepare", iteration, prepare, true);
+    manager.prepareTranscriptRewriteAsync = async (options) => {
+      const prepared = await measure("prepare", iteration, () => prepare(options), true);
       return {
-        sessionManager: prepared.sessionManager,
+        ...prepared,
         commit: (ids) => measure("commit", iteration, () => prepared.commit(ids), true),
       };
     };

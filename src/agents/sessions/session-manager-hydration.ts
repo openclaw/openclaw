@@ -208,14 +208,12 @@ export class SessionManagerHydration extends SessionManagerCore {
     if (cursor !== visible.length || (pendingLeaf && previous !== pendingLeaf)) {
       throw new Error("Incomplete transcript rewrite path");
     }
-    // Imported links count toward page positions but never become replayable entries.
-    // Keep their original rows and re-anchor kept ranges just as whole hydration does.
     for (const [id, parent] of opaqueParents) {
       order.delete(id);
       keptTargets.set(id, parent);
     }
-    for (const [id, target] of keptTargets) {
-      const parent = opaqueParents.get(target);
+    for (const [id, keptId] of keptTargets) {
+      const parent = opaqueParents.get(keptId);
       if (parent) {
         keptTargets.set(id, parent);
       }

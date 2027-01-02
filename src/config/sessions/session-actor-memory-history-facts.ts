@@ -335,9 +335,11 @@ function maintenance(
       throw new Error("Transcript rewrite entry is not on the selected path");
     }
     const { rewrite, omitted, seq } = selectTranscriptRewritePage(
-      selected.slice(start, start + REWRITE_PAGE_ROWS + 1).map((node) => ({
-        ...node,
-        seq: window.events[node.index]!.rawSeq,
+      selected.slice(start, start + REWRITE_PAGE_ROWS + 1).map(({ id, index, entry }) => ({
+        id,
+        index,
+        entry,
+        seq: window.events[index]!.rawSeq,
       })),
       request.retainedIds,
       selected[start - 1]?.id ?? null,

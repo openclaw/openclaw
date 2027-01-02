@@ -57,8 +57,6 @@ export function assertTranscriptRewriteVersion(
   }
 }
 
-// Labels apply in storage order even when a rewind selects an older branch.
-// Stop at the latest valid change (including a clear) for each copied target.
 export function selectRewriteLabels(
   targets: readonly string[],
   newestFirst: (remaining: ReadonlySet<string>) => Iterable<unknown>,

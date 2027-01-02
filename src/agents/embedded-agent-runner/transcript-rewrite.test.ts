@@ -4,6 +4,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createFileBackedSessionManagerForTest,
+  openFileBackedSessionManagerForTest,
+} from "../../../test/helpers/session-manager-file-fixture.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptMessage,
@@ -528,8 +532,6 @@ it.each(opaqueRewriteCases)(
   async (mode, edit) => {
     const { target, directory } = await persistedTarget("rewrite-opaque-" + mode + "-" + edit);
     const { sessionId } = target;
-    // The last opaque row closes page one. A later sibling makes the explicit
-    // link from the second message select that chain instead of the current tip.
     const links = Array.from({ length: 127 }, (_, i) => ({
       id: "link-" + i,
       parentId: i ? "link-" + (i - 1) : "first",
@@ -1392,6 +1394,21 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       }
     },
   );
+
+  it("persists replayed labels through the file-backed rewrite fixture", async () => {
+    const { directory } = await persistedTarget("file-backed-label");
+    const manager = createFileBackedSessionManagerForTest(directory);
+    const file = expectDefined(manager.getSessionFile(), "session file");
+    const entryId = appendReadExchange(manager, "x".repeat(8_000));
+    manager.appendLabelChange(entryId, "bookmark");
+
+    const result = await rewrite(manager, entryId, toolResult("read", "shorter", 3));
+    expect(result.changed).toBe(true);
+    const reopened = openFileBackedSessionManagerForTest(file, directory);
+    const rewritten = findToolEntry(reopened);
+    expect(rewritten.id).not.toBe(entryId);
+    expect(reopened.getLabel(rewritten.id)).toBe("bookmark");
+  });
 
   it("preserves active-branch labels after rewritten entries are re-appended", async () => {
     const { sessionManager, toolResultEntryId } = createReadRewriteSession();

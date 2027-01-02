@@ -499,8 +499,6 @@ export class SessionManager extends SessionManagerBranching {
         this.boundedParentIds.set(entry.id, entry.parentId);
         const range = original.boundedFirstKeptById.get(source);
         if (range) {
-          // A kept marker may have pointed through opaque imports. Prefer its rewritten
-          // anchor when visible, keeping the local start for a clipped range.
           const kept =
             entry.type === "compaction" || entry.type === "reset"
               ? entry.firstKeptEntryId
@@ -578,8 +576,6 @@ export class SessionManager extends SessionManagerBranching {
         if (source?.type !== "label") {
           throw new Error("Expected a transcript label to replay");
         }
-        // Only the exact target of a stored suffix label can be outside the window.
-        // New or remapped labels still require a loaded target.
         const id =
           suffix?.omitted.has(sourceId) &&
           targetId === source.targetId &&
@@ -626,8 +622,6 @@ export class SessionManager extends SessionManagerBranching {
         for (const entry of entries) {
           entry.appendMode = "side";
           const original = sources.get(entry.id);
-          // Preserve off-branch renames and clears only for automatic replay. An
-          // SDK rewrite can map a label to an intentional edit of that same label.
           if (
             entry.type === "label" &&
             original?.type === "label" &&
@@ -647,8 +641,6 @@ export class SessionManager extends SessionManagerBranching {
           ) {
             const kept = original.firstKeptEntryId;
             const anchor = suffix?.keptTargets.get(kept) ?? kept;
-            // A kept link can precede the edit. Only walk parents actually loaded in
-            // the prefix. The display map also bridges hidden rows and would move the cut.
             const start =
               suffix && !suffix.order.has(anchor)
                 ? (resolveSessionCanonicalParentId(anchor, this.byId, this.boundedParentIds) ??
@@ -670,8 +662,6 @@ export class SessionManager extends SessionManagerBranching {
             Object.assign(entry, { supersedesEntryId: original?.id });
           }
         }
-        // Bounded replay needs the staged index until the leaf is selected. Rebuilding
-        // would hide labels with clipped targets before retainRewriteWindow can bridge them.
         if (!suffix) {
           publication.buildIndex();
           for (const [id, parent] of this.opaqueParentsById) {
