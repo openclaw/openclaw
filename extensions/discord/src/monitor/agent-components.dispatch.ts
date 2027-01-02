@@ -100,7 +100,7 @@ export async function dispatchDiscordComponentEvent(params: {
       ? `#${channelCtx.displayChannelSlug}`
       : undefined;
   const allowNameMatching = isDangerousNameMatchingEnabled(ctx.discordConfig);
-  const { ownerAllowFrom, groupSystemPrompt } = buildDiscordInboundAccessContext({
+  const { ownerAllowFrom } = buildDiscordInboundAccessContext({
     channelConfig,
     guildInfo,
     sender,
@@ -227,7 +227,6 @@ export async function dispatchDiscordComponentEvent(params: {
       GroupPolicyChannel: channelCtx.isThread
         ? (channelCtx.parentName ?? "")
         : interactionCtx.rawGuildId && channelCtx.channelName,
-      GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
       OwnerAllowFrom: ownerAllowFrom,
       CommandSource: params.commandSource ?? "text",
     },

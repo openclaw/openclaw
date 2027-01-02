@@ -6,7 +6,7 @@ import {
   findDiscordGuildPolicyKey,
   setDiscordPolicyBindings,
 } from "../channel-policy-state.js";
-import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
+import { resolveDiscordGroupSystemPrompt, resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import * as channels from "../resolve-channels.js";
 import * as users from "../resolve-users.js";
 import {
@@ -491,4 +491,190 @@ it.each([
   expect(wrong.slice(0, 5)).toEqual([]);
   expect(unexplained.slice(0, 5)).toEqual([]);
   expect(otherSettings.slice(0, 5)).toEqual([]);
+});
+
+const rule = (systemPrompt?: string) => ({ systemPrompt });
+const room = { groupId: "246", groupChannel: "general" };
+const thread = { groupId: "357", groupParentId: "246", groupChannel: "general" };
+const otherThread = { groupId: "358", groupParentId: "999", groupChannel: "other" };
+
+it.each<{
+  name: string;
+  channels?: NonNullable<DiscordGuildEntry["channels"]>;
+  guilds?: Record<string, DiscordGuildEntry>;
+  guildId?: string;
+  chat: { groupId: string; groupParentId?: string; groupChannel: string };
+  guildKey?: string;
+  lookup?: "fails";
+  expected?: string;
+}>([
+  { name: "a channel by ID", channels: { "246": rule("ID") }, chat: room, expected: "ID" },
+  { name: "a channel by name", channels: { general: rule("Name") }, chat: room, expected: "Name" },
+  {
+    name: "a renamed channel by its configured name",
+    channels: { general: rule("Name"), "*": rule("Any") },
+    chat: { ...room, groupChannel: "renamed" },
+    expected: "Name",
+  },
+  {
+    name: "a channel by name while the lookup fails",
+    channels: { general: rule("Name") },
+    chat: room,
+    lookup: "fails",
+    expected: "Name",
+  },
+  {
+    name: "a channel with both an ID and a name rule",
+    channels: { "246": rule("ID"), general: rule("Name") },
+    chat: room,
+    expected: "ID",
+  },
+  {
+    name: "an ID rule without a prompt next to a name rule",
+    channels: { "246": {}, general: rule("Name") },
+    chat: room,
+    expected: "Name",
+  },
+  { name: "the wildcard", channels: { "*": rule("Any") }, chat: room, expected: "Any" },
+  {
+    name: "a rule without a prompt next to the wildcard",
+    channels: { "246": {}, "*": rule("Any") },
+    chat: room,
+  },
+  { name: "another channel", channels: { "999": rule("Other") }, chat: room },
+  {
+    name: "a thread with its own rule",
+    channels: { "357": rule("Thread"), "246": rule("Parent") },
+    chat: thread,
+    expected: "Thread",
+  },
+  {
+    name: "a thread by its parent's ID",
+    channels: { "246": rule("Parent"), "*": rule("Any") },
+    chat: thread,
+    expected: "Parent",
+  },
+  {
+    name: "a thread by its parent's name",
+    channels: { general: rule("Parent"), "*": rule("Any") },
+    chat: thread,
+    expected: "Parent",
+  },
+  { name: "a thread by wildcard", channels: { "*": rule("Any") }, chat: thread, expected: "Any" },
+  {
+    name: "a thread under another parent",
+    channels: { "246": rule("Parent"), general: rule("Parent") },
+    chat: otherThread,
+  },
+  {
+    name: "a shortened channel name on any server",
+    guilds: { "*": { channels: { caf: rule("Short"), "*": rule("Any") } } },
+    chat: { ...room, groupChannel: "café" },
+    expected: "Short",
+  },
+  {
+    name: "a server configured by ID, then by name",
+    guildId: "200000000000000001",
+    guilds: {
+      "200000000000000001": { channels: { lobby: rule("Other") } },
+      ops: { channels: { general: rule("Name") } },
+    },
+    chat: room,
+    expected: "Name",
+  },
+  {
+    name: "a server configured by name, then by ID",
+    guildId: "200000000000000001",
+    guilds: {
+      ops: { channels: { general: rule("Name") } },
+      "200000000000000001": { channels: { lobby: rule("Other") } },
+    },
+    chat: room,
+    expected: "Name",
+  },
+  {
+    name: "a server configured by name",
+    guildKey: "ops",
+    channels: { general: rule("Name") },
+    chat: thread,
+    expected: "Name",
+  },
+])("gives the hook and a live turn the same prompt: $name", async (row) => {
+  const guildId = row.guildId ?? "145";
+  const guildKey = row.guildKey ?? guildId;
+  const lookup = vi.mocked(channels.resolveDiscordChannelAllowlist);
+  lookup.mockImplementation(async ({ entries }) => {
+    if (row.lookup === "fails") {
+      throw new Error("unavailable");
+    }
+    return entries.map((input) =>
+      input.endsWith("/general")
+        ? { ...resolvedChannel(input), guildId }
+        : { input, resolved: false, guildId },
+    );
+  });
+  const guilds = row.guilds ?? { [guildKey]: { channels: row.channels } };
+  const { guildEntries } = await resolve({ accountId: "work", guildEntries: guilds });
+  const { groupId, groupParentId, groupChannel } = row.chat;
+  const slug = normalizeDiscordSlug(groupChannel);
+  const live = resolveDiscordChannelConfigWithFallback({
+    guildInfo: resolveDiscordGuildEntry({ guild: { id: guildId, name: "Ops" }, guildEntries }),
+    channelId: groupId,
+    ...(groupParentId
+      ? {
+          channelName: "focus",
+          channelSlug: "focus",
+          parentId: groupParentId,
+          parentName: groupChannel,
+          scope: "thread",
+        }
+      : { channelName: groupChannel, channelSlug: slug }),
+  })?.systemPrompt;
+  const cfg = {
+    channels: { discord: { accounts: { work: { guilds }, personal: { guilds: {} } } } },
+  };
+  const hook = (overrides: object = {}) =>
+    resolveDiscordGroupSystemPrompt({
+      cfg,
+      accountId: "work",
+      chatType: "channel",
+      groupSpace: guildId,
+      recorded: false,
+      ...row.chat,
+      ...overrides,
+    });
+  expect({ live, hook: hook(), recorded: hook({ recorded: true }) }).toEqual({
+    live: row.expected,
+    hook: row.expected,
+    recorded: row.expected,
+  });
+  expect(hook({ accountId: "personal" })).toBeUndefined();
+  if (!row.guilds?.["*"]) {
+    expect(hook({ groupSpace: "146" })).toBeUndefined();
+  }
+  expect(hook({ chatType: "direct" })).toBeUndefined();
+  expect(hook({ chatType: "group" })).toBeUndefined();
+});
+
+it.each([
+  ["a renamed channel", { groupId: "300" }],
+  ["a thread under a renamed channel", { groupId: "357", groupParentId: "300" }],
+])("does not give %s the rule of the channel that took its name", async (_name, chat) => {
+  vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementation(async ({ entries }) =>
+    entries.map((input) => resolvedChannel(input)),
+  );
+  const guilds = { "145": { channels: { general: rule("New owner"), "*": rule("Any") } } };
+  await resolve({ accountId: "work", guildEntries: guilds });
+  const prompt = (target: { groupId: string; groupParentId?: string }) =>
+    resolveDiscordGroupSystemPrompt({
+      cfg: { channels: { discord: { accounts: { work: { guilds } } } } },
+      accountId: "work",
+      chatType: "channel",
+      recorded: true,
+      groupSpace: "145",
+      groupChannel: "#general",
+      ...target,
+    });
+  expect(prompt(chat)).toBe("Any");
+  expect(prompt({ groupId: "246" })).toBe("New owner");
 });
