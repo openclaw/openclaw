@@ -6,6 +6,7 @@ import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import type { ChannelSetupPlugin } from "../../channels/plugins/setup-wizard-types.js";
 import { createConfigIO, readConfigFileSnapshot } from "../../config/config.js";
 import { hashConfigRaw } from "../../config/io.read-helpers.js";
+import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { coerceSecretRef } from "../../config/types.secrets.js";
 import * as channelSetup from "../../flows/channel-setup.js";
@@ -299,6 +300,31 @@ it.each([
     );
   }),
 );
+
+it("registered configure stops a removal when an included config target changes", () =>
+  withOpenClawTestState({ layout: "split" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local", port: 19001 },
+      channels: { telegram: smallChannel },
+    });
+    const before = await fs.readFile(state.configPath, "utf8");
+    remove("telegram");
+    mocks.confirm.mockResolvedValueOnce(true);
+    const write = vi
+      .spyOn(setupShared, "writeWizardConfigFile")
+      .mockRejectedValueOnce(
+        new ConfigMutationConflictError("included config target changed", { retryable: false }),
+      );
+
+    await expect(runConfigure("channels")).rejects.toThrow("exit:1");
+
+    expect(write).toHaveBeenCalledOnce();
+    expect(mocks.note).not.toHaveBeenCalledWith(
+      expect.stringContaining("run the command again"),
+      "Config",
+    );
+    expect(await fs.readFile(state.configPath, "utf8")).toBe(before);
+  }));
 
 it("registered configure applies a small removal to a port saved meanwhile", () =>
   withOpenClawTestState({ layout: "split" }, async (state) => {

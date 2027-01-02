@@ -427,7 +427,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         });
       const committed = await (channelRemoved && savedHash
         ? save({ allowConfigSizeDrop: true, baseHash: savedHash }).catch((error: unknown) => {
-            if (!(error instanceof ConfigMutationConflictError)) {
+            if (!(error instanceof ConfigMutationConflictError) || !error.retryable) {
               throw error;
             }
             note(
