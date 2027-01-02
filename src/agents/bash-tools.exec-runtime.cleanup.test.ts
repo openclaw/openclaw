@@ -712,7 +712,7 @@ it.each([
   });
 });
 
-it("keeps a failed sandbox scan from blocking agent deletion while Stop stays unconfirmed", async () => {
+it("drains a finished command after a failed sandbox scan while Stop stays unconfirmed", async () => {
   const identity = { runId: "sandbox-unchecked", sessionKey: "agent:main:unchecked" };
   const artifacts = createEnteredGate();
   queueRun(async () => createRunExit());
@@ -747,7 +747,7 @@ it("keeps a failed sandbox scan from blocking agent deletion while Stop stays un
     expect(getFinishedSession(run.session.id)).toBe(run.session);
     await drainAgentExecProcesses("unchecked", () => {});
     request.cancel();
-    await expect(request.settle()).rejects.toThrow();
+    await expect(request.settle()).rejects.toThrow(/command cleanup could not be confirmed/i);
   });
 });
 
