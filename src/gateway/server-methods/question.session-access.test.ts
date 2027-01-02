@@ -10,7 +10,6 @@ import { addSessionMember } from "../../config/sessions/session-sharing-store.na
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
-  clearAgentRunContext,
   registerAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
@@ -34,6 +33,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { resolveGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
@@ -76,7 +76,6 @@ afterEach(() => {
     release();
   }
   sourceReleases.clear();
-  clearAgentRunContext(requestParams.runId);
 });
 
 function questionPeer(client: GatewayClient, connId: string) {
@@ -382,6 +381,7 @@ it.each([
       },
       "handover-viewer",
     );
+    prepareGatewayRecipientProfile(viewer.ws);
     useBroadcaster([viewer]);
     const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
       callQuestionRpc(method, params, { client, cfg: f.cfg, registered: true, projection });
