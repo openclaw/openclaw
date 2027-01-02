@@ -1,4 +1,5 @@
 import path from "node:path";
+import { computeBackoffSchedule } from "../../packages/retry/src/index.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
@@ -49,7 +50,13 @@ import type { GatewayContextResolver } from "./server-methods/types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
-const AGENT_DELIVERY_OWNERSHIP_RETRY_MS = 1_000;
+const AGENT_DELIVERY_OWNERSHIP_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
+
+function agentDeliveryOwnershipRetryDelayMs(enqueuedAt: number): number {
+  const minutesQueued = Math.floor(Math.max(0, Date.now() - enqueuedAt) / 60_000);
+  return computeBackoffSchedule(AGENT_DELIVERY_OWNERSHIP_RETRY_MS, minutesQueued + 1);
+}
+
 const GENERATED_MEDIA_DELIVERY_COMPLETION_RETENTION = {
   idPrefix: "generated-media-delivery:v1:",
   maxAgeMs: 24 * 60 * 60_000,
@@ -321,7 +328,7 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
       ) {
         await deferSessionDelivery(
           entry.id,
-          AGENT_DELIVERY_OWNERSHIP_RETRY_MS,
+          agentDeliveryOwnershipRetryDelayMs(entry.enqueuedAt),
           params.queueContext,
         );
         throw new SessionDeliveryDeferredError(
@@ -369,7 +376,11 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
             deliveryQueueContext,
           );
         const deferToOutboundOwner = async (): Promise<never> => {
-          await deferSessionDelivery(entry.id, AGENT_DELIVERY_OWNERSHIP_RETRY_MS, queueContext);
+          await deferSessionDelivery(
+            entry.id,
+            agentDeliveryOwnershipRetryDelayMs(entry.enqueuedAt),
+            queueContext,
+          );
           throw new SessionDeliveryDeferredError(
             "queued generated-media send is still owned by outbound delivery recovery",
           );

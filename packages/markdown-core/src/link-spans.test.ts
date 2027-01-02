@@ -1,6 +1,6 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { expect, it, vi } from "vitest";
-import { findMarkdownLinkSourceSpans } from "./link-spans.js";
+import { findMarkdownLinkRegions, findMarkdownLinkSourceSpans } from "./link-spans.js";
 
 vi.mock("mdast-util-from-markdown", { spy: true });
 
@@ -19,4 +19,18 @@ it("skips plain text and checklists but keeps links, references and autolinks", 
     [6, 16],
   ]);
   expect(fromMarkdown).toHaveBeenCalledTimes(3);
+});
+
+it("keeps outer authored spans and exact nested, autolink and reference destinations", () => {
+  const links = ["[![a](image)](url)", "<https://example.org/甲，$cla>", "[ref]", "[ref]: <a b>"];
+  const source = links.join("\n\n");
+  const { spans, destinations } = findMarkdownLinkRegions(source);
+  const text = ([start, end]: [number, number]) => source.slice(start, end);
+  expect(spans.map(text)).toEqual(links);
+  expect([...destinations].map(text)).toEqual([
+    "image",
+    "url",
+    "https://example.org/甲，$cla",
+    "a b",
+  ]);
 });

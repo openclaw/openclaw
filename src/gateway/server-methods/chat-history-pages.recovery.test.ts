@@ -361,7 +361,7 @@ describe("historical page recovery context", () => {
       ],
       async ({ read, raw }) => {
         const persisted = await raw();
-        const exactReads = vi.spyOn(anchorReader, "readSessionMessageByIdAsync");
+        const exactReads = vi.spyOn(anchorReader, "readSessionMessagesByIdsAsync");
         const sourceReads = vi.spyOn(anchorReader, "readSessionMessagesWithSourceAsync");
         const page = await read({ max: 2, offset: 0 });
 
@@ -379,6 +379,7 @@ describe("historical page recovery context", () => {
           expect(message).not.toHaveProperty("__openclaw.replyToMessage.message.model");
         }
         expect(exactReads).toHaveBeenCalledTimes(1);
+        expect(exactReads.mock.calls[0]?.[1].messageIds).toEqual(["original"]);
         expect(sourceReads).not.toHaveBeenCalled();
         expect(await raw()).toEqual(persisted);
       },
@@ -422,7 +423,11 @@ describe("historical page recovery context", () => {
       ],
       async ({ read }) => {
         const sourceReads = vi.spyOn(anchorReader, "readSessionMessagesWithSourceAsync");
+        const batches = vi.spyOn(anchorReader, "readSessionMessagesByIdsAsync");
         const page = await read({ max: references.length, offset: 0 });
+        expect(batches.mock.calls.map(([, batch]) => batch.messageIds)).toEqual([
+          ["missing", "announce", "announce-reply", "oversized"],
+        ]);
 
         expect(page.messages.map(readChatHistoryMessageId)).toEqual(
           references.map(([target]) => `reply-${target}`),

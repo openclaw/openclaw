@@ -466,6 +466,13 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           );
         }
         const useSecretEgress = secretEgressEnabled && host === "gateway" && !skipsSecretEgress;
+        if (startsService && useSecretEgress && params.pty !== true) {
+          warnings.push(
+            secretEgressProxyRestrictsTraffic()
+              ? "This service uses the secret proxy, so a Gateway restart stops it."
+              : "This service uses the secret proxy, so a Gateway restart stops it. If it needs no stored secret, start it with secretProxy=false instead.",
+          );
+        }
         const durable =
           startsService && host === "gateway" && params.pty !== true && !useSecretEgress;
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;

@@ -61,8 +61,8 @@ class SidebarAnimationTest {
         ClawDesignTheme {
           val drawer = rememberDrawerState(DrawerValue.Closed)
           val coroutineScope = rememberCoroutineScope()
-          background = ClawTheme.colors.canvas
-          expectedWidth = with(LocalDensity.current) { 360.dp.roundToPx() }
+          background = ClawTheme.colors.surfaceRaised
+          expectedWidth = with(LocalDensity.current) { 344.dp.roundToPx() }
           rootWidth = with(LocalDensity.current) { 400.dp.roundToPx() }
           SideEffect {
             state = drawer

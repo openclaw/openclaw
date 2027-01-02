@@ -1,6 +1,8 @@
+import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { normalizeOpenAIStrictCompatSchema } from "./openai-tool-schema-compat.js";
 import { findOpenAIStrictSchemaViolations } from "./openai-tool-schema.js";
+import { projectRuntimeToolInputSchema } from "./tool-schema-json-projection.js";
 
 function objectSchema(properties: Record<string, unknown> = {}) {
   return {
@@ -90,5 +92,61 @@ describe("OpenAI strict tool schema detection", () => {
     expect(violations(union)).not.toEqual([]);
     expect(violations(objectSchema({ value: {} }))).not.toEqual([]);
     expect(violations(objectSchema({ limit: { type: ["integer", "null"] } }))).toEqual([]);
+  });
+
+  it("strips nested compat null annotations while preserving exotic JSON schemas", () => {
+    const typed = { type: null, minLength: 1 };
+    const leafSpec = { type: "string", minLength: 1 };
+    const ancSpec = { type: "array", items: leafSpec, minItems: 1 };
+    const stripped = { a: {}, b: {}, c: { type: null }, undefToJson: {} };
+    const proxy = new Proxy({ description: null }, { has: () => expect.fail("has trap") });
+    const preserved = {
+      empty: {},
+      nullType: { type: null },
+      anc: Object.assign(Object.create({ toJSON: () => ancSpec }), {
+        type: "array",
+        items: { description: null },
+      }),
+      leaf: Object.defineProperty({ description: null }, "toJSON", { value: () => leafSpec }),
+      boxedFalse: Object.assign(Object(false), { description: null }),
+    };
+    const out = normalizeOpenAIStrictCompatSchema({
+      type: "object",
+      properties: {
+        a: { description: null },
+        b: { default: null, examples: null, format: null, title: null },
+        c: { type: null, description: null },
+        undefToJson: Object.defineProperty({ description: null }, "toJSON", { value: undefined }),
+        typed,
+        proxy,
+        ...preserved,
+      },
+      required: ["anc", "leaf"],
+      additionalProperties: { description: null },
+    }) as { properties: Record<string, unknown>; additionalProperties: unknown };
+    const { proxy: outProxy, ...outProps } = out.properties;
+    expect(outProxy).toBe(proxy);
+    expect(outProps).toStrictEqual({
+      ...stripped,
+      typed: { minLength: 1, type: null },
+      ...preserved,
+    });
+    expect(out.additionalProperties).toStrictEqual({});
+    for (const [key, ref] of Object.entries(preserved)) {
+      expect(out.properties[key]).toBe(ref);
+    }
+    expect(out.properties.typed).not.toBe(typed);
+    expect(normalizeOpenAIStrictCompatSchema({ description: null })).toStrictEqual(objectSchema());
+
+    const projected = projectRuntimeToolInputSchema(out);
+    expect(projected).toMatchObject({
+      violations: [],
+      schema: { properties: { ...stripped, anc: ancSpec, leaf: leafSpec, boxedFalse: false } },
+    });
+    const schema = projected.schema as Record<string, unknown>;
+    const ok = { anc: ["ok"], leaf: "ok" };
+    const bads = [{ anc: [] }, { anc: [1] }, { anc: [""] }, { leaf: "" }, { boxedFalse: "nope" }];
+    expect(Value.Check(schema, ok)).toBe(true);
+    expect(bads.some((patch) => Value.Check(schema, { ...ok, ...patch }))).toBe(false);
   });
 });

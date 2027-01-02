@@ -66,6 +66,16 @@ describe("projectProviderError", () => {
     expect(projectProviderError(input).errorCode).toBe(expected);
   });
 
+  it.each([
+    [401, "credential_not_found", "gateway_credential_missing"],
+    [403, "not_in_session", "gateway_provider_not_in_session"],
+    [401, "authentication_error", "401"],
+    [503, "no_service", "503"],
+  ])("reads an OpenAI client error %s %s as %s", (status, error, expected) => {
+    const thrown = APIError.generate(status, { error }, undefined, new Headers());
+    expect(projectProviderError(thrown).errorCode).toBe(expected);
+  });
+
   it.each(["ERR_BAD_REQUEST", "ERR_BAD_RESPONSE"])(
     "keeps a gateway label over generic SDK code %s",
     (code) => {

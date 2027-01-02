@@ -1,10 +1,8 @@
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
-
-const DEFAULT_NODE_VERSION = "24.24.0";
-const DEFAULT_NODE_SHA256 = {
-  x64: "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
-  arm64: "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
-};
+import {
+  LINUX_NODE_RUNTIME_TARGETS,
+  NODE_RUNTIME_VERSION,
+} from "../../shared/node-runtime-release.js";
 
 export const NODE_TOOLCHAIN_INSTALL_SH = `set -eu
 openclaw_install_node() (
@@ -52,11 +50,11 @@ function createNodeToolchainSetup(requirePackageManagers: boolean) {
 if [ "$(uname -s)" = Linux ]; then
   if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(${PROCESS_NODE_VERSION_CHECK} ? 0 : 1)'${requirePackageManagers ? " || ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1 || ! command -v corepack >/dev/null 2>&1" : ""}; then
     case "$(uname -m)" in
-      x86_64) node_digest=${DEFAULT_NODE_SHA256.x64};;
-      aarch64|arm64) node_digest=${DEFAULT_NODE_SHA256.arm64};;
+      x86_64) node_digest=${LINUX_NODE_RUNTIME_TARGETS.x64.archiveSha256};;
+      aarch64|arm64) node_digest=${LINUX_NODE_RUNTIME_TARGETS.arm64.archiveSha256};;
       *) echo 'Cloud worker Node toolchain: unsupported Linux architecture; supply Node in the image or profile setup' >&2; exit 1;;
     esac
-    node_bin="$(openclaw_install_node ${DEFAULT_NODE_VERSION} "$node_digest")"
+    node_bin="$(openclaw_install_node ${NODE_RUNTIME_VERSION} "$node_digest")"
     PATH="$node_bin:$PATH"
     export PATH
   fi

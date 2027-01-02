@@ -4,7 +4,7 @@ import { setVerbose } from "../../globals.js";
 import type { LogLevel } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { isHelpOrVersionInvocation, resolveCliArgvInvocation } from "../argv-invocation.js";
+import { isHelpOrVersionInvocation } from "../argv-invocation.js";
 import { getVerboseFlag } from "../argv.js";
 import { CLI_NAME } from "../cli-name.js";
 import {
@@ -18,27 +18,11 @@ import { throwExpectedCliError } from "../expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "../gateway-run-argv.js";
 import { applyResolvedCommandOutputMode } from "../json-output-mode.js";
 import { isModelsPlainMachineOutput } from "../models-output-mode.js";
-import { getCommandHierarchy } from "./command-tree.js";
 import { getCommanderCommandPath, hasCommanderOptionToken } from "./commander-parse-facts.js";
 import { isCommandJsonOutputMode } from "./json-mode.js";
 import { isParentDefaultHelpAction } from "./parent-default-help.js";
 
 const HELP_OR_VERSION_FLAGS = new Set(["-h", "--help", "-V", "--version"]);
-
-function isBareParentDefaultHelpInvocation(actionCommand: Command, argv: string[]): boolean {
-  if (!isParentDefaultHelpAction(actionCommand)) {
-    return false;
-  }
-  const hierarchy = getCommandHierarchy(actionCommand).slice(1);
-  const { commandPath } = resolveCliArgvInvocation(argv);
-  if (hierarchy.length === 0 || commandPath.length !== hierarchy.length) {
-    return false;
-  }
-  return hierarchy.every((command, index) => {
-    const token = commandPath[index];
-    return token === command.name() || command.aliases().includes(token ?? "");
-  });
-}
 
 async function runStateStoreGuard(commandPath: string[]): Promise<void> {
   if (resolveCliCommandPathPolicy(commandPath).stateStoreGuard !== "run") {
@@ -76,7 +60,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     );
     if (
       (isHelpOrVersionInvocation(argv) && !helpOrVersionWasOptionValue) ||
-      isBareParentDefaultHelpInvocation(actionCommand, argv)
+      (isParentDefaultHelpAction(actionCommand) && actionCommand.args.length === 0)
     ) {
       return;
     }

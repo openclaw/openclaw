@@ -36,6 +36,13 @@ export type GatewayRequestTrace = {
   end: (timing: GatewayProtocolRequestTiming) => void;
 };
 
+export type GatewayPendingRequestOptions = GatewayProtocolRequestOptions & {
+  onHistoryWindow?: (
+    expire: (timeoutMs: number) => void,
+    setLimit: (timeoutMs: number) => void,
+  ) => void;
+};
+
 type GatewayPendingRequest = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -181,7 +188,7 @@ export class GatewayPendingRequests {
     sender: { send: (data: string) => void },
     method: string,
     params?: unknown,
-    options?: GatewayProtocolRequestOptions,
+    options?: GatewayPendingRequestOptions,
     deferUntilHello: boolean | "cursor" = false,
   ): Promise<T> {
     let id: string;
@@ -257,31 +264,50 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       let deadline: number | undefined;
-      const mode = options?.initialHistoryResponseWindow;
+      const onHistoryWindow = options?.onHistoryWindow;
+      const mode =
+        requestMs === undefined
+          ? options?.initialHistoryResponseWindow
+          : (onHistoryWindow ?? options?.initialHistoryResponseWindow);
       const cursorWindow = deferUntilHello === "cursor" && mode !== false;
-      const split = cursorWindow || mode === "afterHello" || typeof mode === "object";
-      const armTimeout = (timeoutMs?: number, start = this.deadlineNow()) => {
+      const split = cursorWindow || (mode !== undefined && typeof mode !== "boolean");
+      const armTimeout = (timeoutMs?: number, start = this.deadlineNow(), notify = true) => {
         clearTimeout(timeout);
         pending.unbounded = timeoutMs === undefined;
-        if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
+        if (pending.expireIfDue?.(start)) {
           deadline = undefined;
           return;
         }
-        deadline = start + timeoutMs;
-        const expire = () => {
+        deadline = timeoutMs === undefined ? undefined : start + timeoutMs;
+        const expire = (budget: number) => {
           if (!retire("CLIENT_TIMEOUT")) {
             return false;
           }
           const requestSent = inFlight;
           reject(
-            this.opts.createRequestTimeoutError?.(method, timeoutMs, requestSent) ??
-              new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent }),
+            this.opts.createRequestTimeoutError?.(method, budget, requestSent) ??
+              new GatewayProtocolRequestTimeoutError({ method, timeoutMs: budget, requestSent }),
           );
           return true;
         };
-        pending.expireIfDue = split ? (at) => at >= (deadline ?? Infinity) && expire() : undefined;
-        timeout = setTimeout(expire, Math.ceil(deadline - this.deadlineNow()));
-        timeout.unref?.();
+        if (timeoutMs !== undefined) {
+          pending.expireIfDue = split
+            ? (at) => at >= (deadline ?? Infinity) && expire(timeoutMs)
+            : undefined;
+          timeout = setTimeout(
+            () => expire(timeoutMs),
+            Math.ceil(start + timeoutMs - this.deadlineNow()),
+          );
+          timeout.unref?.();
+        }
+        if (notify && onHistoryWindow) {
+          this.#invoke("deadline", () =>
+            onHistoryWindow(
+              expire,
+              (ms) => isPending() && armTimeout(resolveSafeTimeoutDelayMs(ms), start, false),
+            ),
+          );
+        }
       };
       if (deferUntilHello === "cursor") {
         this.settleCursor = (error) => {

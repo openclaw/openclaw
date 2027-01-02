@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
@@ -16,14 +18,6 @@ type RunParams = Parameters<typeof runCapability>[0];
 
 vi.mock("../media/channel-inbound-roots.js", () => ({
   resolveChannelInboundAttachmentRoots: () => undefined,
-}));
-
-vi.mock("../agents/api-key-rotation.js", () => ({
-  collectProviderApiKeysForExecution: ({ primaryApiKey }: { primaryApiKey?: string }) => [
-    primaryApiKey ?? "test-key",
-  ],
-  executeWithApiKeyRotation: async <T>({ execute }: { execute: (apiKey: string) => Promise<T> }) =>
-    execute("test-key"),
 }));
 
 vi.mock("../plugins/capability-provider-runtime.js", async () => {
@@ -63,11 +57,13 @@ function runVideo(
   provider: MediaUnderstandingProvider,
   cfg: OpenClawConfig,
   activeModel?: RunParams["activeModel"],
+  request?: RunParams["request"],
 ) {
   return runMediaFixture("video", "openclaw-video", {
     cfg,
     providerRegistry: new Map([[provider.id, provider]]),
     activeModel,
+    request,
   });
 }
 
@@ -90,6 +86,72 @@ async function runNativeVideo(ctx: RunParams["ctx"]) {
 }
 
 describe("runCapability video", () => {
+  it.each<
+    [string | undefined, "unrelated" | "matching" | "billing", "primary" | "backup", string?]
+  >([
+    [undefined, "unrelated", "primary"],
+    [" gemini-2.5-flash ", "unrelated", "primary"],
+    [undefined, "matching", "backup"],
+    [" gemini-2.5-flash ", "matching", "backup"],
+    [undefined, "billing", "backup"],
+    ["gemini-3-flash-preview", "matching", "backup", "gemini-3-flash"],
+    ["gemini-3-flash-preview", "unrelated", "primary", "gemini-3-flash"],
+  ])(
+    "video account: model=%s, limit=%s, key=%s, override=%s",
+    async (model, limit, expected, override) => {
+      const realAuth =
+        await vi.importActual<typeof import("../agents/model-auth.js")>("../agents/model-auth.js");
+      const videoModel = model?.trim() ?? "gemini-3-flash-preview";
+      const until = Date.now() + 60_000;
+      const store: AuthProfileStore = {
+        version: 1,
+        profiles: {
+          "google:primary": { type: "api_key", provider: "google", key: "primary" },
+          "google:backup": { type: "api_key", provider: "google", key: "backup" },
+        },
+        usageStats: {
+          "google:primary":
+            limit === "billing"
+              ? { disabledReason: "billing", disabledUntil: until }
+              : {
+                  cooldownReason: "rate_limit",
+                  cooldownModel: limit === "matching" ? videoModel : "gemini-2.5-pro",
+                  cooldownUntil: until,
+                },
+        },
+      };
+      const describeVideo = vi.fn(async () => ({ text: "A red video." }));
+      await vi.mocked(resolveApiKeyForProviderCore).withImplementation(
+        (params) => realAuth.resolveApiKeyForProviderCore({ ...params, store }),
+        async () => {
+          const result = await runVideo(
+            {
+              id: "google",
+              capabilities: ["video"],
+              defaultModels: { video: "gemini-3-flash-preview" },
+              describeVideo,
+            },
+            {
+              auth: { order: { google: ["google:primary", "google:backup"] } },
+              tools: {
+                media: { models: [{ provider: "google", model }], video: { enabled: true } },
+              },
+            },
+            undefined,
+            override ? { modelOverride: { provider: "google", model: override } } : undefined,
+          );
+          expect(result.outputs[0]?.text).toBe("A red video.");
+          expect(describeVideo).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              apiKey: expected,
+              model: override ?? videoModel,
+            }),
+          );
+        },
+      );
+    },
+  );
+
   it.each<[string, OpenClawConfig, string, ModelProviderConfig["api"]?]>([
     ["configured video", nativeVideoConfig(), handoff],
     ["text-only model", nativeVideoConfig(["text"]), "no-model"],
@@ -163,19 +225,33 @@ describe("runCapability video", () => {
   const text = `${prefix}${String.fromCodePoint(0x1f600)}tail`;
   it.each([
     [
+      "moonshot",
       videoConfig([{ provider: "moonshot", model: "kimi-k2.5", maxChars: 80 }]),
       undefined,
       "kimi-k2.5",
       prefix,
     ],
-    [videoConfig(), { provider: "moonshot" }, undefined, text],
+    ["moonshot", videoConfig(), { provider: "moonshot" }, undefined, text],
+    [
+      "qwen",
+      videoConfig([
+        {
+          provider: "qwen",
+          model: "qwen/qwen3.6-plus",
+          baseUrl: "https://custom.example.test/v1",
+        },
+      ]),
+      undefined,
+      "qwen/qwen3.6-plus",
+      text,
+    ],
   ] as const)(
     "resolves video models and output limits: %#",
-    async (cfg, activeModel, model, expectedText) => {
+    async (provider, cfg, activeModel, model, expectedText) => {
       let seenModel: string | undefined;
       const result = await runVideo(
         {
-          id: "moonshot",
+          id: provider,
           capabilities: ["video"],
           describeVideo: async (req) => {
             seenModel = req.model;
@@ -187,7 +263,7 @@ describe("runCapability video", () => {
       );
       expect(result.decision.outcome).toBe("success");
       expect(result.outputs[0]).toMatchObject({
-        provider: "moonshot",
+        provider,
         model: model ?? "provider-default",
         text: expectedText,
       });

@@ -56,6 +56,8 @@ type BlockChunkDrain = {
   emit: (chunk: string, options?: BlockChunkMetadata) => void;
 };
 
+const SENTENCE_END = /[.!?؟](?=\s)|(?:[!?؟]|(?<!\d)\.)$|[。！？｡।॥۔။።]/gu;
+
 function findFenceCloseLineStart(buffer: string, fence: FenceSpan, offset = 0): number {
   const relativeFenceEnd = Math.min(buffer.length, Math.max(0, fence.end - offset));
   if (relativeFenceEnd <= 0) {
@@ -571,7 +573,7 @@ export class EmbeddedBlockChunker {
     }
 
     if (preference !== "newline") {
-      const matches = buffer.matchAll(/[.!?](?=\s)|(?:[!?]|(?<!\d)\.)$/g);
+      const matches = buffer.matchAll(SENTENCE_END);
       let sentenceIdx = -1;
       for (const match of matches) {
         const at = match.index;
