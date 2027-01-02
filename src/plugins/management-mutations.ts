@@ -370,9 +370,9 @@ export async function mutateManagedPluginEnabled(
     let policyPluginId = normalizePluginId(pluginId);
     let next =
       policyPluginId === "skill-workshop" &&
-      (!params.enabled ||
-        !installedPlugin.enabled ||
-        snapshot.config.plugins?.entries?.[policyPluginId]?.enabled !== true)
+      !params.enabled &&
+      installedPlugin.enabled &&
+      snapshot.config.plugins?.entries?.[policyPluginId]?.enabled === false
         ? materializeSkillWorkshopPlugin(snapshot.config).config
         : snapshot.config;
     if (params.enabled) {
@@ -410,7 +410,8 @@ export async function mutateManagedPluginEnabled(
                 snapshot.writeOptions.assertConfigPathForWrite?.();
                 beforePersistentApply();
               },
-              ...(cli || params.applyRuntime
+              ...((cli || params.applyRuntime) &&
+              [...changedPaths].some((path) => path === "plugins" || path.startsWith("plugins."))
                 ? { explicitSetPaths: [["plugins", "entries", policyPluginId]] }
                 : {}),
               ...(params.applyRuntime
