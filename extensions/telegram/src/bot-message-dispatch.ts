@@ -339,6 +339,7 @@ export const dispatchTelegramMessage = async (
     dispatchContext.threadSpec.id != null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
   let labelSource: string | undefined;
+  let preflightLabel: string | undefined;
   const autoTopicConfig =
     isDmTopic &&
     !dispatchContext.ctxPayload.CommandSource &&
@@ -357,8 +358,15 @@ export const dispatchTelegramMessage = async (
         Body,
         media,
         Sticker,
+        Transcript,
       } = dispatchContext.ctxPayload;
       const raw = RawBody?.trim();
+      if (
+        Transcript?.trim() &&
+        media?.some((item) => item.transcribed && item.source !== "quote")
+      ) {
+        preflightLabel = BodyForAgent?.trim() || Transcript.trim();
+      }
       labelSource = media?.length
         ? raw && raw !== formatMediaPlaceholderText(media)
           ? raw
@@ -567,10 +575,11 @@ export const dispatchTelegramMessage = async (
     }
     const { entry, initialTopic, topicNameScope, sessionKey, prepared } = topicSession;
     const storePath = context.turn.storePath;
-    if (!labelSource) {
+    const source = labelSource || preflightLabel;
+    if (!source) {
       return;
     }
-    const userMessage = truncateUtf16Safe(labelSource, 500);
+    const userMessage = truncateUtf16Safe(source, 500);
     const { media } = dispatchContext.ctxPayload;
     const topicThreadId = dispatchContext.threadSpec.id!;
     const topicNameBeforeLabel =

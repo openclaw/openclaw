@@ -246,15 +246,14 @@ export async function resolveDiscordMessageBatchMedia(
     if (options.abortSignal?.aborted) {
       return [];
     }
+    if (messages.length === 1) {
+      return [...native, ...forwarded];
+    }
     for (const item of native) {
-      media.push(messages.length > 1 ? { ...item, messageId: message.id } : item);
+      media.push({ ...item, messageId: message.id });
     }
     for (const item of forwarded) {
-      media.push({
-        ...item,
-        forwarded: true,
-        ...(messages.length > 1 ? { messageId: message.id } : {}),
-      });
+      media.push({ ...item, messageId: message.id, forwarded: true });
     }
   }
   return media;

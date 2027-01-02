@@ -33,7 +33,11 @@ import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
 import { Message } from "../internal/structures.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
-import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
+import {
+  resolveDiscordMessageSnapshots,
+  resolveDiscordReferencedForwardMessage,
+  resolveDiscordReferencedReplyMessage,
+} from "./message-forwarded.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { createDiscordMessageReactionRuntime } from "./message-handler.process-reactions.js";
@@ -683,9 +687,12 @@ async function processDiscordMessageWithHistory(
             limit: ctx.historyLimit,
           },
       replyOptions: {
-        onMediaTitleSource: mediaList.some((item) => item.forwarded)
-          ? undefined
-          : replyPlan.onMediaTitleSource,
+        onMediaTitleSource:
+          resolveDiscordMessageSnapshots(message).length > 0 ||
+          resolveDiscordReferencedForwardMessage(message) ||
+          mediaList.some((item) => item.forwarded)
+            ? undefined
+            : replyPlan.onMediaTitleSource,
         pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
         ...(turnAdoptionLifecycle

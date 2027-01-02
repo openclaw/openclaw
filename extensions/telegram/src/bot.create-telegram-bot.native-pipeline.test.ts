@@ -6,6 +6,7 @@ import {
   createEmptyPluginRegistry,
   withPluginRuntimeRegistryScope,
 } from "openclaw/plugin-sdk/channel-test-helpers";
+import * as concurrency from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -681,18 +682,14 @@ it.each([
 );
 
 it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
-  "labels a first DM topic opened with %s but not an established session",
+  "labels a DM topic opened with %s at the first meaningful turn and never relabels it",
   async (kind) => {
     const bounded = "a".repeat(499);
     const generated = vi
       .spyOn(replyRuntime, "generateConversationLabel")
       .mockResolvedValue("Invoice review");
-    const renamed = createDeferred<void>();
-    apiCalls.mockImplementation((method) => {
-      if (method === "editForumTopic") {
-        renamed.resolve();
-      }
-    });
+    const work = vi.spyOn(concurrency, "runInDetachedAsyncContext");
+    const settleLabels = () => Promise.all(work.mock.results.map((result) => result.value));
     const topicMessage = (text: string) => ({
       ...commandMessage(text),
       entities: [],
@@ -724,16 +721,34 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
                 : { voice: { file_id: "voice", file_unique_id: "voice-unique", duration: 2 } }),
             };
       await handleMessage(bot, 2700, firstMessage);
-      expect(generated).toHaveBeenCalledTimes(1);
-      await renamed.promise;
-      expect(generated.mock.calls[0]?.[0].userMessage).toBe(
-        kind === "text"
-          ? bounded
-          : kind === "voice"
-            ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
-            : kind === "photo"
-              ? "<media:image>"
-              : "<media:audio>",
+      await settleLabels();
+      const sessionKey = harness.replySpy.mock.calls[0]?.[0].SessionKey;
+      assert(sessionKey, "Expected the first topic turn to reach the model");
+      const recordDelivery = () =>
+        upsertSessionEntry({
+          storePath: resolveStorePath(undefined, { agentId: "main" }),
+          sessionKey,
+          entry: { sessionId: "delivered-dm-topic", updatedAt: Date.now(), systemSent: true },
+        });
+      const needsContext = kind === "photo" || kind === "untranscribed voice";
+      if (needsContext) {
+        expect(generated).not.toHaveBeenCalled();
+        expect(apiPayloads("editForumTopic")).toEqual([]);
+        expect(apiPayloads("sendMessage")).toHaveLength(1);
+        await recordDelivery();
+        await handleMessage(bot, 2701, topicMessage("Review the January invoice"));
+        await settleLabels();
+        expect(harness.replySpy.mock.calls[1]?.[0].SessionKey).toBe(sessionKey);
+      }
+      expect(generated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          userMessage:
+            kind === "text"
+              ? bounded
+              : kind === "voice"
+                ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
+                : "Review the January invoice",
+        }),
       );
       expect(apiPayloads("editForumTopic")).toEqual([
         expect.objectContaining({
@@ -742,17 +757,14 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
           name: "Invoice review",
         }),
       ]);
-      const sessionKey = harness.replySpy.mock.calls[0]?.[0].SessionKey;
-      assert(sessionKey, "Expected the first topic turn to reach the model");
-      await upsertSessionEntry({
-        storePath: resolveStorePath(undefined, { agentId: "main" }),
-        sessionKey,
-        entry: { sessionId: "delivered-dm-topic", updatedAt: Date.now(), systemSent: true },
-      });
-      await handleMessage(bot, 2701, topicMessage("Continue the same topic"));
+      await recordDelivery();
+      await handleMessage(bot, 2702, topicMessage("Continue the same topic"));
+      await settleLabels();
       expect(generated).toHaveBeenCalledTimes(1);
-      expect(apiPayloads("sendMessage")).toHaveLength(2);
+      expect(apiPayloads("editForumTopic")).toHaveLength(1);
+      expect(apiPayloads("sendMessage")).toHaveLength(needsContext ? 3 : 2);
     } finally {
+      work.mockRestore();
       generated.mockRestore();
     }
   },
