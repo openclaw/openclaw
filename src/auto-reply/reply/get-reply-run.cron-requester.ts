@@ -48,6 +48,7 @@ export function resolveReplyCronChannelRequester(
     channel?: string;
     senderId?: string;
     accountId?: string;
+    chatType?: string;
   },
 ) {
   const owner = getCommandOwnerAuthority(context);
@@ -66,6 +67,7 @@ export function resolveReplyCronChannelRequester(
     channel: principal.channelId,
     accountId: principal.accountId,
     senderId: principal.senderId,
+    chatType: params.chatType,
   });
 }
 
