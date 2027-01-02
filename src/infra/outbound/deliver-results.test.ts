@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import * as publicArtifacts from "../../channels/plugins/optional-public-artifact.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -293,7 +294,7 @@ it.each([
   },
 );
 
-it("confirms Teams bindings without accepting contradictory receipts", async () => {
+it("keeps Teams placement verification after the sending scope ends", async () => {
   const userId = "00000000-0000-4000-8000-000000000001";
   const conversationId = "a:personal-chat";
   const route = { accountId: "work", conversationId, userId };
@@ -389,9 +390,16 @@ it("confirms Teams bindings without accepting contradictory receipts", async () 
     };
     const outcome = await sentOutcome(result, destination);
     const batch = { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] };
-    expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination)), scenario.name).toBe(
-      scenario.confirmed,
-    );
+    const lookup = vi
+      .spyOn(publicArtifacts, "loadOptionalBundledChannelPublicArtifact")
+      .mockReturnValue(undefined);
+    try {
+      expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination)), scenario.name).toBe(
+        scenario.confirmed,
+      );
+    } finally {
+      lookup.mockRestore();
+    }
   }
 });
 
