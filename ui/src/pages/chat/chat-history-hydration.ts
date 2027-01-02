@@ -601,37 +601,8 @@ export async function hydrateChatHistory(
     if (isHistoryCursor(response) && response.kind === "reset") {
       throw new Error("chat history page request returned a cursor reset");
     }
-    let runResponse = response;
-    let run = runResponse.inFlightRun;
-    let runMessages = runResponse.messages;
-    if (reconnectCapped && !isHistoryCursor(response) && run) {
-      const liveSnapshot = await client
-        .request<ChatHistoryResult>(
-          "chat.history",
-          {
-            sessionKey,
-            ...(requestAgentId ? { agentId: requestAgentId } : {}),
-            limit: 1,
-            maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
-            toolResultMaxChars: CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
-          },
-          { signal: read.signal },
-        )
-        .catch(() => undefined);
-      if (!isCurrent()) {
-        return undefined;
-      }
-      if (
-        liveSnapshot?.inFlightRun?.runId === run.runId &&
-        ((liveSnapshot.inFlightRun.text?.length ?? 0) >= (run.text?.length ?? 0) ||
-          (liveSnapshot.inFlightRun.events?.length ?? 0) > (run.events?.length ?? 0))
-      ) {
-        run = liveSnapshot.inFlightRun;
-        runMessages = liveSnapshot.messages;
-        runResponse = { ...response, inFlightRun: run };
-        response = runResponse;
-      }
-    }
+    const runResponse = response;
+    const run = runResponse.inFlightRun;
     const physical = historySessionId(runResponse);
     if (
       run ||
@@ -652,7 +623,7 @@ export async function hydrateChatHistory(
         run.events?.length === 0
           ? await import("./chat-history-live-stream.ts")
           : await import("./chat-history-progress.ts");
-      applyStream = await prepareHistoryStream(run, runMessages);
+      applyStream = await prepareHistoryStream(run, runResponse.messages);
     }
     const heldSession = state.currentSessionId;
     const {
@@ -678,7 +649,6 @@ export async function hydrateChatHistory(
     }
     if (
       beforeReset &&
-      !reconnectCapped &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       heldSession &&
@@ -692,6 +662,7 @@ export async function hydrateChatHistory(
         response,
         isCurrent,
         read.signal,
+        reconnectCapped ? "compact" : "bulk",
       );
       if (!isCurrent()) {
         return undefined;
@@ -998,6 +969,55 @@ export async function hydrateChatHistory(
     }
 
     applyRun(historyProjection.runs, resetStream, observedRunActivity);
+    if (reconnectCapped && run && !run.text) {
+      const targetRunId = run.runId;
+      const priorEvents = run.events?.length ?? 0;
+      void client
+        .request<ChatHistoryResult>(
+          "chat.history",
+          {
+            sessionKey,
+            ...(requestAgentId ? { agentId: requestAgentId } : {}),
+            limit: 1,
+            maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
+            toolResultMaxChars: CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+          },
+          { signal: read.signal },
+        )
+        .then(async (liveSnapshot) => {
+          const recoveredRun = liveSnapshot?.inFlightRun;
+          if (
+            state.client !== client ||
+            state.currentSessionId !== nextSessionId ||
+            state.chatRunId !== targetRunId ||
+            recoveredRun?.runId !== targetRunId ||
+            ((recoveredRun.text?.length ?? 0) <= (state.chatStream?.length ?? 0) &&
+              (recoveredRun.events?.length ?? 0) <= priorEvents)
+          ) {
+            return;
+          }
+          const { prepareHistoryStream } =
+            recoveredRun.events?.length === 0
+              ? await import("./chat-history-live-stream.ts")
+              : await import("./chat-history-progress.ts");
+          const applyRecovered = await prepareHistoryStream(recoveredRun, liveSnapshot.messages);
+          if (
+            state.client !== client ||
+            state.currentSessionId !== nextSessionId ||
+            state.chatRunId !== targetRunId
+          ) {
+            return;
+          }
+          applyRecovered(
+            state,
+            targetRunId,
+            readRuns()[targetRunId],
+            (recoveredRun.text?.length ?? 0) > (state.chatStream?.length ?? 0),
+            observedRunActivity,
+          );
+        })
+        .catch(() => undefined);
+    }
     switchTiming?.finish("ok");
 
     return res;

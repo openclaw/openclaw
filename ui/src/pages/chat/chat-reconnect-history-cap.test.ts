@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { prepareChatHistoryResponsePage } from "../../../../src/gateway/chat-history-response-page.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import type { ChatDisplayFacts, ChatRowDisplayFacts } from "../../lib/chat/row-display-facts.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -25,6 +26,12 @@ import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { prepareGroupMessage } from "./components/chat-message-group-frame.ts";
 import { resolveMessageMarkdownRender } from "./components/chat-message-text-preparation.ts";
 import { projectTranscriptRecovery } from "./components/chat-transcript-recovery.ts";
+import {
+  cacheChatSessionSnapshot,
+  createChatDisplayFacts,
+  readChatSessionSnapshot,
+  type ChatMessageCache,
+} from "./session-message-cache.ts";
 
 const RECONNECT_MAX_BYTES = 8 * 1024;
 
@@ -43,7 +50,7 @@ afterEach(() => {
 });
 
 function createPaneHarness(
-  onHistory: (method: string, params: Record<string, unknown>) => unknown | Promise<unknown>,
+  onHistory: (method: string, params: Record<string, unknown>) => unknown,
 ) {
   const historyCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const subscribeCalls: Array<Record<string, unknown>> = [];
@@ -435,6 +442,55 @@ it("auto-restores an oversized saved user prompt returned under the 8 KiB reconn
   expect(rendered.recovered).toBe(true);
   expect(rendered.source).toBe(promptText);
   expect(displayFacts.forRow("user-large")?.read()?.facts?.recoveredMessage?.message).toBeTruthy();
+
+  const ninetyKbPrompt = Array.from(
+    { length: 12 },
+    (_, i) => `block-${i}-${"b".repeat(7_500)}`,
+  ).join("\n");
+  const fullNinetyKbUser = untimedMessage("user", ninetyKbPrompt, { id: "user-90k", seq: 2 });
+  const cappedNinetyKb = prepareChatHistoryResponsePage(
+    {
+      messages: [fullNinetyKbUser],
+      pagination: { offset: 0, totalMessages: 1, rawPageMessages: 1 },
+      anchor: {
+        sessionId: "session-current",
+        source: "session" as const,
+        hasOlder: false,
+        hasNewer: false,
+      },
+    },
+    {
+      entry: undefined,
+      messageId: undefined,
+      maxHistoryBytes: RECONNECT_MAX_BYTES,
+      responseHistoryBytes: RECONNECT_MAX_BYTES,
+    },
+  ).messages[0];
+  const cache: ChatMessageCache = new Map();
+  const host = { assistantAgentId: "main", settings: { gatewayUrl: "wss://cache.example" } };
+  const target = { sessionKey: row.key, agentId: "main" };
+  cacheChatSessionSnapshot(cache, host, target, {
+    messages: [cappedNinetyKb],
+    pagination: { hasMore: false },
+    sessionId: "session-current",
+  });
+  const realFacts = createChatDisplayFacts(cache, host, target);
+  const realRecovery = projectTranscriptRecovery(new Map(), {
+    sessionKey: row.key,
+    fullMessageAgentId: "main",
+    messages: [cappedNinetyKb],
+    toolMessages: [],
+    pendingInputs: [],
+    loadFullAssistantMessage: async () => ({ ok: true as const, message: fullNinetyKbUser }),
+    displayFacts: realFacts,
+  });
+  realRecovery.expand("user-90k");
+  await vi.waitFor(() => {
+    expect(realRecovery.get("user-90k")?.status).toBe("loaded");
+  });
+  const savedSnapshot = readChatSessionSnapshot(cache, host, target);
+  expect(savedSnapshot?.messages).toEqual([fullNinetyKbUser]);
+  expect(savedSnapshot?.rowDisplay?.["user-90k"]?.recoveredMessage).toBeUndefined();
 });
 
 it("preserves accumulated live reply text larger than 8 KiB on cursorless reconnect", async () => {
@@ -473,6 +529,7 @@ it("preserves accumulated live reply text larger than 8 KiB on cursorless reconn
   pane.applyGatewaySnapshot(snapshot("connected"));
   await vi.waitFor(() => {
     expect(getChatHistoryLoadState(state).phase).toBe("committed");
+    expect(state.chatStream).toBe(bufferedReply);
   });
 
   expect(historyCalls).toHaveLength(2);
@@ -484,20 +541,42 @@ it("preserves accumulated live reply text larger than 8 KiB on cursorless reconn
     maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
   });
   expect(state.chatRunId).toBe("run-live");
-  expect(state.chatStream).toBe(bufferedReply);
 });
 
-it("commits stale-cursor reset recovery without a pre-commit bulk gap read", async () => {
-  const initialMessages = Array.from({ length: 10 }, (_, index) =>
-    untimedMessage("assistant", `initial-${index + 1}`, {
+it("does not issue a second chat.history RPC when the 8 KiB reconnect page already contains live text", async () => {
+  const activeRow: GatewaySessionRow = {
+    ...row,
+    status: "running",
+    hasActiveRun: true,
+    activeRunIds: ["run-short"],
+  };
+  const { pane, state, snapshot, historyCalls } = createPaneHarness(() => ({
+    messages: [untimedMessage("user", "question", { id: "m-1", seq: 1 })],
+    sessionId: activeRow.sessionId,
+    sessionInfo: activeRow,
+    inFlightRun: { runId: "run-short", text: "already fits in 8 KiB", events: [] },
+  }));
+
+  pane.applyGatewaySnapshot(snapshot("reconnecting"));
+  pane.applyGatewaySnapshot(snapshot("connected"));
+  await vi.waitFor(() => {
+    expect(getChatHistoryLoadState(state).phase).toBe("committed");
+  });
+
+  expect(historyCalls).toHaveLength(1);
+  expect(state.chatRunId).toBe("run-short");
+  expect(state.chatStream).toBe("already fits in 8 KiB");
+});
+
+it("preserves held rows across a stale-cursor reset using compact gap reads instead of bulk reads", async () => {
+  const allMessages = Array.from({ length: 45 }, (_, index) =>
+    untimedMessage("assistant", `msg-${index + 1}`, {
       id: `m-${index + 1}`,
       seq: index + 1,
     }),
   );
-  const newestMessages = [
-    untimedMessage("assistant", "new-44", { id: "m-44", seq: 44 }),
-    untimedMessage("assistant", "new-45", { id: "m-45", seq: 45 }),
-  ];
+  const initialMessages = allMessages.slice(0, 10);
+  const newestMessages = allMessages.slice(43, 45);
   let resetOnce = true;
   const { pane, state, snapshot, historyCalls } = createPaneHarness((method, params) => {
     if (params.cursor === "cursor-stale" && resetOnce) {
@@ -512,6 +591,39 @@ it("commits stale-cursor reset recovery without a pre-commit bulk gap read", asy
         nextOffset: 2,
         totalMessages: 45,
         deltaCursor: "cursor-fresh",
+        sessionId: row.sessionId,
+        sessionInfo: row,
+      };
+    }
+    if (params.cursor === "older-cursor-1") {
+      return {
+        messages: allMessages.slice(27, 43),
+        hasMore: true,
+        olderCursor: "older-cursor-2",
+        nextOffset: 18,
+        totalMessages: 45,
+        sessionId: row.sessionId,
+        sessionInfo: row,
+      };
+    }
+    if (params.cursor === "older-cursor-2") {
+      return {
+        messages: allMessages.slice(11, 27),
+        hasMore: true,
+        olderCursor: "older-cursor-3",
+        nextOffset: 34,
+        totalMessages: 45,
+        sessionId: row.sessionId,
+        sessionInfo: row,
+      };
+    }
+    if (params.cursor === "older-cursor-3") {
+      return {
+        messages: allMessages.slice(10, 11),
+        hasMore: true,
+        olderCursor: "older-cursor-4",
+        nextOffset: 35,
+        totalMessages: 45,
         sessionId: row.sessionId,
         sessionInfo: row,
       };
@@ -532,13 +644,23 @@ it("commits stale-cursor reset recovery without a pre-commit bulk gap read", asy
   pane.applyGatewaySnapshot(snapshot("offline"));
   pane.applyGatewaySnapshot(snapshot("connected"));
   await vi.waitFor(() => {
-    expect(historyCalls).toHaveLength(3);
     expect(getChatHistoryLoadState(state).phase).toBe("committed");
   });
 
-  expect(historyCalls.some((call) => call.params.cursor === "older-cursor-1")).toBe(false);
-  expect(state.chatHistoryPagination).toMatchObject({
-    hasMore: true,
-    olderCursor: "older-cursor-1",
-  });
+  const gapCalls = historyCalls.filter(
+    (call) =>
+      typeof call.params.cursor === "string" && call.params.cursor.startsWith("older-cursor-"),
+  );
+  expect(gapCalls).toHaveLength(3);
+  for (const call of gapCalls) {
+    expect(call.params).toMatchObject({
+      limit: 16,
+      maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
+      toolResultMaxChars: CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+    });
+  }
+  expect(state.chatMessages).toHaveLength(45);
+  expect(extractText(state.chatMessages[0])).toBe("msg-1");
+  expect(extractText(state.chatMessages[9])).toBe("msg-10");
+  expect(extractText(state.chatMessages[44])).toBe("msg-45");
 });

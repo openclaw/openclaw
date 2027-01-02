@@ -27,6 +27,7 @@ import {
 } from "./chat-history-pagination.ts";
 import {
   CHAT_HISTORY_OLDER_PAGE_LIMIT,
+  type OlderHistoryRead,
   requestOlderChatHistoryPage,
 } from "./chat-history-request.ts";
 import {
@@ -567,6 +568,8 @@ function heldHistoryGapCursor(options: {
     : null;
 }
 
+const MAX_COMPACT_GAP_PAGES = 4;
+
 export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   state: ChatState,
   client: NonNullable<ChatState["client"]>,
@@ -575,33 +578,59 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   tail: Tail,
   isCurrent: () => boolean,
   signal: AbortSignal,
+  read: OlderHistoryRead = "bulk",
 ): Promise<Tail> {
-  const cursor = heldHistoryGapCursor({
-    result: tail,
-    previousMessages: state.chatMessages,
-    previousPagination: state.chatHistoryPagination,
-    previousSessionId: state.currentSessionId ?? null,
-  });
-  const older = cursor
-    ? await requestOlderChatHistoryPage(
-        client,
-        sessionKey,
-        requestAgentId,
-        { cursor },
-        isCurrent,
-        signal,
-      ).catch(() => undefined)
-    : undefined;
-  if (!older || older.windowReset || historySessionId(older) !== historySessionId(tail)) {
-    return tail;
+  let current = tail;
+  let copied = false;
+  const maxPages = read === "compact" ? MAX_COMPACT_GAP_PAGES : 1;
+  const previousTotal = state.chatHistoryPagination.totalMessages;
+  for (let page = 0; page < maxPages; page++) {
+    const pagination = resolveChatHistoryPagination(current);
+    if (
+      pagination.hasMore &&
+      previousTotal !== undefined &&
+      pagination.totalMessages !== undefined &&
+      pagination.nextOffset !== undefined &&
+      pagination.totalMessages - pagination.nextOffset + 1 <= previousTotal + 1
+    ) {
+      break;
+    }
+    const cursor = heldHistoryGapCursor({
+      result: current,
+      previousMessages: state.chatMessages,
+      previousPagination: state.chatHistoryPagination,
+      previousSessionId: state.currentSessionId ?? null,
+    });
+    if (!cursor) {
+      break;
+    }
+    const older = await requestOlderChatHistoryPage(
+      client,
+      sessionKey,
+      requestAgentId,
+      { cursor },
+      isCurrent,
+      signal,
+      read,
+    ).catch(() => undefined);
+    if (!older || older.windowReset || historySessionId(older) !== historySessionId(current)) {
+      break;
+    }
+    if (!copied) {
+      current = { ...tail };
+      copied = true;
+    }
+    Object.assign(current, {
+      messages: prependUniqueNativeMessages(older.messages ?? [], current.messages ?? []),
+      hasMore: older.hasMore,
+      olderCursor: older.olderCursor,
+      nextOffset: older.nextOffset,
+    });
+    if (older.olderCursor === cursor) {
+      break;
+    }
   }
-  return {
-    ...tail,
-    messages: prependUniqueNativeMessages(older.messages ?? [], tail.messages ?? []),
-    hasMore: older.hasMore,
-    olderCursor: older.olderCursor,
-    nextOffset: older.nextOffset,
-  };
+  return current;
 }
 
 function resetHistoryVisibility(
