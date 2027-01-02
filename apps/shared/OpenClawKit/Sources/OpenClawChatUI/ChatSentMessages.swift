@@ -151,6 +151,10 @@ extension OpenClawChatViewModel {
         } catch {
             let receipt = await self.settle(sent, sentAt: sentAt, access: access)
             guard self.state(of: sent) == "failed" else { return }
+            if (error as? GatewayResponseError)?.message.contains("is archived") == true {
+                self.errorText = String(localized: "That chat is archived. Restore it, then send again.")
+                return
+            }
             self.errorText = receipt == nil && !(error is GatewayResponseError)
                 ? ToolOperationCatalog.text("sessionSend.sendAgainUnchecked")
                 : String(localized: "Couldn’t send the message. Try again.")
