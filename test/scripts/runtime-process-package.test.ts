@@ -20,11 +20,13 @@ it("packs every core runtime process without exposing the portable worker graph"
     "dist/process/supervisor/service-child-group-anchor-lineage-fixture.mjs",
   ];
   const archivePath = `dist/worker-artifacts/${"a".repeat(64)}.tar.zst`;
+  const packageFilesPath = `dist/worker-artifacts/${"a".repeat(64)}.package-files.json`;
   const fixturePaths = [
     ...runtimePaths,
     ...WORKER_BUNDLE_ARTIFACT_PATHS.map((entry) => `dist/worker/${entry}`),
     "dist/worker/worker-chunk-fixture.mjs",
     archivePath,
+    packageFilesPath,
   ];
   for (const file of fixturePaths) {
     const target = path.join(root, file);
@@ -40,5 +42,6 @@ it("packs every core runtime process without exposing the portable worker graph"
   const packed = new Set(inventory.files);
   expect(runtimePaths.filter((file) => !packed.has(file))).toEqual([]);
   expect(packed.has(archivePath)).toBe(true);
+  expect(packed.has(packageFilesPath)).toBe(true);
   expect(inventory.files.filter((file) => file.startsWith("dist/worker/"))).toEqual([]);
 });

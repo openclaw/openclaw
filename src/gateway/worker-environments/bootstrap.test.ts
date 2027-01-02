@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { gunzipSync, zstdCompressSync } from "node:zlib";
 import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
+import { preparePackagedWorkerBundle } from "../../../scripts/package-worker-bundle.mts";
 import type { WorkerSshEndpoint } from "../../plugins/types.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { WORKER_BUNDLE_ARTIFACT_PATHS } from "../../shared/worker-bundle-hash.js";
@@ -666,13 +666,32 @@ describe("bootstrapWorker", () => {
         const remoteHome = path.join(root, "remote-home");
         await fs.mkdir(remoteHome);
         const bundle = await prepareBundle(root);
-        const packagedWorkerRoot = path.join(packageRoot, "dist/worker-artifacts");
-        await fs.mkdir(packagedWorkerRoot);
-        const gzip = await fs.readFile(bundle.tarballPath);
-        await fs.writeFile(
-          path.join(packagedWorkerRoot, `${bundle.bundleHash}.tar.${format}`),
-          format === "gz" ? gzip : zstdCompressSync(gunzipSync(gzip)),
-        );
+        const expectedFiles = { ...WORKER_ARTIFACT_FIXTURE };
+        let bundleHash = bundle.bundleHash;
+        if (format === "gz") {
+          const packagedWorkerRoot = path.join(packageRoot, "dist/worker-artifacts");
+          await fs.mkdir(packagedWorkerRoot);
+          await fs.writeFile(
+            path.join(packagedWorkerRoot, `${bundle.bundleHash}.tar.gz`),
+            await fs.readFile(bundle.tarballPath),
+          );
+        } else {
+          // npm storage leaves this file out and the install copies it from the package.
+          const wasm = "\0asm-tree-sitter-bash-fixture";
+          expectedFiles["worker-chunk-tree-sitter-bash.wasm"] = wasm;
+          await fs.writeFile(
+            path.join(packageRoot, "dist/worker/worker-chunk-tree-sitter-bash.wasm"),
+            wasm,
+          );
+          await fs.writeFile(path.join(packageRoot, "dist/tree-sitter-bash.wasm"), wasm);
+          bundleHash = path.basename(
+            await preparePackagedWorkerBundle(packageRoot, "zstd"),
+            ".tar.zst",
+          );
+          await expect(
+            fs.readdir(path.join(packageRoot, "dist/worker-artifacts")),
+          ).resolves.toContain(`${bundleHash}.package-files.json`);
+        }
         await fs.rm(path.join(packageRoot, "dist/worker"), { recursive: true });
         const packageArchive = path.join(root, "package.tgz");
         await tar.create({ cwd: root, file: packageArchive, gzip: true }, ["package"]);
@@ -692,7 +711,7 @@ console.log(JSON.stringify([{ filename: "package.tgz" }]));`,
           { mode: 0o755 },
         );
         const receipt = {
-          bundleHash: bundle.bundleHash,
+          bundleHash,
           openclawVersion: VERSION,
           protocolFeatures: [],
         };
@@ -703,7 +722,7 @@ console.log(JSON.stringify([{ filename: "package.tgz" }]));`,
           packageSpec: `openclaw@${VERSION}`,
         };
         const receiptJson = JSON.stringify(receipt);
-        const installRoot = path.join(remoteHome, ".openclaw-worker", bundle.bundleHash);
+        const installRoot = path.join(remoteHome, ".openclaw-worker", bundleHash);
         let installAttempts = 0;
         const runCommand: WorkerBootstrapCommandRunner = async (argv, options) => {
           const isInstall =
@@ -719,9 +738,9 @@ console.log(JSON.stringify([{ filename: "package.tgz" }]));`,
         await expect(run()).resolves.toEqual(receipt);
         expect(installAttempts).toBe(1);
         expect((await fs.readdir(installRoot)).toSorted()).toEqual(
-          ["bootstrap-receipt.json", ...Object.keys(WORKER_ARTIFACT_FIXTURE)].toSorted(),
+          ["bootstrap-receipt.json", ...Object.keys(expectedFiles)].toSorted(),
         );
-        for (const [artifactName, contents] of Object.entries(WORKER_ARTIFACT_FIXTURE)) {
+        for (const [artifactName, contents] of Object.entries(expectedFiles)) {
           await expect(fs.readFile(path.join(installRoot, artifactName), "utf8")).resolves.toBe(
             contents,
           );
