@@ -20,7 +20,8 @@ export type DiagnosticToolAwaiting =
       sessionId?: string;
     }>;
 
-export type TrackedWatchdogTool = SessionWatchdogSnapshot["tools"][number] & {
+export type TrackedWatchdogTool = Omit<SessionWatchdogSnapshot["tools"][number], "deadlineAtMs"> & {
+  getDeadlineAtMs: (at: number) => number;
   touch(): void;
   awaiting?: readonly DiagnosticToolAwaiting[];
 };
