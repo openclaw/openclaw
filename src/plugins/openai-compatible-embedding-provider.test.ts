@@ -298,6 +298,39 @@ it.each([
   expect(runtime?.inlineIndexConcurrency).toBe(expected);
 });
 
+it("keeps the historical root base URL in the runtime cache identity", async () => {
+  const { runtime } = await providerAt("http://127.0.0.1:9934");
+  expect(runtime?.cacheKeyData).toMatchObject({ baseUrl: "http://127.0.0.1:9934" });
+  const uppercase = await providerAt("HTTP://127.0.0.1:9934");
+  expect(uppercase.runtime?.cacheKeyData).toMatchObject({ baseUrl: "HTTP://127.0.0.1:9934" });
+});
+
+it("keeps the released index key for a fragment base URL with a trailing slash", async () => {
+  const { runtime } = await providerAt("https://embeddings.example/v1#route/");
+  expect(runtime?.cacheKeyData).toMatchObject({
+    baseUrl: "https://embeddings.example/v1#route",
+  });
+});
+
+it("keeps the released index key for a query base URL with a trailing slash", async () => {
+  const server = await startEmbeddingServer();
+  const baseUrl = `${server.baseUrl}?tenant=a/`;
+  const { provider, runtime } = await providerAt(baseUrl);
+  await expect(provider.embed("hello")).resolves.toEqual([0.1, 0.2, 0.3]);
+  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=a");
+  expect(runtime?.cacheKeyData).toMatchObject({
+    baseUrl: `${server.baseUrl}?tenant=a`,
+  });
+});
+
+it("strips one routing prefix from a nested qualified model", async () => {
+  const { runtime } = await providerAt("http://127.0.0.1:9934/v1", {
+    provider: "box",
+    model: "box/box/embed",
+  });
+  expect(runtime?.cacheKeyData).toMatchObject({ model: "box/embed" });
+});
+
 it("adds non-secret routing headers to runtime cache identity", async () => {
   const result = await createProvider({
     model: "tenant-embedder",
@@ -542,4 +575,164 @@ it("reports missing required config with actionable keys", async () => {
   await expect(providerAt("http://127.0.0.1:11434/v1", { model: "   " })).rejects.toThrow(
     "missing model",
   );
+});
+
+it("keeps configured provider credentials when effective embedding destinations match", async () => {
+  const server = await startEmbeddingServer({
+    token: "provider-key",
+    respond: () => vectors([1, 2, 3]),
+  });
+  const providerBaseUrl = `${server.baseUrl}/?tenant=a`;
+  const remoteBaseUrl = `${server.baseUrl}?tenant=a/`;
+  const { provider } = await createProvider({
+    provider: "custom",
+    config: {
+      models: {
+        providers: {
+          custom: {
+            api: "openai-completions",
+            baseUrl: providerBaseUrl,
+            apiKey: "provider-key",
+            headers: { "x-provider-route": "provider" },
+            models: [],
+          },
+        },
+      },
+    },
+    model: "embedding-model",
+    remote: { baseUrl: remoteBaseUrl },
+  });
+
+  await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
+  expect(server.requests).toHaveLength(1);
+  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=a");
+  expect(server.requests[0]?.headers.authorization).toBe("Bearer provider-key");
+  expect(server.requests[0]?.headers["x-provider-route"]).toBe("provider");
+});
+
+it("withholds configured provider credentials when the effective embedding destinations differ", async () => {
+  const server = await startEmbeddingServer({
+    respond: () => vectors([1, 2, 3]),
+  });
+  const providerBaseUrl = `${server.baseUrl}?tenant=a/`;
+  const remoteBaseUrl = `${server.baseUrl}?tenant=b`;
+  const { provider } = await createProvider({
+    provider: "custom",
+    config: {
+      models: {
+        providers: {
+          custom: {
+            api: "openai-completions",
+            baseUrl: providerBaseUrl,
+            apiKey: "provider-key",
+            headers: { "x-provider-route": "provider" },
+            models: [],
+          },
+        },
+      },
+    },
+    model: "embedding-model",
+    remote: { baseUrl: remoteBaseUrl },
+  });
+
+  await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
+  expect(server.requests).toHaveLength(1);
+  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=b");
+  expect(server.requests[0]?.headers.authorization).toBeUndefined();
+  expect(server.requests[0]?.headers["x-provider-route"]).toBeUndefined();
+});
+
+it("preserves released provider header selection for an existing trailing-slash base URL", async () => {
+  const server = await startEmbeddingServer({
+    respond: () => vectors([1, 2, 3]),
+  });
+  const { provider, runtime } = await createProvider({
+    provider: "custom",
+    config: {
+      models: {
+        providers: {
+          custom: {
+            api: "openai-completions",
+            baseUrl: `${server.baseUrl}//`,
+            apiKey: "provider-key",
+            headers: { "x-provider-route": "provider" },
+            models: [],
+          },
+        },
+      },
+    },
+    model: "embedding-model",
+  });
+
+  await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
+  expect(server.requests).toHaveLength(1);
+  expect(server.requests[0]?.url).toBe("/v1/embeddings");
+  expect(server.requests[0]?.headers.authorization).toBeUndefined();
+  expect(server.requests[0]?.headers["x-provider-route"]).toBeUndefined();
+  expect(runtime?.cacheKeyData).toMatchObject({
+    headers: { accept: "application/json", "content-type": "application/json" },
+  });
+  expect(
+    (runtime?.cacheKeyData as { headers?: Record<string, string> } | undefined)?.headers,
+  ).not.toHaveProperty("x-provider-route");
+});
+
+it("preserves an explicit qualified model when the configured entry has a different spelling", async () => {
+  const server = await startEmbeddingServer({
+    token: "provider-key",
+    respond: ({ body }) => {
+      expect(body.model).toBe("Embedding/bge-m3");
+      return vectors([1, 2, 3]);
+    },
+  });
+  const { provider } = await createProvider({
+    provider: "embedding",
+    config: {
+      models: {
+        providers: {
+          Embedding: {
+            api: "openai-completions",
+            baseUrl: server.baseUrl,
+            apiKey: "provider-key",
+            models: [],
+          },
+        },
+      },
+    },
+    model: "Embedding/bge-m3",
+  });
+
+  await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
+  expect(server.requests).toHaveLength(1);
+  expect(server.requests[0]?.url).toBe("/v1/embeddings");
+  expect(server.requests[0]?.headers.authorization).toBe("Bearer provider-key");
+});
+
+it("preserves a saved model namespace through a case-variant provider flag", async () => {
+  const server = await startEmbeddingServer({
+    token: "provider-key",
+    respond: ({ body }) => {
+      expect(body.model).toBe("Embedding/bge-m3");
+      return vectors([1, 2, 3]);
+    },
+  });
+  const { provider } = await createProvider({
+    provider: "Embedding",
+    config: {
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: server.baseUrl,
+            apiKey: "provider-key",
+            models: [],
+          },
+        },
+      },
+    },
+    model: "Embedding/Embedding/bge-m3",
+  });
+
+  await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
+  expect(server.requests).toHaveLength(1);
 });

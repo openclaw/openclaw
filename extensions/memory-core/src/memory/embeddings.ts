@@ -26,6 +26,7 @@ type CreateEmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions,
   provider: string;
   fallback: string;
   outputDimensionality?: number;
+  providerAdapter?: MemoryEmbeddingProviderAdapter;
   createProvider?: MemoryManagerProviderFactory;
   signal?: AbortSignal;
 };
@@ -39,8 +40,9 @@ function formatProviderError(adapter: MemoryEmbeddingProviderAdapter, err: unkno
 function getAdapter(
   id: string,
   config?: MemoryEmbeddingProviderCreateOptions["config"],
+  providerAdapter?: MemoryEmbeddingProviderAdapter,
 ): MemoryEmbeddingProviderAdapter {
-  const adapter = getMemoryEmbeddingProvider(id, config);
+  const adapter = providerAdapter ?? getMemoryEmbeddingProvider(id, config);
   if (adapter) {
     return adapter;
   }
@@ -56,6 +58,7 @@ function resolveAdapterCreateOptions(
 ): MemoryEmbeddingProviderCreateOptions {
   const {
     outputDimensionality,
+    providerAdapter: _providerAdapter,
     createProvider: _createProvider,
     signal: _signal,
     ...base
@@ -108,7 +111,7 @@ export function resolveEmbeddingProviderIndexIdentity(options: CreateEmbeddingPr
       ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
       : options.provider;
   try {
-    const adapter = getAdapter(provider, options.config);
+    const adapter = getAdapter(provider, options.config, options.providerAdapter);
     const createOptions = resolveAdapterCreateOptions(adapter, { ...options, provider });
     const identity = adapter.resolveIndexIdentity?.(createOptions);
     // A routing prefix can also be a model namespace. Project it once for a
@@ -152,7 +155,7 @@ export async function createEmbeddingProvider(
     options.provider.toLowerCase() === "auto"
       ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
       : options.provider;
-  const primaryAdapter = getAdapter(provider, options.config);
+  const primaryAdapter = getAdapter(provider, options.config, options.providerAdapter);
   try {
     return await createWithAdapter(primaryAdapter, {
       ...options,

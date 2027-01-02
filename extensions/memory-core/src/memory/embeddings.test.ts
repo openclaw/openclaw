@@ -106,6 +106,95 @@ describe("createEmbeddingProvider", () => {
     });
   });
 
+  it("does not apply a CLI-resolved adapter to ordinary memory creation", async () => {
+    registerTestMemoryAdapter({
+      id: "openai-compatible",
+      transport: "remote",
+      create: async ({ model }) => ({
+        provider: createConstantEmbeddingProvider("openai-compatible", model, 1),
+      }),
+    });
+    const config = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+        },
+      },
+    } as OpenClawConfig;
+
+    await expect(
+      createEmbeddingProvider({
+        ...createOptions("OpenAI-Compatible"),
+        config,
+        model: "bge-m3",
+      }),
+    ).rejects.toThrow("Unknown memory embedding provider: OpenAI-Compatible");
+  });
+
+  it("uses the CLI-resolved adapter without re-resolving the provider in memory creation", async () => {
+    const cliAdapter: MemoryEmbeddingProviderAdapter = {
+      id: "openai-compatible",
+      transport: "remote",
+      create: async ({ model, provider }) => ({
+        provider: createConstantEmbeddingProvider(`${provider ?? "cli"}:${model}`, model, 1),
+      }),
+    };
+    const config = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+        },
+      },
+    } as OpenClawConfig;
+
+    const result = await createEmbeddingProvider({
+      ...createOptions("OpenAI-Compatible"),
+      config,
+      model: "bge-m3",
+      providerAdapter: cliAdapter,
+    });
+
+    expect(result.provider?.id).toBe("OpenAI-Compatible:bge-m3");
+    expect(result.provider?.model).toBe("bge-m3");
+  });
+
+  it("does not fall back to the canonical adapter for a different configured api", async () => {
+    registerTestMemoryAdapter({
+      id: "openai-compatible",
+      transport: "remote",
+      create: async ({ model }) => ({
+        provider: createConstantEmbeddingProvider("openai-compatible", model, 1),
+      }),
+    });
+    const config = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "anthropic-messages",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+        },
+      },
+    } as OpenClawConfig;
+
+    await expect(
+      createEmbeddingProvider({
+        ...createOptions("OpenAI-Compatible"),
+        config,
+        model: "bge-m3",
+      }),
+    ).rejects.toThrow("Unknown memory embedding provider: OpenAI-Compatible");
+  });
+
   it.each(["none", "NoNe"])("preserves the primary error with fallback %s", async (fallback) => {
     registerTestMemoryAdapter(createMissingCredentialsAdapter());
 

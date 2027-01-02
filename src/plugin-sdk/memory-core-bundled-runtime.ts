@@ -3,6 +3,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
 import type {
   MemoryEmbeddingProvider,
+  MemoryEmbeddingProviderAdapter,
   MemoryEmbeddingProviderCreateOptions,
   MemoryEmbeddingProviderRuntime,
 } from "./memory-core-host-engine-embeddings.js";
@@ -22,6 +23,7 @@ type RuntimeFacadeModule = {
       provider: string;
       fallback: string;
       outputDimensionality?: number;
+      providerAdapter?: MemoryEmbeddingProviderAdapter;
     },
   ) => Promise<EmbeddingProviderResult>;
 };

@@ -1,4 +1,4 @@
-function isAzureOpenAICompatibleHost(hostname: string): boolean {
+export function isAzureOpenAICompatibleHost(hostname: string): boolean {
   return (
     hostname.endsWith(".openai.azure.com") ||
     hostname.endsWith(".services.ai.azure.com") ||

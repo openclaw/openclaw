@@ -1,10 +1,9 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { extractEmbeddingUsage } from "../../packages/llm-core/src/usage-cost.js";
-import { resolveAzureApiVersionRequestTarget } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
+import { normalizeEmbeddingBaseUrl } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import { readEmbeddingVectors } from "../../packages/memory-host-sdk/src/host/embedding-vectors.js";
 import {
   addEmbeddingErrorContext,
@@ -22,7 +21,6 @@ import type {
   ConfiguredProviderLocalServiceTarget,
 } from "../agents/provider-local-service-target.js";
 import { redactProviderResponseErrorText } from "../agents/provider-request-header-redaction.js";
-import type { ModelProviderConfig } from "../config/types.models.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
 import { readResponseTextPrefix } from "../infra/http-body.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
@@ -31,7 +29,9 @@ import type { SsrFPolicy } from "../infra/net/ssrf.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import {
   OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
-  OPENAI_COMPATIBLE_MODEL_APIS,
+  resolveConfiguredOpenAICompatibleProvider,
+  stripOpenAICompatibleEmbeddingModelPrefix,
+  type ConfiguredOpenAICompatibleEmbeddingProvider,
 } from "./embedding-provider-config.js";
 import {
   EMBEDDING_DEADLINE_CONTROL,
@@ -43,6 +43,10 @@ import type {
   EmbeddingProviderAdapter,
   EmbeddingProviderCreateOptions,
 } from "./embedding-provider-types.js";
+import {
+  resolveOpenAICompatibleEmbeddingHeaders,
+  resolveOpenAICompatibleEmbeddingRequestTarget,
+} from "./openai-compatible-embedding-request.js";
 
 const EMBEDDING_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const EMBEDDING_ERROR_BODY_MAX_CHARS = 1_000;
@@ -51,7 +55,7 @@ const EMBEDDING_ERROR_TRUNCATED_SUFFIX = "... [truncated]";
 type OpenAICompatibleEmbeddingClient = {
   providerId: string;
   baseUrl: string;
-  endpointUrl: string;
+  requestTarget: { url: string; headers: Record<string, string> };
   headers: Record<string, string>;
   authHeaderName?: string;
   ssrfPolicy?: SsrFPolicy;
@@ -64,15 +68,6 @@ type OpenAICompatibleEmbeddingClient = {
   acquireLocalService?: AcquireConfiguredProviderLocalService;
 };
 
-type ConfiguredEmbeddingProvider = Partial<
-  Pick<ModelProviderConfig, "api" | "baseUrl" | "apiKey" | "headers" | "localService" | "request">
->;
-
-type ResolvedConfiguredEmbeddingProvider = {
-  providerId: string;
-  config: ConfiguredEmbeddingProvider;
-};
-
 function normalizeBaseUrl(value: string | undefined): string {
   const baseUrl = value?.trim();
   if (!baseUrl) {
@@ -80,7 +75,7 @@ function normalizeBaseUrl(value: string | undefined): string {
       "openai-compatible embeddings: missing remote.baseUrl. Set it to your OpenAI-compatible embeddings server, for example http://127.0.0.1:11434/v1.",
     );
   }
-  return baseUrl.replace(/\/+$/u, "");
+  return normalizeEmbeddingBaseUrl(baseUrl);
 }
 
 function normalizeModel(value: string | undefined, providerId: string | undefined): string {
@@ -90,21 +85,7 @@ function normalizeModel(value: string | undefined, providerId: string | undefine
       "openai-compatible embeddings: missing model. Set it to the embedding model id your server expects.",
     );
   }
-  const prefixes = new Set(
-    [
-      providerId?.trim(),
-      normalizeProviderId(providerId ?? ""),
-      OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
-    ]
-      .filter((prefix): prefix is string => Boolean(prefix))
-      .map((prefix) => `${prefix}/`),
-  );
-  for (const prefix of prefixes) {
-    if (model.startsWith(prefix)) {
-      return model.slice(prefix.length);
-    }
-  }
-  return model;
+  return stripOpenAICompatibleEmbeddingModelPrefix(model, providerId);
 }
 
 function normalizeDimensions(value: number): number {
@@ -152,39 +133,6 @@ function resolveRequestInputType(
   return client.inputType;
 }
 
-function buildHeaders(params: {
-  apiKey: string | undefined;
-  provider: Record<string, unknown> | undefined;
-  remote: Record<string, unknown> | undefined;
-}): Record<string, string> {
-  const headers: Record<string, string> = {
-    accept: "application/json",
-    "content-type": "application/json",
-  };
-  for (const [path, extra] of [
-    ["models.providers.*.headers", params.provider],
-    ["memory.search.remote.headers", params.remote],
-  ] as const) {
-    for (const [name, rawValue] of Object.entries(extra ?? {})) {
-      const normalizedName = name.trim().toLowerCase();
-      if (!normalizedName) {
-        continue;
-      }
-      const value = normalizeResolvedSecretInputString({
-        value: rawValue,
-        path: `${path}.${normalizedName}`,
-      });
-      if (value) {
-        headers[normalizedName] = value;
-      }
-    }
-  }
-  if (params.apiKey && !headers.authorization) {
-    headers.authorization = `Bearer ${params.apiKey}`;
-  }
-  return headers;
-}
-
 function isSensitiveHeaderName(name: string): boolean {
   return (
     name === "authorization" ||
@@ -210,7 +158,7 @@ function sanitizeCacheHeaders(
 async function resolveConfiguredProviderApiKey(params: {
   providerId: string;
   options: EmbeddingProviderCreateOptions;
-  configuredProvider: ConfiguredEmbeddingProvider | undefined;
+  configuredProvider: ConfiguredOpenAICompatibleEmbeddingProvider["config"] | undefined;
 }): Promise<string | undefined> {
   if (params.configuredProvider?.localService) {
     const { resolveManagedLocalProviderAuth } = await import("../agents/model-auth-runtime.js");
@@ -249,42 +197,6 @@ async function resolveConfiguredProviderApiKey(params: {
   const store = await resolveScopedAuthProfileStoreAsync(authParams);
   const auth = await resolveProviderEntryApiKeyAuth({ ...authParams, store });
   return auth ? auth.apiKey : apiKey;
-}
-
-function isOpenAICompatibleProviderConfig(
-  id: string,
-  provider: ConfiguredEmbeddingProvider,
-): boolean {
-  return (
-    normalizeProviderId(id) === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID ||
-    OPENAI_COMPATIBLE_MODEL_APIS.has(normalizeProviderId(provider.api ?? "")) ||
-    (!provider.api && typeof provider.baseUrl === "string" && provider.baseUrl.trim().length > 0)
-  );
-}
-
-function resolveConfiguredProvider(
-  options: EmbeddingProviderCreateOptions,
-): ResolvedConfiguredEmbeddingProvider | undefined {
-  const providers = options.config.models?.providers;
-  if (!providers) {
-    return undefined;
-  }
-  const providerId = options.provider?.trim() || OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID;
-  const normalizedProviderId = normalizeProviderId(providerId);
-  const direct = providers[providerId];
-  if (direct && isOpenAICompatibleProviderConfig(providerId, direct)) {
-    return { providerId, config: direct };
-  }
-  const normalizedEntry = Object.entries(providers).find(
-    ([candidateId]) => normalizeProviderId(candidateId) === normalizedProviderId,
-  );
-  if (!normalizedEntry) {
-    return undefined;
-  }
-  const [configuredProviderId, config] = normalizedEntry;
-  return isOpenAICompatibleProviderConfig(configuredProviderId, config)
-    ? { providerId: configuredProviderId, config }
-    : undefined;
 }
 
 function isLoopbackBaseUrl(baseUrl: string): boolean {
@@ -389,10 +301,7 @@ async function postEmbeddingRequest(params: {
       context,
       inputCount: input.length,
     });
-    const target = resolveAzureApiVersionRequestTarget({
-      url: client.endpointUrl,
-      headers: client.headers,
-    });
+    const target = client.requestTarget;
     return await withRemoteHttpResponse({
       url: target.url,
       init: {
@@ -440,7 +349,10 @@ async function postEmbeddingRequest(params: {
 async function createOpenAICompatibleEmbeddingClient(
   options: EmbeddingProviderCreateOptions,
 ): Promise<OpenAICompatibleEmbeddingClient> {
-  const resolvedProvider = resolveConfiguredProvider(options);
+  const resolvedProvider = resolveConfiguredOpenAICompatibleProvider({
+    config: options.config,
+    provider: options.provider,
+  });
   const configuredProvider = resolvedProvider?.config;
   const providerId =
     resolvedProvider?.providerId ??
@@ -449,24 +361,21 @@ async function createOpenAICompatibleEmbeddingClient(
   const remoteBaseUrl = normalizeOptionalString(options.remote?.baseUrl);
   const providerBaseUrl = normalizeOptionalString(configuredProvider?.baseUrl);
   const baseUrl = normalizeBaseUrl(remoteBaseUrl ?? providerBaseUrl);
-  const {
-    embeddingProviderOwnsDestination,
-    resolveEmbeddingEndpointUrl,
-    resolveEmbeddingProviderSsrFPolicy,
-  } = await import("../plugin-sdk/memory-core-host-engine-embeddings.js");
-  const providerOwnsDestination =
-    providerBaseUrl !== undefined && embeddingProviderOwnsDestination({ baseUrl, providerBaseUrl });
+  const { resolveEmbeddingProviderSsrFPolicy } =
+    await import("../plugin-sdk/memory-core-host-engine-embeddings.js");
   const model = normalizeModel(options.model, options.provider);
   const inputType = normalizeOptionalString(options.inputType);
   const queryInputType = normalizeOptionalString(options.queryInputType);
   const documentInputType = normalizeOptionalString(options.documentInputType);
-  const headers = buildHeaders({
-    apiKey: normalizeResolvedSecretInputString({
+  const { providerOwnsDestination, headers } = resolveOpenAICompatibleEmbeddingHeaders({
+    baseUrl,
+    providerBaseUrl,
+    providerHeaders: configuredProvider?.headers,
+    remoteHeaders: options.remote?.headers,
+    remoteApiKey: normalizeResolvedSecretInputString({
       value: options.remote?.apiKey,
       path: "memory.search.remote.apiKey",
     }),
-    provider: providerOwnsDestination ? configuredProvider?.headers : undefined,
-    remote: options.remote?.headers,
   });
   if (providerOwnsDestination && !headers.authorization) {
     const providerApiKey = await resolveConfiguredProviderApiKey({
@@ -481,7 +390,7 @@ async function createOpenAICompatibleEmbeddingClient(
   return {
     providerId,
     baseUrl,
-    endpointUrl: resolveEmbeddingEndpointUrl(baseUrl, "embeddings"),
+    requestTarget: resolveOpenAICompatibleEmbeddingRequestTarget({ baseUrl, headers }),
     headers,
     authHeaderName:
       providerOwnsDestination && configuredProvider?.request?.auth?.mode === "header"

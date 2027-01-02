@@ -75,6 +75,80 @@ describe("embedding provider runtime resolution", () => {
     expectCapabilityLookup("tenant-embeddings", cfg);
   });
 
+  it("keeps the public lookup exact and configured while scoping canonical fallback to CLI resolution", () => {
+    const canonicalCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "openai-compatible": {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", canonicalCfg)).toBeUndefined();
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", canonicalCfg)).toBe(
+      "openai-compatible",
+    );
+    expect(runtimeModule.getEmbeddingProviderForCli("OpenAI-Compatible", canonicalCfg)?.id).toBe(
+      "openai-compatible",
+    );
+  });
+
+  it("preserves an exact configured OpenAI-compatible provider id beside a case-variant entry", () => {
+    const caseVariantCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+          "openai-compatible": {
+            api: "openai-completions",
+            baseUrl: "https://lower.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", caseVariantCfg)).toBeUndefined();
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", caseVariantCfg)).toBe(
+      "OpenAI-Compatible",
+    );
+    expect(runtimeModule.getEmbeddingProviderForCli("OpenAI-Compatible", caseVariantCfg)?.id).toBe(
+      "openai-compatible",
+    );
+  });
+
+  it("preserves a configured api mapping ahead of the canonical provider fallback", () => {
+    const ollama = createCapabilityAdapter("ollama");
+    mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>
+      providerId === "ollama" ? ollama : undefined,
+    );
+    const mappingCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", mappingCfg)).toBe(ollama);
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", mappingCfg)).toBe(
+      "OpenAI-Compatible",
+    );
+    expect(runtimeModule.getEmbeddingProviderForCli("OpenAI-Compatible", mappingCfg)).toBe(ollama);
+    expectCapabilityLookup("ollama", mappingCfg);
+  });
+
   it("prefers an exact plugin adapter over a configured OpenAI-compatible alias", () => {
     const adapter = createCapabilityAdapter("tenant-embeddings");
     mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>
@@ -93,5 +167,149 @@ describe("embedding provider runtime resolution", () => {
     expect(runtimeModule.getEmbeddingProvider("openai")).toStrictEqual(registered);
     expect(providerIds()).toEqual(["openai-compatible", "openai"]);
     expect(mocks.resolvePluginCapabilityProviders).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an exact configured route when its embedding adapter is unavailable", () => {
+    const unavailableCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "anthropic-messages",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+          "openai-compatible": {
+            api: "openai-completions",
+            baseUrl: "https://lower.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", unavailableCfg)).toBe(
+      "OpenAI-Compatible",
+    );
+    expect(
+      runtimeModule.getEmbeddingProviderForCli("OpenAI-Compatible", unavailableCfg),
+    ).toBeUndefined();
+    expect(runtimeModule.getEmbeddingProvider("openai-compatible", unavailableCfg)?.id).toBe(
+      "openai-compatible",
+    );
+  });
+
+  it("treats spelling variants as the same route only when they resolve to the same configured entry", () => {
+    const singleEntryCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+    const splitEntryCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+          "openai-compatible": {
+            api: "openai-completions",
+            baseUrl: "https://lower.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("OpenAI-Compatible", singleEntryCfg),
+    ).toBe(runtimeModule.resolveCliEmbeddingProviderRouteId("openai-compatible", singleEntryCfg));
+    expect(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("OpenAI-Compatible", splitEntryCfg),
+    ).not.toBe(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("openai-compatible", splitEntryCfg),
+    );
+    expect(runtimeModule.resolveCliEmbeddingProviderRouteId("Tenant", splitEntryCfg)).toBe(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("tenant", splitEntryCfg),
+    );
+    expect(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("OpenAI-compatible", splitEntryCfg),
+    ).toBe("config:OpenAI-Compatible");
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-compatible", splitEntryCfg)).toBe(
+      "OpenAI-Compatible",
+    );
+  });
+
+  it("passes the configured key to native adapters for non-exact selector spellings", () => {
+    const nativeAdapter = createCapabilityAdapter("openai");
+    mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>
+      providerId.toLowerCase() === "openai" ? nativeAdapter : undefined,
+    );
+    const nativeCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          openai: {
+            api: "openai-responses",
+            baseUrl: "https://gateway.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI", nativeCfg)).toBe("openai");
+    expect(runtimeModule.getEmbeddingProviderForCli("OpenAI", nativeCfg)).toBe(nativeAdapter);
+  });
+
+  it("recognizes automatic selectors before probing configured adapters", () => {
+    const ollama = createCapabilityAdapter("ollama");
+    mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>
+      providerId === "ollama" ? ollama : undefined,
+    );
+    const automaticLookupCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          auto: {
+            api: "ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.resolveCliEmbeddingProviderId("auto", automaticLookupCfg)).toBe("auto");
+    expect(runtimeModule.resolveCliEmbeddingProviderId("Auto", automaticLookupCfg)).toBe("Auto");
+    expect(mocks.resolvePluginCapabilityProvider).not.toHaveBeenCalled();
+  });
+
+  it("gives automatic selectors one route identity without resolving adapters", () => {
+    const automaticCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          auto: {
+            api: "openai-completions",
+            baseUrl: "https://lower.example/v1",
+            models: [],
+          },
+          Auto: {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.resolveCliEmbeddingProviderRouteId("auto", automaticCfg)).toBe(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("Auto", automaticCfg),
+    );
+    expect(mocks.resolvePluginCapabilityProvider).not.toHaveBeenCalled();
   });
 });

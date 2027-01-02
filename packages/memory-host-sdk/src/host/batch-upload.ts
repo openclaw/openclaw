@@ -1,7 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildBatchHeaders, type BatchHttpClientConfig } from "./batch-utils.js";
-import { resolveEmbeddingEndpointUrl } from "./embeddings-remote-client.js";
+import { resolveEmbeddingEndpointUrl } from "./embedding-destination.js";
 import { formatErrorMessage } from "./error-utils.js";
 import { createProviderHttpError } from "./openclaw-runtime-network.js";
 import { withRemoteHttpResponse } from "./remote-http.js";

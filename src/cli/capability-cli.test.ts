@@ -4,6 +4,7 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../config/config.js";
 import { coerceConfig, resolveConfigForRead } from "../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { inspectLocalAudioSelection } from "../media-understanding/local-audio.js";
@@ -59,6 +60,9 @@ const mocks = await vi.hoisted(async () => ({
 
   resolveMemorySearchConfig: vi.fn<
     typeof import("../agents/memory-search.js").resolveMemorySearchConfig
+  >(() => null),
+  resolveMemorySearchConfigForProvider: vi.fn<
+    typeof import("../agents/memory-search.js").resolveMemorySearchConfigForProvider
   >(() => null),
   loadModelCatalog: vi.fn<
     typeof import("../agents/prepared-model-catalog.js").readPreparedModelCatalog
@@ -232,6 +236,7 @@ vi.mock("./capability-cli/local-account-secrets.js", () => ({
   prepareLocalCapabilityAccountSecrets: vi.fn(async () => {}),
 }));
 
+// mock-isolation: CLI cases supply per-test agent config overrides without operator agent state.
 vi.mock("../agents/agent-scope.js", () => ({
   resolveDefaultAgentId: () => "main",
   resolveAgentDir: mocks.resolveAgentDir,
@@ -279,8 +284,10 @@ vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
   })),
 }));
 
+// mock-isolation: CLI tests resolve provider-only embedding routes with fixture memory config.
 vi.mock("../agents/memory-search.js", () => ({
   resolveMemorySearchConfig: mocks.resolveMemorySearchConfig,
+  resolveMemorySearchConfigForProvider: mocks.resolveMemorySearchConfigForProvider,
 }));
 
 vi.mock("../commands/models/auth.js", () => ({
@@ -323,12 +330,17 @@ vi.mock("../media/media-services.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: CLI tests capture adapter metadata without loading the plugin capability registry.
 vi.mock("../plugins/memory-embedding-provider-runtime.js", () => ({
   listRegisteredMemoryEmbeddingProviderAdapters: mocks.listMemoryEmbeddingProviders,
 }));
 
+// mock-isolation: CLI routing uses fixture embedding provider lists without loading plugin runtime state.
 vi.mock("../plugins/embedding-provider-runtime.js", () => ({
+  getEmbeddingProviderForCli: () => undefined,
   listEmbeddingProviders: mocks.listEmbeddingProviders,
+  resolveCliEmbeddingProviderId: (id: string) => id,
+  resolveCliEmbeddingProviderRouteId: (id: string) => id,
 }));
 
 vi.mock("../plugin-sdk/memory-core-bundled-runtime.js", () => ({
@@ -1944,6 +1956,181 @@ describe("capability cli", () => {
     });
     expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
     expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the selected agent's memory embedding model when a custom provider has no default", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfigForProvider, { partial: true }).mockReturnValueOnce({
+      provider: "embedding",
+      model: "bge-m3",
+      outputDimensionality: 1024,
+    });
+    await runCapability(
+      "embedding",
+      "create",
+      "--provider",
+      "embedding",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "embedding",
+      model: "bge-m3",
+      outputDimensionality: 1024,
+    });
+    expect(mocks.resolveMemorySearchConfigForProvider).toHaveBeenCalledWith(
+      expect.any(Object),
+      "main",
+      "embedding",
+    );
+  });
+
+  it("keeps the explicit provider selection for a qualified saved model", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfigForProvider, { partial: true }).mockReturnValueOnce({
+      provider: "Embedding",
+      model: "Embedding/bge-m3",
+      outputDimensionality: 4,
+    });
+    await runCapability(
+      "embedding",
+      "create",
+      "--provider",
+      "embedding",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "embedding",
+      model: "Embedding/bge-m3",
+      outputDimensionality: 4,
+    });
+  });
+
+  it("keeps the explicit core provider id for a case-variant saved memory provider", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfigForProvider, { partial: true }).mockReturnValueOnce({
+      provider: "OpenAI-Compatible",
+      model: "OpenAI-Compatible/bge-m3",
+      outputDimensionality: 4,
+    });
+    await runCapability(
+      "embedding",
+      "create",
+      "--provider",
+      "openai-compatible",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "openai-compatible",
+      model: "OpenAI-Compatible/bge-m3",
+      outputDimensionality: 4,
+    });
+  });
+
+  it.each(["auto", "github-copilot", "google", "ollama"])(
+    "keeps the standalone route for --provider %s when memory resolution returns null",
+    async (provider) => {
+      vi.mocked(mocks.resolveMemorySearchConfigForProvider, { partial: true }).mockReturnValue(
+        null,
+      );
+      await runCapability(
+        "embedding",
+        "create",
+        "--provider",
+        provider,
+        "--text",
+        "hello",
+        "--json",
+      );
+      expect(firstEmbeddingProviderCall()).toMatchObject({ provider, model: "" });
+      expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+      expect(firstEmbeddingProviderCall()).not.toHaveProperty("remote");
+      expect(mocks.resolveMemorySearchConfigForProvider).toHaveBeenCalledWith(
+        expect.any(Object),
+        "main",
+        provider,
+      );
+    },
+  );
+
+  it("reuses the matching custom memory route when a generic provider id is selected", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfigForProvider, { partial: true }).mockReturnValueOnce({
+      provider: "google",
+      model: "custom-google-embed",
+      remote: { baseUrl: "http://google-memory.invalid/v1" },
+      outputDimensionality: 512,
+    });
+    await runCapability("embedding", "create", "--provider", "google", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "google",
+      model: "custom-google-embed",
+      remote: { baseUrl: "http://google-memory.invalid/v1" },
+      outputDimensionality: 512,
+    });
+    expect(mocks.resolveMemorySearchConfigForProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes the provider selection to the memory resolver without rewriting config", async () => {
+    const config = {
+      memory: {
+        search: {
+          enabled: true,
+          sources: ["memory"],
+          provider: "gemini",
+          model: "global-gemini-embed",
+          outputDimensionality: 7,
+          remote: {
+            baseUrl: "http://global-gemini.invalid/v1",
+            apiKey: "global-gemini-key",
+            headers: { "x-global-route": "gemini" },
+          },
+        },
+      },
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { memory: { search: { provider: "google", model: "agent-google-embed" } } },
+        },
+      },
+      models: {
+        providers: {
+          google: {
+            api: "openai-completions",
+            baseUrl: "http://google.invalid/v1",
+            models: [],
+          },
+          gemini: {
+            api: "openai-completions",
+            baseUrl: "http://gemini.invalid/v1",
+            models: [],
+          },
+        },
+      },
+    } satisfies OpenClawConfig;
+    mocks.loadConfig.mockReturnValue(config);
+    vi.mocked(mocks.resolveMemorySearchConfigForProvider, { partial: true }).mockReturnValueOnce({
+      provider: "google",
+      model: "agent-google-embed",
+      outputDimensionality: 5,
+    });
+    await runCapability("embedding", "create", "--provider", "google", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "google",
+      model: "agent-google-embed",
+      outputDimensionality: 5,
+    });
+    expect(mocks.resolveMemorySearchConfigForProvider).toHaveBeenCalledWith(
+      config,
+      "main",
+      "google",
+    );
+    expect(config.memory.search).toMatchObject({
+      provider: "gemini",
+      model: "global-gemini-embed",
+      outputDimensionality: 7,
+    });
   });
 
   registerEmbeddingCapabilityCliTests({

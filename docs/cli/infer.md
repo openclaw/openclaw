@@ -220,10 +220,18 @@ openclaw infer embedding create --text "friendly lobster" --json
 openclaw infer embedding create --text "customer support ticket: delayed shipment" --model openai/text-embedding-3-large --json
 ```
 
-Repeat `--text` for several inputs. Without a model, the command uses the agent's
-memory embedding model, or the default provider when memory search is off or uses
-keywords only. Text output shows only the first eight values; use `--json` for all of
-them.
+Repeat `--text` for several inputs. Without `--model` or `--provider`, the command
+uses the agent's memory embedding model, or the default provider when memory search
+is off or uses keywords only. An explicit `--model` always wins. With only
+`--provider <id>`, a provider keeps its standalone default model, route and
+dimensions when it has one, including runtime-selected defaults such as GitHub
+Copilot. A custom OpenAI-compatible provider without a standalone default reuses
+the selected agent's memory model, route and dimensions only when
+`memory.search.provider` names that same provider. Otherwise pass
+`--model <provider>/<model>` explicitly. `--provider auto` keeps the selected
+adapter's standalone default model (`text-embedding-3-small` for the bundled OpenAI
+adapter) and requires `--model` when that adapter has no standalone default. Text
+output shows only the first eight values; use `--json` for all of them.
 
 ## JSON output
 

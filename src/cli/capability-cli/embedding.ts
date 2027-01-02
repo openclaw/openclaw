@@ -46,24 +46,50 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           agent,
         });
         const flagProvider = normalizeOptionalString(opts.provider);
+        const {
+          getEmbeddingProviderForCli,
+          resolveCliEmbeddingProviderId,
+          resolveCliEmbeddingProviderRouteId,
+        } = await import("../../plugins/embedding-provider-runtime.js");
         if (
           flagProvider &&
           modelRef &&
-          flagProvider.toLowerCase() !== modelRef.provider.toLowerCase()
+          resolveCliEmbeddingProviderRouteId(flagProvider, cfg) !==
+            resolveCliEmbeddingProviderRouteId(modelRef.provider, cfg)
         ) {
           throwExpectedCliError(
             `Embedding --provider "${flagProvider}" must match the provider "${modelRef.provider}" in --model. Model ids that contain a slash need the provider prefix, for example --model ${flagProvider}/<model id>.`,
           );
         }
+        const requestedFlagProvider = flagProvider
+          ? resolveCliEmbeddingProviderId(flagProvider, cfg)
+          : undefined;
         const explicitProvider = flagProvider ?? modelRef?.provider;
-        const memory = explicitProvider
-          ? undefined
-          : (await import("../../agents/memory-search.js")).resolveMemorySearchConfig(cfg, agentId);
+        const memorySearch = modelRef ? undefined : await import("../../agents/memory-search.js");
+        const memory = memorySearch
+          ? flagProvider
+            ? memorySearch.resolveMemorySearchConfigForProvider(
+                cfg,
+                agentId,
+                requestedFlagProvider ?? flagProvider,
+              )
+            : memorySearch.resolveMemorySearchConfig(cfg, agentId)
+          : undefined;
         const configuredMemory = memory?.provider === "none" ? undefined : memory;
+        const hasExplicitProvider = Boolean(flagProvider || modelRef);
+        const requestedProvider = hasExplicitProvider
+          ? (requestedFlagProvider ??
+            resolveCliEmbeddingProviderId(explicitProvider ?? "auto", cfg))
+          : (configuredMemory?.provider ?? "auto");
+        const providerAdapter =
+          hasExplicitProvider && requestedProvider.trim().toLowerCase() !== "auto"
+            ? getEmbeddingProviderForCli(requestedProvider, cfg)
+            : undefined;
         const result = await createEmbeddingProvider({
           config: cfg,
           agentDir,
-          provider: explicitProvider ?? configuredMemory?.provider ?? "auto",
+          provider: requestedProvider,
+          providerAdapter,
           fallback: "none",
           model: modelRef?.model ?? configuredMemory?.model ?? "",
           ...(configuredMemory
