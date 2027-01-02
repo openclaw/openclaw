@@ -152,7 +152,7 @@ export function projectTuiSessionMessage(
   state: TuiStateAccess,
   event: SessionMessageEvent,
   unboundDisplayedRunIds: readonly string[],
-): string | undefined {
+): { runId: string; messageId: string; text: string } | undefined {
   const identity = readSessionMessageIdentity(event.message, event);
   if (
     !identity ||
@@ -176,7 +176,17 @@ export function projectTuiSessionMessage(
     envelope: authoritativeRunId ? { ...event, runId: authoritativeRunId } : event,
     scope: readTuiSessionProjectionScope(state),
   });
-  return authoritativeRunId;
+  if (!authoritativeRunId || !assistantMessageId) {
+    return undefined;
+  }
+  return {
+    runId: authoritativeRunId,
+    messageId: assistantMessageId,
+    text: extractTextFromMessage(event.message, {
+      includeThinking: state.showThinking,
+      includeAttachments: false,
+    }),
+  };
 }
 
 export function projectTuiSessionFinal(

@@ -17,6 +17,7 @@ export function createMockChatLog(): MockChatLog {
     addPendingSystem: vi.fn<HandlerChatLog["addPendingSystem"]>(),
     dismissPendingSystem: vi.fn<HandlerChatLog["dismissPendingSystem"]>(),
     updateAssistant: vi.fn<HandlerChatLog["updateAssistant"]>(),
+    commitAssistantSegment: vi.fn<HandlerChatLog["commitAssistantSegment"]>(),
     finalizeAssistant: vi.fn<HandlerChatLog["finalizeAssistant"]>(),
     dropAssistant: vi.fn<HandlerChatLog["dropAssistant"]>(),
   };
