@@ -178,6 +178,10 @@ struct ClientCredentialStartupTests {
             "agent database for agent example /fixture/openclaw-agent.sqlite uses schema 50; " +
             "this build supports 48; writer build 2026.12.26."
 
+        let node = MacNodeChannelState.unavailable(reason: "Worker unavailable", diagnostic: environment["TEST_STDERR"])
+        #expect(node.operatorStatusLine?.recoveryAction == nil)
+        #expect(node.operatorStatusLine?.diagnostic == environment["TEST_STDERR"])
+
         do {
             try await ClientCredentialStartup.prepare(
                 root: fixture.executionRoot,
@@ -197,9 +201,10 @@ struct ClientCredentialStartupTests {
     }
 
     @Test func `unrelated schema text is not a newer OpenClaw schema refusal`() {
-        #expect(NewerStateSchemaError(diagnostic: "Unrelated tool uses schema 50; this build supports 48.") == nil)
         #expect(NewerStateSchemaError(
-            diagnostic: "Doctor refused to continue because 1 OpenClaw database schema(s) are newer than this build. " +
+            credentialDiagnostic: "Unrelated tool uses schema 50; this build supports 48.") == nil)
+        #expect(NewerStateSchemaError(
+            credentialDiagnostic: "Doctor refused to continue because 1 OpenClaw database schema(s) are newer than this build. " +
                 "agent database /fixture uses schema 48; this build supports 48; writer build test.") == nil)
     }
 
