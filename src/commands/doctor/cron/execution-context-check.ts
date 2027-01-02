@@ -27,6 +27,7 @@ import { resolveCronSessionTargetSessionKey } from "../../../cron/session-target
 import { rowToCronJob } from "../../../cron/store/row-codec.js";
 import { resolveCronRunToolsAllow } from "../../../cron/tools-allow.js";
 import type { CronStoredJob } from "../../../cron/types.js";
+import { canResolveChannelOperatorIdentity } from "../../../gateway/channel-operator-authority.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../../../gateway/operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../../../gateway/operator-role-policy.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -41,14 +42,33 @@ import {
 } from "./execution-context-report.js";
 import { inspectCronJobsForDoctor } from "./store-repair.js";
 
-type OwnerResult = { owner: boolean | undefined; check: ScheduledOwnerCheck };
+type OwnerResult = {
+  owner: boolean | undefined;
+  check: ScheduledOwnerCheck;
+  scopeLimit?: true;
+  missingRequester?: true;
+};
+
+type OpenClawIdMembership = "yes" | "unknown" | "no";
 
 type CreatorProfile =
-  | { assignedRole: string | null; githubLogin: string | null }
+  | {
+      assignedRole: string | null;
+      githubLogin: string | null;
+      openclawIdMember: OpenClawIdMembership;
+    }
   | "missing"
   | "unreadable";
 
+function creatorMembership(
+  row: { openclawIdAccountIds?: readonly string[] },
+  openClawIdEnabled: boolean,
+): OpenClawIdMembership {
+  return openClawIdEnabled && row.openclawIdAccountIds?.length ? "unknown" : "no";
+}
+
 async function readCreatorProfile(
+  cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   profileId: string,
 ): Promise<CreatorProfile> {
@@ -58,7 +78,11 @@ async function readCreatorProfile(
       row = await readProfileRow(env, row.merged_into);
     }
     return row
-      ? { assignedRole: row.role ?? null, githubLogin: row.githubLogin ?? null }
+      ? {
+          assignedRole: row.role ?? null,
+          githubLogin: row.githubLogin ?? null,
+          openclawIdMember: creatorMembership(row, cfg.gateway?.openclawId?.enabled === true),
+        }
       : "missing";
   } catch {
     return "unreadable";
@@ -98,26 +122,36 @@ function checkRequesterOwnerReadOnly(
   profile: CreatorProfile | undefined,
 ): OwnerResult {
   if (requester.kind !== "unknown" && requester.scopeLimit) {
-    return { owner: false, check: "checked" };
+    return { owner: false, check: "checked", scopeLimit: true };
   }
   switch (requester.kind) {
     case "unknown":
-      return { owner: false, check: "checked" };
+      return { owner: false, check: "checked", missingRequester: true };
     case "profile": {
-      if (typeof profile !== "object") {
-        return { owner: false, check: profile === "unreadable" ? "unverified" : "checked" };
+      const sharedOwner = requester.profileId === GATEWAY_OWNER_PROFILE_ID;
+      if (profile === "unreadable") {
+        return { owner: false, check: "unverified" };
       }
-      if (
-        !isNamedOperatorRoleEnforcementEnabled(cfg) ||
-        requester.profileId === GATEWAY_OWNER_PROFILE_ID
-      ) {
+      if (typeof profile !== "object") {
+        return { owner: sharedOwner, check: "checked" };
+      }
+      if (sharedOwner) {
         return { owner: true, check: "checked" };
+      }
+      if (!isNamedOperatorRoleEnforcementEnabled(cfg)) {
+        if (cfg.gateway?.roles === undefined || profile.openclawIdMember === "no") {
+          return { owner: true, check: "checked" };
+        }
+        if (profile.openclawIdMember === "unknown") {
+          return { owner: false, check: "unverified" };
+        }
       }
       const role = resolveOperatorRolePolicyForAssignment(
         requester.profileId,
         profile.assignedRole,
         cfg,
         profile.githubLogin,
+        { profileId: requester.profileId, openclawIdMember: profile.openclawIdMember === "yes" },
       );
       const admin = operatorScopeSatisfied("operator.admin", role?.scopes ?? []);
       return { owner: admin, check: "checked" };
@@ -127,10 +161,10 @@ function checkRequesterOwnerReadOnly(
       if (isConfiguredCommandOwner(cfg, { channel, accountId, senderId })) {
         return { owner: true, check: "checked" };
       }
-      const linkable = Boolean(
-        isNamedOperatorRoleEnforcementEnabled(cfg) || cfg.gateway?.auth?.identityScopes,
-      );
-      return { owner: false, check: linkable ? "unverified" : "checked" };
+      return {
+        owner: false,
+        check: canResolveChannelOperatorIdentity(cfg) ? "unverified" : "checked",
+      };
     }
   }
   return { owner: false, check: "unverified" };
@@ -189,24 +223,21 @@ async function reviewJob(
   }
   const actor = job.createdActor;
   const profile =
-    actor?.type === "human" && actor.id ? await readCreatorProfile(env, actor.id) : undefined;
+    actor?.type === "human" && actor.id ? await readCreatorProfile(cfg, env, actor.id) : undefined;
   const parent = scheduledParentOf(job, agentId);
   let entry: SessionEntry | undefined;
   let parentRow;
-  let owner: OwnerResult = { owner: undefined, check: "not-needed" };
   if (parent) {
     entry = await readParentEntry(cfg, parent.agentId, parent.sessionKey);
     parentRow = parentRowFactsFromEntry(entry);
   }
-  const requester = parent || job.ownerProfileId ? resolveScheduledRequester(job) : undefined;
-  if (requester) {
-    const requesterProfileId = requester.kind === "profile" ? requester.profileId : undefined;
-    const requesterProfile =
-      requesterProfileId && requesterProfileId !== (actor?.type === "human" ? actor.id : undefined)
-        ? await readCreatorProfile(env, requesterProfileId)
-        : profile;
-    owner = checkRequesterOwnerReadOnly(cfg, requester, requesterProfile);
-  }
+  const requester = resolveScheduledRequester(job);
+  const requesterProfileId = requester.kind === "profile" ? requester.profileId : undefined;
+  const requesterProfile =
+    requesterProfileId && requesterProfileId !== (actor?.type === "human" ? actor.id : undefined)
+      ? await readCreatorProfile(cfg, env, requesterProfileId)
+      : profile;
+  const owner = checkRequesterOwnerReadOnly(cfg, requester, requesterProfile);
   const runSessionKey =
     job.sessionTarget === "main"
       ? resolveAgentMainSessionKey({ cfg, agentId })
@@ -231,6 +262,9 @@ async function reviewJob(
     facts,
     result: buildScheduledExecutionContext(job, facts),
     ownerCheck: owner.check,
+    ...(owner.owner !== undefined ? { owner: owner.owner } : {}),
+    ...(owner.scopeLimit ? { ownerScopeLimit: true } : {}),
+    ...(owner.missingRequester ? { missingRequester: true } : {}),
     ...(entry?.sessionId
       ? { parentChat: { chatType: entry.chatType, spawned: entry.spawnedBy !== undefined } }
       : {}),

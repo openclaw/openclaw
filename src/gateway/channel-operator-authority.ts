@@ -96,16 +96,20 @@ export function resolveUpdateChannelOperatorAdminIdentityAuthority(
   return prepared && captureLinkedOperatorAdminIdentity(cfg, prepared.linked, prepared.isCurrent);
 }
 
+export function canResolveChannelOperatorIdentity(cfg: OpenClawConfig): boolean {
+  return Boolean(
+    isNamedOperatorRoleEnforcementEnabled(cfg) ||
+    (cfg.gateway?.openclawId?.enabled && cfg.gateway.roles) ||
+    cfg.gateway?.auth?.identityScopes,
+  );
+}
+
 function resolveChannelOperatorIdentityFacts(
   cfg: OpenClawConfig,
   identity: UserChannelIdentity,
   stateOptions: OpenClawStateDatabaseOptions,
 ) {
-  if (
-    !isNamedOperatorRoleEnforcementEnabled(cfg) &&
-    !(cfg.gateway?.openclawId?.enabled && cfg.gateway.roles) &&
-    !cfg.gateway?.auth?.identityScopes
-  ) {
+  if (!canResolveChannelOperatorIdentity(cfg)) {
     return undefined;
   }
   const capturedIdentity = { ...identity };
@@ -262,11 +266,7 @@ async function prepareChannelOperatorIdentity(
   requireAdmin: boolean,
   grant?: GatewayAccessGrantRef,
 ) {
-  if (
-    !isNamedOperatorRoleEnforcementEnabled(cfg) &&
-    !(cfg.gateway?.openclawId?.enabled && cfg.gateway.roles) &&
-    !cfg.gateway?.auth?.identityScopes
-  ) {
+  if (!canResolveChannelOperatorIdentity(cfg)) {
     return UNLINKED;
   }
   const identity = "identity" in input ? input.identity : input;

@@ -16,8 +16,17 @@ type LostField = ScheduledDivergence["changes"][number];
 
 export type ScheduledOwnerCheck = "checked" | "unverified" | "not-needed";
 
+export type ScheduledLoss = {
+  job: JobRef;
+  fields: LostField[];
+  ownerCheck: ScheduledOwnerCheck;
+  owner?: boolean;
+  ownerScopeLimit?: boolean;
+  missingRequester?: boolean;
+};
+
 export type ScheduledContextReport = {
-  losses: Array<{ job: JobRef; fields: LostField[]; ownerCheck: ScheduledOwnerCheck }>;
+  losses: ScheduledLoss[];
   pauses: Array<{
     job: JobRef;
     parentSessionKey: string;
@@ -45,6 +54,9 @@ export type ScheduledJobObservation = {
   facts: ScheduledAdmissionFacts;
   result: ScheduledExecutionContextResult;
   ownerCheck: ScheduledOwnerCheck;
+  owner?: boolean;
+  ownerScopeLimit?: boolean;
+  missingRequester?: boolean;
   parentChat?: Readonly<{ chatType?: string; spawned: boolean }>;
   cliBackend?: string;
 };
@@ -86,7 +98,14 @@ export function classifyScheduledJob(
     (change) => change.label === "loss",
   );
   if (lost.length > 0) {
-    report.losses.push({ job: ref, fields: lost, ownerCheck: observation.ownerCheck });
+    report.losses.push({
+      job: ref,
+      fields: lost,
+      ownerCheck: observation.ownerCheck,
+      ...(observation.owner !== undefined ? { owner: observation.owner } : {}),
+      ...(observation.ownerScopeLimit ? { ownerScopeLimit: true } : {}),
+      ...(observation.missingRequester ? { missingRequester: true } : {}),
+    });
   }
   if (observation.cliBackend && authority.owner) {
     report.runtimeOwner.push({ job: ref, cliBackend: observation.cliBackend });
@@ -102,10 +121,19 @@ function label(job: JobRef) {
   return `${job.name} (${job.id})${job.enabled ? "" : " [disabled]"}`;
 }
 
-function describeLostField(change: LostField): string {
+function describeLostField(change: LostField, entry: ScheduledLoss): string {
   switch (change.field) {
     case "ownerEmbedded":
-      return "owner-only tools such as sessions, portal, nodes, gateway and plugins (the creator is not currently an owner)";
+      if (entry.ownerScopeLimit) {
+        return "owner-only tools such as nodes and portal (the automation's recorded access limit does not include operator admin access). To do the work now, run the tools in an interactive owner turn; if you are not an owner, ask the Gateway owner";
+      }
+      if (entry.missingRequester) {
+        return "owner-only tools such as nodes and portal (the automation has no recorded requester). To do the work now, run the tools in an interactive owner turn; if you are not an owner, ask the Gateway owner";
+      }
+      if (entry.ownerCheck === "checked" && entry.owner === false) {
+        return "owner-only tools such as nodes and portal (the requester is not currently an owner). To do the work now, run the tools in an interactive owner turn; if you are not an owner, ask the Gateway owner";
+      }
+      return "owner-only tools such as nodes and portal (Doctor could not verify the requester's owner status offline; the Gateway checks it when the job starts; if the scheduled call is refused, run them in an interactive owner turn)";
     case "automations":
       return `automations tool (${String(change.legacy)} -> ${String(change.context)})`;
     case "sandbox":
@@ -136,9 +164,12 @@ export function formatScheduledContextReport(report: ScheduledContextReport): st
       `${pluralize(report.losses.length, "automation")} will lose access at the next run:`,
       report.losses.map(
         (entry) =>
-          `- ${label(entry.job)}: ${entry.fields.map(describeLostField).join("; ")}${
-            entry.ownerCheck === "unverified"
-              ? " (the creator's owner status is checked at each run; Doctor could not verify it)"
+          `- ${label(entry.job)}: ${entry.fields
+            .map((change) => describeLostField(change, entry))
+            .join("; ")}${
+            entry.ownerCheck === "unverified" &&
+            !entry.fields.some((change) => change.field === "ownerEmbedded")
+              ? " (Doctor could not verify the requester's owner status offline)"
               : ""
           }`,
       ),
@@ -166,7 +197,7 @@ export function formatScheduledContextReport(report: ScheduledContextReport): st
     ...section(
       `${pluralize(report.missingChatType.length, "automation")} ${report.missingChatType.length === 1 ? "has" : "have"} a creating conversation with no stored chat type, so ${report.missingChatType.length === 1 ? "its" : "their"} runs get no conversation memory:`,
       report.missingChatType.map((entry) => `- ${label(entry.job)}: \`${entry.parentSessionKey}\``),
-      "  Conversations created by OpenClaw 2026.10.6 or earlier did not record a chat type. A Doctor repair for these conversations is planned; nothing is changed here.",
+      "  A Doctor repair to record the chat type for these conversations is planned; nothing is changed here.",
     ),
     ...section(
       `${pluralize(report.failed.length, "automation")} could not be evaluated:`,

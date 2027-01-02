@@ -69,6 +69,7 @@ function observe(
     facts,
     result: buildScheduledExecutionContext(job, facts),
     ownerCheck: parentRow ? "checked" : "not-needed",
+    ...(owner !== undefined ? { owner } : {}),
     ...extra,
   };
 }
@@ -82,12 +83,13 @@ function classify(...observations: ScheduledJobObservation[]) {
 }
 
 describe("scheduled-run access review", () => {
-  it("reports a linked job whose creator is no longer an owner with the lost fields", () => {
+  it("reports a linked job whose requester is no longer an owner with the lost fields", () => {
     const report = classify(observe(storedJob(linked), liveParent, false));
     expect(report.losses).toEqual([
       {
         job: { id: "job-1", name: "Morning digest", enabled: true },
         ownerCheck: "checked",
+        owner: false,
         fields: [
           expect.objectContaining({
             field: "ownerEmbedded",
@@ -99,15 +101,76 @@ describe("scheduled-run access review", () => {
       },
     ]);
     expect(formatScheduledContextReport(report)).toContain(
-      "- Morning digest (job-1): owner-only tools such as sessions, portal, nodes, gateway and plugins",
+      "- Morning digest (job-1): owner-only tools such as nodes and portal (the requester is not currently an owner). To do the work now, run the tools in an interactive owner turn; if you are not an owner, ask the Gateway owner",
     );
   });
 
   it("reports a loss the Gateway must confirm as unverified", () => {
     const observation = observe(storedJob(linked), liveParent, false, { ownerCheck: "unverified" });
-    expect(formatScheduledContextReport(classify(observation))).toContain(
-      "Doctor could not verify it",
+    const text = formatScheduledContextReport(classify(observation));
+    expect(text).toContain(
+      "owner-only tools such as nodes and portal (Doctor could not verify the requester's owner status offline; the Gateway checks it when the job starts; if the scheduled call is refused, run them in an interactive owner turn)",
     );
+    expect(text).not.toContain("the requester is not currently an owner");
+  });
+
+  it("reports a missing recorded requester as its own cause", () => {
+    const observation = observe(storedJob(linked), liveParent, false, {
+      ownerCheck: "checked",
+      owner: false,
+      missingRequester: true,
+    });
+    const text = formatScheduledContextReport(classify(observation));
+    expect(text).toContain(
+      "owner-only tools such as nodes and portal (the automation has no recorded requester). To do the work now, run the tools in an interactive owner turn; if you are not an owner, ask the Gateway owner",
+    );
+    expect(text).not.toContain("the requester is not currently an owner");
+    expect(text).not.toContain("Doctor could not verify");
+  });
+
+  it("reports a recorded access limit as the owner-tool cause", () => {
+    const observation = observe(storedJob(linked), liveParent, false, {
+      ownerCheck: "checked",
+      owner: false,
+      ownerScopeLimit: true,
+    });
+    const text = formatScheduledContextReport(classify(observation));
+    expect(text).toContain(
+      "owner-only tools such as nodes and portal (the automation's recorded access limit does not include operator admin access). To do the work now, run the tools in an interactive owner turn; if you are not an owner, ask the Gateway owner",
+    );
+    expect(text).not.toContain("the requester is not currently an owner");
+    expect(text).not.toContain("Doctor could not verify");
+  });
+
+  it("adds only the offline note when an unrelated field is lost and owner status is unverified", () => {
+    const job = storedJob({ sessionTarget: `session:${PARENT}` });
+    const facts = assembleScheduledAdmissionFacts(
+      {
+        cfg: {},
+        job,
+        trigger: "cron",
+        runId: "doctor",
+        agentId: "main",
+        runSessionKey: PARENT,
+        toolsAllow: resolveCronRunToolsAllow(job),
+      },
+      undefined,
+      undefined,
+    );
+    const text = formatScheduledContextReport(
+      classify({
+        job,
+        facts,
+        result: buildScheduledExecutionContext(job, facts),
+        ownerCheck: "unverified",
+        owner: false,
+      }),
+    );
+    expect(text).toContain(
+      "sessions_yield (scheduled runs cannot wait for child sessions; the run must finish its turn) (Doctor could not verify the requester's owner status offline)",
+    );
+    expect(text).not.toContain("owner-only tools");
+    expect(text).not.toContain("interactive owner turn");
   });
 
   it("reports a sandbox the parent conversation requires as lost unsandboxed access", () => {
@@ -225,6 +288,12 @@ describe("scheduled-run access review", () => {
     expect(report.missingChatType).toEqual([
       { job: expect.objectContaining({ id: "job-1" }), parentSessionKey: PARENT },
     ]);
-    expect(formatScheduledContextReport(report)).toContain("no stored chat type");
+    expect(formatScheduledContextReport(report)).toContain(
+      "a creating conversation with no stored chat type, so its runs get no conversation memory",
+    );
+    expect(formatScheduledContextReport(report)).toContain(
+      "A Doctor repair to record the chat type for these conversations is planned; nothing is changed here.",
+    );
+    expect(formatScheduledContextReport(report)).not.toContain("2026.10.6");
   });
 });

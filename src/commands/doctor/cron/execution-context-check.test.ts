@@ -5,10 +5,16 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { CronStoredJob } from "../../../cron/types.js";
 import type { PluginDoctorCronJob } from "../../../plugins/doctor-contract-module.js";
 
+type ProfileFact = {
+  role: string | null;
+  openclawIdAccountIds?: readonly string[];
+  invitePlaceholder?: boolean;
+};
+
 const mocks = vi.hoisted(() => ({
   jobs: [] as Pick<PluginDoctorCronJob, "id" | "definition" | "invalidReason">[],
   sessions: new Map<string, unknown>(),
-  profiles: new Map<string, string | null>(),
+  profiles: new Map<string, string | null | ProfileFact>(),
   readSession: vi.fn(),
   note: vi.fn<(message: string, title?: string) => void>(),
 }));
@@ -32,12 +38,18 @@ vi.mock("../../../config/sessions/session-entry-read-runtime.js", async (importO
 
 vi.mock("../../../state/openclaw-state-db-readonly.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../state/openclaw-state-db-readonly.js")>()),
-  executeExistingOpenClawStateRead: async (_options: unknown, command: { profileId: string }) => ({
-    type: "userProfiles.reconcile",
-    profile: mocks.profiles.has(command.profileId)
-      ? { id: command.profileId, role: mocks.profiles.get(command.profileId) }
-      : undefined,
-  }),
+  executeExistingOpenClawStateRead: async (_options: unknown, command: { profileId: string }) => {
+    const entry = mocks.profiles.get(command.profileId);
+    return {
+      type: "userProfiles.reconcile",
+      profile:
+        entry === undefined
+          ? undefined
+          : typeof entry === "object"
+            ? { id: command.profileId, ...entry }
+            : { id: command.profileId, role: entry },
+    };
+  },
 }));
 
 const { noteScheduledContextReport } = await import("./execution-context-check.js");
@@ -99,7 +111,7 @@ async function noteText(cfg: OpenClawConfig): Promise<string | null> {
   return mocks.note.mock.calls[0]?.[0] ?? null;
 }
 
-const ownerTools = "owner-only tools such as sessions, portal, nodes, gateway and plugins";
+const ownerTools = "owner-only tools such as nodes and portal";
 
 it.each([
   ["owner", null, {}, false],
@@ -118,7 +130,7 @@ it.each([
   const text = await noteText(cfg);
   expect(text).toEqual(losesAccess ? expect.stringContaining(ownerTools) : null);
   expect(text ?? "").not.toMatch(
-    /Doctor could not verify it|could not be evaluated|unsandboxed execution/,
+    /Doctor could not verify the requester's owner status offline|could not be evaluated|unsandboxed execution/,
   );
 });
 
@@ -137,17 +149,22 @@ it("checks a transferred job's requester by its own role, not its creator's", as
   expect(await noteText(roleConfig)).toEqual(expect.stringContaining(ownerTools));
 });
 
-const unverified = "Doctor could not verify it";
+const unverified = "Doctor could not verify the requester's owner status offline";
+const nextStep =
+  ". To do the work now, run the tools in an interactive owner turn; if you are not an owner, ask the Gateway owner";
+const recordedLimit =
+  "the automation's recorded access limit does not include operator admin access";
+const notOwner = "the requester is not currently an owner";
 it.each<[string, OpenClawConfig, { scopeLimit?: string[]; role?: string }, string | null]>([
   ["an owner without roles", {}, {}, null],
-  ["a limited owner", {}, { scopeLimit: ["operator.write"] }, ownerTools],
-  ["a demoted admin", roleConfig, {}, ownerTools],
+  ["a limited owner", {}, { scopeLimit: ["operator.write"] }, recordedLimit],
+  ["a demoted admin", roleConfig, {}, notOwner],
   ["an admin-role owner", roleConfig, { role: "admin" }, null],
   [
     "a limited admin-role owner",
     roleConfig,
     { role: "admin", scopeLimit: ["operator.write"] },
-    ownerTools,
+    recordedLimit,
   ],
 ])("checks a job of %s", async (_name, cfg, { role, scopeLimit }, expected) => {
   mocks.profiles = new Map([["profile-1", role ?? null]]);
@@ -161,8 +178,8 @@ it.each<[string, OpenClawConfig, { scopeLimit?: string[]; role?: string }, strin
     expect(text).toBeNull();
     return;
   }
-  expect(text).toContain(`- chat (chat): ${ownerTools}`);
-  expect(text).toContain(`- shell (shell): ${ownerTools}`);
+  expect(text).toContain(`- chat (chat): ${ownerTools} (${expected})${nextStep}`);
+  expect(text).toContain(`- shell (shell): ${ownerTools} (${expected})${nextStep}`);
   expect(text).not.toContain(unverified);
 });
 
@@ -182,6 +199,36 @@ it("accepts a configured channel owner", async () => {
     }),
   ];
   expect(await noteText({ commands: { ownerAllowFrom: ["telegram:42"] } })).toBeNull();
+});
+
+it("accepts the built-in Shared owner without a saved profile row", async () => {
+  const sharedOwner = {
+    createdActor: { type: "human", source: "profile", id: "gateway-owner" } as const,
+    ownerProfileId: "gateway-owner",
+  };
+  mocks.jobs = [
+    jobRow("shared-owner-parent", sharedOwner),
+    jobRow("shared-owner-isolated", { ...sharedOwner, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map();
+  expect(await noteText(roleConfig)).toBeNull();
+});
+
+it("checks a parentless job's recorded channel requester", async () => {
+  mocks.jobs = [
+    jobRow("channel", {
+      sourceConversation: undefined,
+      toolsAllowProvenance: {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: { version: 1, channel: "telegram", accountId: "default", senderId: "42" },
+      },
+    }),
+  ];
+  expect(await noteText({ commands: { ownerAllowFrom: ["telegram:42"] } })).toBeNull();
+  const text = await noteText({});
+  expect(text).toContain(`- channel (channel): ${ownerTools}`);
+  expect(text?.includes(unverified)).toBe(false);
 });
 
 it("continues a read-only parent review after errors and reports only applicable job warnings", async () => {
@@ -211,7 +258,9 @@ it("continues a read-only parent review after errors and reports only applicable
   expect(text).toContain(`- archived (archived): \`${archivedKey}\` is archived`);
   expect(text).toContain("a creating conversation with no stored chat type");
   expect(text).toContain(`- no-chat-type (no-chat-type): \`${PARENT}\``);
-  expect(text).toContain(`- other (other): ${ownerTools}`);
+  expect(text).toContain(
+    `- other (other): ${ownerTools} (the automation has no recorded requester)${nextStep}`,
+  );
   expect(text?.split("\n").filter((line) => line.includes("main-"))).toEqual([
     "- main-removed (main-removed): `agent:main:dashboard:gone` was removed",
   ]);
@@ -235,6 +284,16 @@ it.each([
     { gateway: { auth: { identityScopes: { "owner@example.test": ["operator.admin"] } } } },
     true,
   ],
+  [
+    "an OpenClaw ID role catalog",
+    {
+      gateway: {
+        openclawId: { enabled: true },
+        roles: { definitions: roleConfig.gateway!.roles!.definitions },
+      },
+    },
+    true,
+  ],
 ] as const)("checks an unlinked channel requester with %s", async (_name, cfg, cannotVerify) => {
   mocks.jobs = [
     jobRow("channel", {
@@ -248,4 +307,59 @@ it.each([
   const text = await noteText(cfg as OpenClawConfig);
   expect(text).toContain(ownerTools);
   expect(text?.includes(unverified)).toBe(cannotVerify);
+});
+
+it("reports an OpenClaw ID member's owner status as unverified when a role catalog has no default", async () => {
+  mocks.jobs = [
+    jobRow("member-requester", { createdActor: profileActor, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map([
+    ["profile-1", { role: "contractor", openclawIdAccountIds: ["acct-1"] }],
+  ]);
+  const text = await noteText({
+    gateway: {
+      openclawId: { enabled: true },
+      roles: { definitions: roleConfig.gateway!.roles!.definitions },
+    },
+  });
+  expect(text).toContain(ownerTools);
+  expect(text).toContain(unverified);
+  expect(text).not.toContain(notOwner);
+});
+
+it("does not treat a saved account link as membership when OpenClaw ID is disabled", async () => {
+  mocks.jobs = [
+    jobRow("account-link-disabled", { createdActor: profileActor, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map([
+    ["profile-1", { role: "contractor", openclawIdAccountIds: ["acct-1"] }],
+  ]);
+  const text = await noteText({
+    gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } },
+  });
+  expect(text).toBeNull();
+});
+
+it("admits a pending-invite profile as an owner when a role catalog has no default", async () => {
+  mocks.jobs = [
+    jobRow("invited-requester", { createdActor: profileActor, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map([["profile-1", { role: "contractor", invitePlaceholder: true }]]);
+  const text = await noteText({
+    gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } },
+  });
+  expect(text).toBeNull();
+});
+
+it("keeps checking an OpenClaw ID member's role under a default-role catalog", async () => {
+  mocks.jobs = [
+    jobRow("member-default", { createdActor: profileActor, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map([
+    ["profile-1", { role: "contractor", openclawIdAccountIds: ["acct-1"] }],
+  ]);
+  const text = await noteText(roleConfig);
+  expect(text).toContain(ownerTools);
+  expect(text).toContain(notOwner);
+  expect(text).not.toContain(unverified);
 });
