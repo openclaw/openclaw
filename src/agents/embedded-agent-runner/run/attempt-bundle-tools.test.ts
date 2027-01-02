@@ -675,10 +675,14 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
 
   it.each([
     ["no limit", undefined, [], ["exec", "message", "write", "notes", "web_search"]],
-    ["a limit", ["exec"], ["exec"], ["exec"]],
-    ["a limit with a forced reply tool", ["exec"], ["exec", "message"], ["exec", "message"]],
-    ["a limit to a plugin", ["notebook"], ["notes"], ["notes"]],
-    ["a limit that keeps web search", ["web_search"], [], ["web_search"]],
+    ["a limit", ["exec"], ["exec"], ["exec", "web_search"]],
+    [
+      "a limit with a forced reply tool",
+      ["exec"],
+      ["exec", "message"],
+      ["exec", "message", "web_search"],
+    ],
+    ["a limit to a plugin", ["notebook"], ["notes"], ["notes", "web_search"]],
   ])("keeps built-in tools for the next turn within %s", async (_case, hook, live, expected) => {
     const core = [
       ...["exec", "message", "write"].map((name) => createStubTool(name)),
@@ -697,6 +701,18 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     }
     result.settleSessionEventTools(result.uncompactedEffectiveTools);
     expect(names).toEqual(["exec", "message", "write", "notes", "web_search"]);
+  });
+
+  it("limits a web search function tool like any other tool for the next turn", async () => {
+    const input = createInput([], [createStubTool("exec"), createStubTool("web_search")]);
+    const names = input.preparedToolBase.sessionEventToolNamesRef as string[];
+    names.push("exec", "web_search");
+    const result = await prepare(input);
+    result.settleSessionEventTools(
+      result.uncompactedEffectiveTools.filter((tool) => tool.name === "exec"),
+      ["exec"],
+    );
+    expect(names).toEqual(["exec"]);
   });
 
   it("keeps language server tools for the next turn within its limit", async () => {

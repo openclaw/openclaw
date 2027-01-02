@@ -472,8 +472,11 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         }).map(({ name }) => name),
       );
       const coreNames = coreGrant
-        .map(({ name }) => name)
-        .filter((name) => allowed.has(name) || callableNames.has(name));
+        .filter(
+          ({ name, source }) =>
+            allowed.has(name) || callableNames.has(name) || (name === "web_search" && !source),
+        )
+        .map(({ name }) => name);
       const bundledNames = [
         ...callable.filter(
           (tool) => bundledToolNames.has(tool.name) && isAgentToolExecutionAvailable(tool),
