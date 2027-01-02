@@ -1588,3 +1588,21 @@ it.each(["core TTS", "auto delivery"] as const)(
     expect(output.flatMap((reply) => reply.mediaUrls ?? [])).toEqual([recording, narration]);
   },
 );
+
+it("keeps a committed media-only reply's transcript mirror on its carried replacement", () => {
+  const report = "/tmp/report.png";
+  const mirror = {
+    sessionKey: "agent:main",
+    transcriptOwner: true,
+    mediaUrls: [report],
+    idempotencyKey: "report-send",
+  };
+  const source = setReplyPayloadMetadata(
+    { mediaUrl: report, mediaUrls: [report] },
+    { sourceReplyTranscriptMirror: mirror },
+  );
+  const output = pending({ toolMediaUrls: [report] }).merge({ payloads: [source] }) ?? [];
+  expect(output).toHaveLength(1);
+  expect(output[0]?.mediaUrls).toEqual([report]);
+  expect(getReplyPayloadMetadata(output[0]!)?.sourceReplyTranscriptMirror).toEqual(mirror);
+});

@@ -24,6 +24,7 @@ import {
   hasAssistantVisibleReply,
   readPendingToolMediaReply,
   restorePendingToolMediaReply,
+  selectConsumedPendingToolMedia,
 } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import type {
   AssistantStreamData,
@@ -429,7 +430,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   const emitBlockReply: EmbeddedAgentSubscribeContext["emitBlockReply"] = (payload, options) => {
     flushAssistantStream();
     const withAssistantDirectives = consumePendingAssistantReplyDirectivesIntoReply(state, payload);
-    const pendingToolMedia =
+    const pendingSnapshot =
       payload.isReasoning || options?.consumePendingToolMedia === false
         ? null
         : readPendingToolMediaReply(state);
@@ -439,6 +440,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         : consumePendingToolMediaIntoReply(state, withAssistantDirectives, {
             selectedOnly: options?.consumeSelectedToolMediaOnly === true,
           });
+    const pendingToolMedia = selectConsumedPendingToolMedia(pendingSnapshot, state);
     const sentMediaUrls = new Set(state.messagingToolSentMediaUrls.map((url) => url.trim()));
     const autoDeliveryMediaUrls =
       params.sourceReplyDeliveryMode === "message_tool_only"

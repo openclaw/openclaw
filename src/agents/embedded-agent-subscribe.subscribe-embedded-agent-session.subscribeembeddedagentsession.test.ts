@@ -874,3 +874,50 @@ it.each(Object.entries(documents))(
     }
   },
 );
+
+it("does not mark pending media delivered by a pre-tool voice narration that names no file", async () => {
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    blockReplyBreak: "message_end",
+    internalEvents: [completion("subagent", "/tmp/a.png"), completion("subagent", "/tmp/b.png")],
+    isYieldDetected: () => false,
+  });
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({
+    type: "message_end",
+    message: {
+      ...textAssistant("[[audio_as_voice]]Reading both files now."),
+      stopReason: "toolUse",
+    },
+  });
+  await subscription.waitForPendingEvents();
+  expect(onBlockReply).toHaveBeenCalledTimes(1);
+  expect(subscription.hasToolMediaBlockReply()).toBe(false);
+  expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+});
+
+it("still flushes pending media after a rejected pre-tool voice narration that names no file", async () => {
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    blockReplyBreak: "message_end",
+    internalEvents: [completion("subagent", "/tmp/a.png"), completion("subagent", "/tmp/b.png")],
+    isYieldDetected: () => false,
+  });
+  onBlockReply.mockRejectedValueOnce(new Error("narration send failed"));
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({
+    type: "message_end",
+    message: {
+      ...textAssistant("[[audio_as_voice]]Reading both files now."),
+      stopReason: "toolUse",
+    },
+  });
+  await subscription.waitForPendingEvents();
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({ type: "message_end", message: { ...textAssistant(""), stopReason: "stop" } });
+  emit({ type: "agent_end" });
+  await subscription.waitForPendingEvents();
+  expect(
+    onBlockReply.mock.calls.flatMap(([payload]) =>
+      payload.mediaUrls?.length ? [payload.mediaUrls] : [],
+    ),
+  ).toEqual([["/tmp/a.png", "/tmp/b.png"]]);
+});

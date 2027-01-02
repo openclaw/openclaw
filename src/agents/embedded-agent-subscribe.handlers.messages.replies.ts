@@ -236,3 +236,45 @@ export function resolveManagedStreamMediaUrls(
     mediaUrls.filter((url) => state.pendingToolMediaTrustByUrl.get(url.trim()) === true),
   );
 }
+
+/** The part of a pending snapshot that a reply consumed, read back from the state after consumption. */
+export function selectConsumedPendingToolMedia(
+  before: BlockReplyPayload | null,
+  state: PendingToolMediaState,
+): BlockReplyPayload | null {
+  if (!before) {
+    return null;
+  }
+  const remaining = new Set(state.pendingToolMediaUrls);
+  const urls = before.mediaUrls ?? [];
+  const consumed = urls.flatMap((url, index) =>
+    remaining.has(url) ? [] : [{ url, attachment: before.attachments?.[index] }],
+  );
+  const voiceFlagConsumed = before.audioAsVoice === true && !state.pendingToolAudioAsVoice;
+  if (consumed.length === 0 && !voiceFlagConsumed) {
+    return null;
+  }
+  if (consumed.length === urls.length && (voiceFlagConsumed || !before.audioAsVoice)) {
+    return before;
+  }
+  const mediaUrls = consumed.map((entry) => entry.url);
+  const voiceUrls = (getReplyPayloadMetadata(before)?.toolVoiceMediaUrls ?? []).filter((url) =>
+    mediaUrls.includes(url),
+  );
+  const attachments = before.attachments
+    ? consumed.map((entry) => entry.attachment ?? {})
+    : undefined;
+  const trusted =
+    mediaUrls.length > 0 &&
+    (before.trustedLocalMedia === true ||
+      Boolean(attachments?.every((attachment) => attachment.trustedLocalMedia === true)));
+  const selected: BlockReplyPayload = {
+    mediaUrls: mediaUrls.length ? mediaUrls : undefined,
+    attachments,
+    audioAsVoice: voiceFlagConsumed || voiceUrls.length > 0 || undefined,
+    ...(trusted ? { trustedLocalMedia: true } : {}),
+  };
+  return voiceUrls.length
+    ? setReplyPayloadMetadata(selected, { toolVoiceMediaUrls: voiceUrls })
+    : selected;
+}

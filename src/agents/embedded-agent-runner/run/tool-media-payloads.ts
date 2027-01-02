@@ -516,6 +516,7 @@ function mergeToolMediaBatches(
   const retained = (payload: ReplyPayload, index: number) =>
     !eligible.includes(index) ||
     hasReplyPayloadContent(payload, { extraContent: payload.audioAsVoice });
+  const mirrored = new Set<number>();
   for (const { index, payload } of appended) {
     const owner = base[index];
     const authored = new Set(
@@ -523,11 +524,26 @@ function mergeToolMediaBatches(
         normalizeMediaReferenceForComparison(url),
       ),
     );
+    const carriesAuthored = urlsFor(payload).some((url) =>
+      authored.has(normalizeMediaReferenceForComparison(url)),
+    );
+    const ownerMirror = payloads[index]
+      ? getReplyPayloadMetadata(payloads[index])?.sourceReplyTranscriptMirror
+      : undefined;
+    if (
+      ownerMirror &&
+      carriesAuthored &&
+      !mirrored.has(index) &&
+      !(owner && retained(owner, index))
+    ) {
+      mirrored.add(index);
+      setReplyPayloadMetadata(payload, { sourceReplyTranscriptMirror: ownerMirror });
+    }
     if (
       owner &&
       retained(owner, index) &&
       urlsFor(owner).length &&
-      !urlsFor(payload).some((url) => authored.has(normalizeMediaReferenceForComparison(url))) &&
+      !carriesAuthored &&
       getReplyPayloadMetadata(payload)
     ) {
       setReplyPayloadMetadata(payload, {
