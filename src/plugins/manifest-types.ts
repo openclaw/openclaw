@@ -45,7 +45,6 @@ export type PluginBundleFormat = "agent" | "codex" | "claude" | "cursor";
 
 export type PluginDiagnosticCode =
   | "backup-resource-declaration-invalid"
-  | "bundle-manifest-invalid"
   | "channel-setup-failure"
   | "configured-plugin-path-inspection-failed"
   | "configured-plugin-path-unavailable"
@@ -54,6 +53,7 @@ export type PluginDiagnosticCode =
   | "plugin-discovery-inspection-failed"
   | "plugin-install-path-missing"
   | "plugin-manifest-inspection-failed"
+  | "plugin-manifest-invalid"
   | "plugin-state-migration"
   | "plugin-source-snapshot-invalid"
   | "plugin-verification"

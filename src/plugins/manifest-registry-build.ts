@@ -305,9 +305,9 @@ export function buildPluginManifestRegistry(
         pluginId: candidate.diagnosticIdHint ?? candidate.idHint,
         message: manifestRes.error,
         source: manifestRes.manifestPath,
-        ...("diagnosticCode" in manifestRes && manifestRes.diagnosticCode
-          ? { code: manifestRes.diagnosticCode }
-          : {}),
+        code:
+          ("diagnosticCode" in manifestRes && manifestRes.diagnosticCode) ||
+          "plugin-manifest-invalid",
       });
       continue;
     }

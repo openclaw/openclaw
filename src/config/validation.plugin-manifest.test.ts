@@ -9,14 +9,29 @@ const makeTempDir = usePluginTempDir(afterEach, "openclaw-bundle-validation");
 
 async function validateWithInvalidManifest(
   enabled: boolean,
-  options: { manifest?: string; loadPath?: boolean; channels?: Record<string, unknown> } = {},
+  options: {
+    manifest?: string;
+    native?: boolean;
+    loadPath?: boolean;
+    channels?: Record<string, unknown>;
+  } = {},
 ) {
   const root = makeTempDir();
   const env = { HOME: root, OPENCLAW_STATE_DIR: root, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" };
   const installPath = path.join(root, "extensions", "managed-bundle");
-  const manifestPath = path.join(installPath, ".cursor-plugin", "plugin.json");
+  const manifestPath = path.join(
+    installPath,
+    options.native ? "openclaw.plugin.json" : path.join(".cursor-plugin", "plugin.json"),
+  );
   mkdirSafeDir(path.dirname(manifestPath));
   fs.writeFileSync(manifestPath, options.manifest ?? "");
+  if (options.native) {
+    fs.writeFileSync(
+      path.join(installPath, "package.json"),
+      JSON.stringify({ name: "notes", openclaw: { extensions: ["./index.js"] } }),
+    );
+    fs.writeFileSync(path.join(installPath, "index.js"), "export default {};\n");
+  }
 
   const result = await validateConfigObjectWithPluginsAsync(
     {
@@ -34,7 +49,11 @@ async function validateWithInvalidManifest(
           config,
           env,
           installRecords: {
-            notes: { source: "clawhub", clawhubFamily: "bundle-plugin", installPath },
+            notes: {
+              source: "clawhub",
+              clawhubFamily: options.native ? "code-plugin" : "bundle-plugin",
+              installPath,
+            },
           },
         }),
         installedPluginRecordIds: new Set(["notes"]),
@@ -49,8 +68,10 @@ it.each([
   ["empty and disabled", false, {}],
   ["empty and also in plugins.load.paths", true, { loadPath: true }],
   ["not an object", true, { manifest: "[]" }],
+  ["empty in a native plugin", true, { native: true }],
+  ["empty in a disabled native plugin", false, { native: true }],
 ] as const)(
-  "warns about an installed bundle manifest that is %s and keeps its settings",
+  "warns about an installed plugin manifest that is %s and keeps its settings",
   async (_case, enabled, options) => {
     const { result, manifestPath } = await validateWithInvalidManifest(enabled, options);
     if (!result.ok) {
@@ -65,7 +86,7 @@ it.each([
   },
 );
 
-it("still rejects an unrelated unknown channel when an installed bundle manifest is empty", async () => {
+it("still rejects an unrelated unknown channel when an installed plugin manifest is empty", async () => {
   const { result } = await validateWithInvalidManifest(true, {
     channels: { "missing-channel": { enabled: true } },
   });

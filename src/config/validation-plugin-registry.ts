@@ -79,13 +79,13 @@ export function createPluginRegistryConfigValidator(params: {
           ? "plugins.load.paths"
           : (explicitPath ?? "plugins");
       const pluginLabel = diagnostic.pluginId ? `plugin ${diagnostic.pluginId}` : "plugin";
-      const invalidBundle = diagnostic.code === "bundle-manifest-invalid";
-      const source = invalidBundle ? ` (${diagnostic.source})` : "";
+      const invalidManifest = diagnostic.code === "plugin-manifest-invalid";
+      const source = invalidManifest ? ` (${diagnostic.source})` : "";
       const issue = { path: issuePath, message: `${pluginLabel}: ${diagnostic.message}${source}` };
       const deferred =
         diagnostic.pluginId && params.deferredPluginIds.has(normalizePluginId(diagnostic.pluginId));
       (diagnostic.level === "error" &&
-      !invalidBundle &&
+      !invalidManifest &&
       (explicitPath || !diagnostic.pluginId) &&
       !deferred
         ? params.issues
