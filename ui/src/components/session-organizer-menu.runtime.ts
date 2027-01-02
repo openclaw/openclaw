@@ -101,76 +101,18 @@ function canPreviewSidebarPromotion(
   );
 }
 
-async function promoteFromMenu(
+async function runMenuFocusHandoff<T>(
   organizer: SessionOrganizer,
   session: SidebarRecentSession,
   scope: SidebarSessionMutationScope,
-  promote: typeof import("./session-organizer-archive.runtime.ts").promoteSession,
-  trigger?: HTMLElement | null,
-) {
-  const preview = canPreviewSidebarPromotion(organizer, session);
-  const doc = trigger?.ownerDocument;
-  if (!preview || !trigger || !doc || doc.activeElement !== trigger) {
-    return promote(organizer.deps, session, scope, preview);
-  }
-  const lifetime = new AbortController();
-  const cancel = () => lifetime.abort();
-  for (const event of ["pointerdown", "keydown", "focusin"]) {
-    listen(doc, event, cancel, { capture: true, signal: lifetime.signal });
-  }
-  const control = trigger.matches("[data-sidebar-session-menu]") ? "menu" : "link";
-  let replacement: HTMLElement | undefined;
-  let refused = false;
-  const restore = () => {
-    if (
-      refused &&
-      replacement?.isConnected &&
-      !lifetime.signal.aborted &&
-      !trigger.isConnected &&
-      doc.activeElement === doc.body &&
-      organizer.deps.sessionData.isSessionMutationScopeCurrent(scope)
-    ) {
-      replacement.focus({ preventScroll: true });
-    }
-  };
-  const mounted: NonNullable<SessionOrganizer["restorePromotionFocus"]> = (row, controls) => {
-    if (row.isChild && row.key === session.key && row.sessionId === session.sessionId) {
-      replacement = controls[control];
-      restore();
-    }
-  };
-  organizer.restorePromotionFocus = mounted;
-  try {
-    await promote(organizer.deps, session, scope, true, () => {
-      refused = true;
-      restore();
-    });
-    if (refused && !lifetime.signal.aborted && doc.defaultView) {
-      await new Promise<void>((resolve) => {
-        doc.defaultView?.requestAnimationFrame(() => resolve());
-      });
-    }
-  } finally {
-    cancel();
-    if (organizer.restorePromotionFocus === mounted) {
-      delete organizer.restorePromotionFocus;
-    }
-  }
-}
-
-async function moveToGroupFromMenu(
-  organizer: SessionOrganizer,
-  session: SidebarRecentSession,
-  category: string | null,
-  scope: SidebarSessionMutationScope,
-  assignCategory: typeof import("./session-organizer-operations.runtime.ts").assignSessionCategory,
-  trigger?: HTMLElement | null,
-) {
-  const unpin = category !== null && organizer.isPersonalSessionPin(session.key);
-  const doc = trigger?.ownerDocument;
-  if (!unpin || !trigger || !doc || !session.sessionId) {
-    return assignCategory(organizer.deps, session, category, scope, { unpinOnMove: unpin });
-  }
+  trigger: HTMLElement,
+  options: {
+    followMounted: boolean;
+    matches: (row: SidebarRecentSession) => boolean;
+    run: (onRefused: () => void) => Promise<T>;
+  },
+): Promise<T> {
+  const doc = trigger.ownerDocument;
   const lifetime = new AbortController();
   let restoring = false;
   const cancel = (event?: Event) => {
@@ -178,6 +120,7 @@ async function moveToGroupFromMenu(
       return;
     }
     if (
+      options.followMounted &&
       event?.type === "focusin" &&
       (event.target === trigger ||
         (event.target instanceof Element && event.target.closest('[role="menu"]') !== null))
@@ -190,7 +133,7 @@ async function moveToGroupFromMenu(
     listen(doc, event, cancel, { capture: true, signal: lifetime.signal });
   }
   const control = trigger.matches("[data-sidebar-session-menu]") ? "menu" : "link";
-  let previewTarget: HTMLElement | undefined;
+  let destination: HTMLElement | undefined;
   let replacement: HTMLElement | undefined;
   let refused = false;
   let focusedDestination = false;
@@ -213,14 +156,13 @@ async function moveToGroupFromMenu(
     }
     return doc.activeElement === target;
   };
-  const focusPreview = () => {
-    if (!refused && !focusedDestination && focusControl(previewTarget)) {
+  const applyFocus = () => {
+    if (refused) {
+      if (!restoredAfterRefusal && focusControl(replacement)) {
+        restoredAfterRefusal = true;
+      }
+    } else if (options.followMounted && !focusedDestination && focusControl(destination)) {
       focusedDestination = true;
-    }
-  };
-  const restore = () => {
-    if (refused && !restoredAfterRefusal && focusControl(replacement)) {
-      restoredAfterRefusal = true;
     }
   };
   const mounted: NonNullable<SessionOrganizer["restorePromotionFocus"]> = (row, controls) => {
@@ -228,59 +170,38 @@ async function moveToGroupFromMenu(
       return;
     }
     const candidate = controls[control];
-    if (candidate === trigger) {
+    if (candidate === trigger || !options.matches(row)) {
       return;
     }
-    if (refused) {
-      replacement = candidate;
-      restore();
-      return;
-    }
-    if (organizer.deps.pinnedMovePreview(row) || !organizer.isPersonalSessionPin(session.key)) {
-      previewTarget = candidate;
-      focusPreview();
-      if (!focusedDestination) {
-        queueMicrotask(() => {
-          focusPreview();
-          if (!focusedDestination && !refused && !lifetime.signal.aborted) {
-            doc.defaultView?.requestAnimationFrame(() => focusPreview());
-          }
-        });
+    if (
+      options.followMounted &&
+      !refused &&
+      (organizer.deps.pinnedMovePreview(row) || !organizer.isPersonalSessionPin(session.key))
+    ) {
+      destination = candidate;
+      applyFocus();
+      if (!focusedDestination && !lifetime.signal.aborted) {
+        doc.defaultView?.requestAnimationFrame(applyFocus);
       }
       return;
     }
     replacement = candidate;
-    restore();
+    applyFocus();
   };
   organizer.restorePromotionFocus = mounted;
   try {
-    const result = await assignCategory(organizer.deps, session, category, scope, {
-      unpinOnMove: unpin,
-      onRefused: () => {
-        refused = true;
-        restore();
-      },
+    const result = await options.run(() => {
+      refused = true;
+      applyFocus();
     });
-    const retryFocus = () => {
-      if (refused) {
-        restore();
-      } else {
-        focusPreview();
-      }
-    };
-    const needsFocusFrame = refused ? !restoredAfterRefusal : !focusedDestination;
-    if (needsFocusFrame && !lifetime.signal.aborted && doc.defaultView) {
+    const needsFrame = refused
+      ? !restoredAfterRefusal
+      : options.followMounted && !focusedDestination;
+    if (needsFrame && !lifetime.signal.aborted && doc.defaultView) {
       await new Promise<void>((resolve) => {
         doc.defaultView?.requestAnimationFrame(() => {
-          retryFocus();
-          if ((refused ? restoredAfterRefusal : focusedDestination) || lifetime.signal.aborted) {
-            resolve();
-            return;
-          }
-          doc.defaultView?.requestAnimationFrame(() => {
-            retryFocus();
-            resolve();
-          });
+          applyFocus();
+          resolve();
         });
       });
     }
@@ -291,6 +212,45 @@ async function moveToGroupFromMenu(
       delete organizer.restorePromotionFocus;
     }
   }
+}
+
+async function promoteFromMenu(
+  organizer: SessionOrganizer,
+  session: SidebarRecentSession,
+  scope: SidebarSessionMutationScope,
+  promote: typeof import("./session-organizer-archive.runtime.ts").promoteSession,
+  trigger?: HTMLElement | null,
+) {
+  const preview = canPreviewSidebarPromotion(organizer, session);
+  const doc = trigger?.ownerDocument;
+  if (!preview || !trigger || !doc || doc.activeElement !== trigger) {
+    return promote(organizer.deps, session, scope, preview);
+  }
+  return runMenuFocusHandoff(organizer, session, scope, trigger, {
+    followMounted: false,
+    matches: (row) => Boolean(row.isChild),
+    run: (onRefused) => promote(organizer.deps, session, scope, true, onRefused),
+  });
+}
+
+async function moveToGroupFromMenu(
+  organizer: SessionOrganizer,
+  session: SidebarRecentSession,
+  category: string | null,
+  scope: SidebarSessionMutationScope,
+  assignCategory: typeof import("./session-organizer-operations.runtime.ts").assignSessionCategory,
+  trigger?: HTMLElement | null,
+) {
+  const unpin = category !== null && organizer.isPersonalSessionPin(session.key);
+  if (!unpin || !trigger?.ownerDocument || !session.sessionId) {
+    return assignCategory(organizer.deps, session, category, scope, { unpinOnMove: unpin });
+  }
+  return runMenuFocusHandoff(organizer, session, scope, trigger, {
+    followMounted: true,
+    matches: () => true,
+    run: (onRefused) =>
+      assignCategory(organizer.deps, session, category, scope, { unpinOnMove: unpin, onRefused }),
+  });
 }
 
 export async function runSessionAction(

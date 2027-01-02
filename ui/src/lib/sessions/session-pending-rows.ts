@@ -273,9 +273,23 @@ export function createOptimisticRowPatches<T>(
   return {
     prepare,
     owns,
-    read(identity: string): { readonly next: T } | undefined {
+    read(
+      identity: string,
+    ): { readonly next: T; readonly sessionId: string | undefined } | undefined {
       const current = pending.get(identity);
       return current && current.isCurrent?.() !== false ? current : undefined;
+    },
+    update(identity: string, nextValue: (current: T) => T): boolean {
+      const current = pending.get(identity);
+      if (!current || current.isCurrent?.() === false) {
+        return false;
+      }
+      const next = nextValue(current.next);
+      if (next === current.next) {
+        return false;
+      }
+      current.next = next;
+      return true;
     },
     observe(row: GatewaySessionRow, names: readonly string[], identity: string | null): void {
       const current = identity ? pending.get(identity) : undefined;
@@ -345,6 +359,59 @@ export function createOptimisticRowField<
     write: (row, next) => (row[field] === next ? row : host.copyRow(row, { [field]: next })),
     observe: (previous, row, names) => (names.includes(field) ? row[field] : previous),
   });
+}
+
+export function createOptimisticCategoryPatches(host: PendingRowCopyHost) {
+  const patches = createOptimisticRowPatches<{
+    category: string | undefined;
+    pinnedMove: boolean;
+  }>(host, {
+    read: (row) => ({ category: row?.category, pinnedMove: false }),
+    canonical: (_previous, next) => ({ category: next.category, pinnedMove: false }),
+    write: (row, next) =>
+      row.category === next.category ? row : host.copyRow(row, { category: next.category }),
+    observe: (previous, row, names) =>
+      names.includes("category") ? { ...previous, category: row.category } : previous,
+  });
+  return {
+    ...patches,
+    start(target: PendingRowTarget, category: string | undefined, pinnedMove: boolean) {
+      const token = patches.prepare(() => ({ category, pinnedMove }))(target);
+      if (token && pinnedMove) {
+        host.notifyPendingChange();
+      }
+      return token;
+    },
+    settle(
+      target: PendingRowPresentationTarget,
+      token: symbol,
+      completed: boolean,
+      publishOutcome: boolean,
+    ) {
+      const wasPinnedMove =
+        patches.owns(target, token) && patches.read(target.identity)?.next.pinnedMove === true;
+      patches.settle(target, token, completed, publishOutcome);
+      if (wasPinnedMove && publishOutcome) {
+        host.notifyPendingChange();
+      }
+    },
+    retirePinnedMove(identity: string) {
+      if (
+        patches.update(identity, (next) =>
+          next.pinnedMove ? { ...next, pinnedMove: false } : next,
+        )
+      ) {
+        host.notifyPendingChange();
+      }
+    },
+    facts: () =>
+      patches.current().flatMap(([identity, next]) => {
+        if (!next.pinnedMove) {
+          return [];
+        }
+        return [`pin-move\0${identity}\0${patches.read(identity)?.sessionId ?? ""}`];
+      }),
+  };
 }
 
 export function createOptimisticPinPatches(host: PendingRowCopyHost) {

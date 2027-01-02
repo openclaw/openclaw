@@ -677,8 +677,12 @@ export class SidebarSessionProjection {
         pinnedKeys.size > 0
           ? input.rows.filter(
               (row) =>
-                previewedPinMove(row) ||
-                !isListedInPinnedSection(row, pinnedKeys, input.pinTime ?? Date.now()),
+                !isListedInPinnedSection(
+                  row,
+                  pinnedKeys,
+                  input.pinTime ?? Date.now(),
+                  pinnedMovePreview,
+                ),
             )
           : input.rows,
         input,

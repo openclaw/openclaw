@@ -25,6 +25,7 @@ import { withSessionMutationOperations } from "./session-mutation-operations.ts"
 import type { SessionMutationsHost } from "./session-mutations-host.ts";
 import {
   capturePendingRowReplacement,
+  createOptimisticCategoryPatches,
   createOptimisticRowField,
   createOptimisticPinPatches,
   createOptimisticSettingsPatches,
@@ -73,12 +74,11 @@ export function createSessionMutations(host: SessionMutationsHost) {
   const patchRowLocal = createSessionRowLocalPatch(host);
 
   const optimisticPins = createOptimisticPinPatches(host);
-  const optimisticCategories = createOptimisticRowField(host, "category");
+  const optimisticCategories = createOptimisticCategoryPatches(host);
   const metadataFields = {
     label: createOptimisticRowField(host, "label"),
     icon: createOptimisticRowField(host, "icon"),
     color: createOptimisticRowField(host, "color"),
-    category: optimisticCategories,
   };
   const optimisticSnooze = createOptimisticRowField(host, "snoozedUntil");
   const involvement = createOptimisticRowField(host, "hiddenFromInvolvingMe");
@@ -93,6 +93,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     >
   > = [
     optimisticPins,
+    optimisticCategories,
     involvement,
     optimisticUnread,
     optimisticSnooze,
@@ -217,7 +218,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     let snoozePatchToken: symbol | null = null;
     let unreadPatchToken: symbol | null = null;
     let categoryPatchToken: symbol | null = null;
-    const displayClaims: Array<readonly [typeof optimisticCategories, symbol | null]> = [];
+    const displayClaims: Array<readonly [typeof metadataFields.label, symbol | null]> = [];
     const startOptimisticPatch = () => {
       if (displayClaims.length === 0 && pendingTarget) {
         for (const field of ["label", "icon", "color"] as const) {
@@ -231,9 +232,13 @@ export function createSessionMutations(host: SessionMutationsHost) {
         }
       }
       if (patchParams.category !== undefined && !categoryPatchToken && pendingTarget) {
-        categoryPatchToken = optimisticCategories.prepare(
-          () => patchParams.category?.trim() || undefined,
-        )(pendingTarget);
+        categoryPatchToken = optimisticCategories.start(
+          pendingTarget,
+          patchParams.category?.trim() || undefined,
+          Boolean(
+            options.previewPinnedMove && options.expectedSessionId === pendingTarget.sessionId,
+          ),
+        );
       }
       if (patchParams.snoozedUntil !== undefined && !snoozePatchToken && pendingTarget) {
         snoozePatchToken = optimisticSnooze.prepare(() => patchParams.snoozedUntil ?? undefined)(
@@ -344,11 +349,17 @@ export function createSessionMutations(host: SessionMutationsHost) {
             }),
           releaseUncertainCategory() {
             if (categoryPatchToken && pendingTarget) {
+              const wasPinnedMove =
+                optimisticCategories.owns(pendingTarget, categoryPatchToken) &&
+                optimisticCategories.read(pendingTarget.identity)?.next.pinnedMove === true;
               optimisticCategories.settle(pendingTarget, categoryPatchToken, false, false);
               categoryPatchToken = null;
               if (pinPatchToken) {
                 optimisticPins.settle(pendingTarget, pinPatchToken, false, false);
                 pinPatchToken = null;
+              }
+              if (wasPinnedMove) {
+                host.notifyPendingChange();
               }
             }
           },
@@ -383,6 +394,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     const deferred = deferSessionPatch(
       host,
       metadataFields,
+      optimisticCategories,
       optimisticArchive,
       patchNow,
       key,
@@ -498,7 +510,16 @@ export function createSessionMutations(host: SessionMutationsHost) {
       this: void,
       row: Pick<GatewaySessionRow, "key" | "agentId" | "sessionId">,
     ) {
-      return placement.pinnedMoves?.preview(row) ?? false;
+      if (!optimisticCategories.hasPending() || !row.sessionId) {
+        return false;
+      }
+      const conversation = resolvePendingConversation(
+        host.snapshot(),
+        row.key,
+        row.agentId ?? undefined,
+      );
+      const current = conversation ? optimisticCategories.read(conversation.identity) : undefined;
+      return Boolean(current?.next.pinnedMove && current.sessionId === row.sessionId);
     },
     hasPendingCategoryPatch(
       this: void,
@@ -515,7 +536,13 @@ export function createSessionMutations(host: SessionMutationsHost) {
       return Boolean(conversation && optimisticCategories.hasPending(conversation.identity));
     },
     retirePinnedMovePreview(this: void, key: string, agentId?: string | null) {
-      placement.pinnedMoves?.retire(key, agentId);
+      if (!optimisticCategories.hasPending()) {
+        return;
+      }
+      const conversation = resolvePendingConversation(host.snapshot(), key, agentId ?? undefined);
+      if (conversation) {
+        optimisticCategories.retirePinnedMove(conversation.identity);
+      }
     },
     settingsPreview(this: void, key: string, agentId?: string) {
       const conversation = resolvePendingConversation(host.snapshot(), key, agentId);
@@ -610,7 +637,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
         .map(([identity, next]) => `optimistic\0${identity}\0${String(next.archived)}`),
       ...[...preparedWorkSessionKeys].map((key) => `prepared\0${key}`),
       ...(placement.roots?.facts() ?? []),
-      ...(placement.pinnedMoves?.facts() ?? []),
+      ...optimisticCategories.facts(),
     ],
     settlePrepared(result: SessionsListResult | null) {
       for (const row of result?.sessions ?? []) {

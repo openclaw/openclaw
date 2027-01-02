@@ -666,12 +666,21 @@ export function canWriteSidebarGroups(host: {
   }).allowed;
 }
 
+function isPinnedForSidebarPlacement(
+  row: SidebarRecentSession,
+  now: number,
+  isMovePreviewed?: (row: Pick<GatewaySessionRow, "key" | "agentId" | "sessionId">) => boolean,
+): boolean {
+  return isVisibleSavedPin(row, now) && !(isMovePreviewed?.(row) && row.offPageRoot !== true);
+}
+
 export function isListedInPinnedSection(
   row: SidebarRecentSession,
   pinnedKeys: ReadonlySet<string>,
   now: number,
+  isMovePreviewed?: (row: Pick<GatewaySessionRow, "key" | "agentId" | "sessionId">) => boolean,
 ): boolean {
-  return pinnedKeys.has(row.key) && isVisibleSavedPin(row, now);
+  return pinnedKeys.has(row.key) && isPinnedForSidebarPlacement(row, now, isMovePreviewed);
 }
 
 export type SidebarPinZone = {
@@ -688,8 +697,9 @@ export function sidebarPinnedSessionRows(
   return zone.entries.flatMap((entry) => {
     const row =
       entry.type === "session" && !entry.rail ? zone.sessionRows.get(entry.key) : undefined;
-    const hiddenForMove = Boolean(row && isMovePreviewed?.(row) && row.offPageRoot !== true);
-    return row && isVisibleSavedPin(row, now) && !archiveVisibility?.(row.key) && !hiddenForMove
+    return row &&
+      isPinnedForSidebarPlacement(row, now, isMovePreviewed) &&
+      !archiveVisibility?.(row.key)
       ? [row]
       : [];
   });

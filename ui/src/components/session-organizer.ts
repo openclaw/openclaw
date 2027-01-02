@@ -576,14 +576,10 @@ export class SessionOrganizer {
         this.setPersonalSessionPin(session.key, pinned);
       } else if (!session.snapshot) {
         const target = category ?? null;
-        const repeat =
-          this.deps.pinnedMovePreview(session) && (session.category ?? null) === target;
+        const previewing = this.deps.pinnedMovePreview(session);
+        const repeat = previewing && (session.category ?? null) === target;
         if (!repeat) {
-          void this.assignSessionCategory(
-            session,
-            target,
-            fromPinned || this.isPersonalSessionPin(session.key),
-          );
+          void this.assignSessionCategory(session, target, fromPinned || previewing);
         }
       }
     }

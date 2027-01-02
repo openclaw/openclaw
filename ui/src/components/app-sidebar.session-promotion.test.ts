@@ -102,7 +102,15 @@ async function mountFamily(
       family.child = {
         ...child,
         ...(typeof params.sidebarRoot === "boolean" ? { sidebarRoot: params.sidebarRoot } : {}),
-        category: typeof params.category === "string" ? params.category : undefined,
+        ...(params.category !== undefined
+          ? { category: typeof params.category === "string" ? params.category : undefined }
+          : {}),
+        ...(params.snoozedUntil !== undefined
+          ? {
+              snoozedUntil:
+                typeof params.snoozedUntil === "number" ? params.snoozedUntil : undefined,
+            }
+          : {}),
         updatedAt: (child.updatedAt ?? 1) + 1,
       };
       return { ok: true, key: child.key, path: "", entry: { ...family.child } };
@@ -537,4 +545,54 @@ it("captures only settled placement while a pinned move previews its destination
   await sidebar.updateComplete;
   expect(pinned()).toEqual([neighbour.key]);
   expect(places()).toEqual([key]);
+});
+
+it("keeps a snoozed chat's saved pin slot when dragged between groups under All", async () => {
+  const { sidebar, sessions, family, neighbour } = await mountFamily({
+    neighbour: true,
+    research: true,
+  });
+  const key = family.child.key;
+  const pin = `session:${key}`;
+  const neighbourPin = `session:${neighbour.key}`;
+  const pinnedKeys = () =>
+    [
+      ...sidebar.querySelectorAll<HTMLElement>(
+        '[data-session-section="pinned"] .sidebar-recent-session',
+      ),
+    ].map(({ dataset }) => dataset.sessionKey);
+  const inSection = (section: string) =>
+    sidebar.querySelector<HTMLElement>(
+      `[data-session-section="${section}"] [data-session-key="${key}"]`,
+    );
+
+  sidebar.onUpdateSidebarEntries = (entries) => {
+    sidebar.sidebarEntries = entries;
+  };
+  sidebar.setSessionsEmptyGroupsMode("never");
+  await sessions.patch(key, {
+    sidebarRoot: true,
+    category: "Research",
+    snoozedUntil: Date.now() + 60 * 60 * 1000,
+  });
+  sidebar.sidebarEntries = [neighbourPin, pin];
+  sidebar.sessionsStatusFilter = "all";
+  await sidebar.updateComplete;
+  expect(pinnedKeys()).toEqual([neighbour.key]);
+  expect(inSection("category:Research")).not.toBeNull();
+
+  const transfer = createDataTransferStub();
+  drag(inSection("category:Research")!, "dragstart", transfer);
+  const target = sidebar.querySelector<HTMLElement>('[data-session-section="category:Projects"]')!;
+  drag(target, "dragover", transfer);
+  drag(target, "drop", transfer);
+  await expect.poll(() => inSection("category:Projects")).not.toBeNull();
+  await sidebar.updateComplete;
+  expect(sidebar.sidebarEntries).toEqual([neighbourPin, pin]);
+
+  await sessions.patch(key, { snoozedUntil: null });
+  await sidebar.updateComplete;
+  expect(sidebar.sidebarEntries).toEqual([neighbourPin, pin]);
+  expect(pinnedKeys()).toEqual([neighbour.key, key]);
+  expect(inSection("category:Projects")).toBeNull();
 });

@@ -183,7 +183,7 @@ describe("session category mutations", () => {
     ).toBe(false);
     h.replies[0]!.reject(new Error("answer lost"));
     await expect(pending).rejects.toThrow("Couldn’t move the session. Try again. answer lost");
-    expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(true);
+    expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(false);
     h.categoryEvent("Gamma", 9);
     expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(false);
     expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);

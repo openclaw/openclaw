@@ -221,6 +221,7 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
     const host = params.host;
     const zone = host.sidebarZone();
     const sessions = host.sessionDataContext?.sessions;
+    void sessions?.sidebarFactsRevision;
     const gatewayTime = host.gatewayPinTime;
     const now = gatewayTime ?? Date.now();
     const hasSnoozedPins =

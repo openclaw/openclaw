@@ -368,7 +368,7 @@ export function memoizedSidebarSections(
           rows: [],
         };
         for (const row of rows) {
-          if (isListedInPinnedSection(row, pinnedKeys, pinTime) && !pinnedMovePreview?.(row)) {
+          if (isListedInPinnedSection(row, pinnedKeys, pinTime, pinnedMovePreview)) {
             continue;
           }
           const agentId = host.sessionNavigationAgentId(row);
