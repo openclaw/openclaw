@@ -15,6 +15,11 @@ import {
 } from "../../scripts/release-qualification-coverage.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
+import {
+  evaluateWorkflow,
+  readReleaseChecksWorkflow,
+  readWorkflow,
+} from "./ci-workflow.test-support.js";
 import { runCollector } from "./full-release-validation-state.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -206,18 +211,52 @@ console.log(response);
     },
   );
 
-  it.each(["skipped", "duplicate"])(
-    "rejects a successful parent whose mandatory gate is %s",
-    (failure) => {
-      const passed = { name: "Required matrix gate", status: "completed", conclusion: "success" };
-      const jobs =
-        failure === "duplicate" ? [passed, passed] : [{ ...passed, conclusion: failure }];
-      expect(() => validateQualificationJobs(jobs, [passed.name])).toThrow(
-        "required job did not succeed",
-      );
-      expect(() => validateQualificationJobs([passed], [passed.name])).not.toThrow();
-    },
-  );
+  it("requires each Node UI shard and its plugin overflow owner even with a green summary", () => {
+    const release = readReleaseChecksWorkflow().jobs;
+    const runtime = readWorkflow(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml").jobs
+      .validate_repo_e2e_runtime;
+    const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml").jobs.test;
+    const suites: { name: string }[] = JSON.parse(runtime.with.suites);
+    const template = [release.live_repo_e2e_release_checks.name, runtime.name, repo.name].join(
+      " / ",
+    );
+    const matrixJobs = suites.map((matrix) =>
+      template.replaceAll(/\$\{\{.*?\}\}/gu, (expression) =>
+        String(evaluateWorkflow(expression, { inputs: { test_runtime: "node" }, matrix })),
+      ),
+    );
+    expect(matrixJobs).toHaveLength(5);
+    const passed = [release.summary.name, ...matrixJobs].map((name) => ({
+      name,
+      status: "completed",
+      conclusion: "success",
+    }));
+    const requiredJobs = (release_profile: string, run_release_soak: string) =>
+      resolveQualificationCoverage(policy, {
+        ...inputs,
+        release_profile,
+        run_release_soak,
+      }).children.find((child) => child.key === "releaseChecksIndependent")!.requiredJobs;
+    const required = requiredJobs("stable", "false");
+    expect(requiredJobs("full", "false")).toEqual(required);
+    expect(requiredJobs("beta", "true")).toEqual(required);
+    const beta = requiredJobs("beta", "false");
+    expect(beta).toEqual([release.summary.name]);
+    validateQualificationJobs([passed[0]], beta);
+    validateQualificationJobs(passed, required);
+    for (const job of passed) {
+      const others = passed.filter((entry) => entry !== job);
+      for (const jobs of [
+        others,
+        [...others, { ...job, conclusion: "skipped" }],
+        [...passed, job],
+      ]) {
+        expect(() => validateQualificationJobs(jobs, required)).toThrow(
+          `required job did not succeed exactly once: ${job.name}`,
+        );
+      }
+    }
+  });
 
   it.each<Record<string, string>>([
     { rerun_group: "ci" },

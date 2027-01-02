@@ -57,6 +57,11 @@
       "dispatchName": "Dispatch release checks independent phase",
       "suffix": "-release-checks-independent",
       "requiredJobs": [
+        "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 1/4)",
+        "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 2/4)",
+        "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 3/4)",
+        "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 4/4)",
+        "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (Agent plugin Gateway)",
         "Verify release checks"
       ]
     },
