@@ -631,6 +631,7 @@ async function agentViaGatewayCommand(
     sessionId: opts.sessionId,
     sessionKey,
     createSessionIfMissing: deferSessionId || undefined,
+    acceptedSessionId: runContext.requestSent ? runContext.accepted?.sessionId : undefined,
     thinking: opts.thinking,
     deliver: Boolean(opts.deliver),
     channel,

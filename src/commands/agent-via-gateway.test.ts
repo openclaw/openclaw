@@ -942,6 +942,27 @@ it.each([1000, 1005, 1006, 1012])(
   },
 );
 
+it("names the chat session of an accepted message when it resends", async () => {
+  vi.useFakeTimers();
+  callGateway.mockImplementationOnce(async (request: { onAccepted?: (value: unknown) => void }) => {
+    request.onAccepted?.({
+      status: "accepted",
+      runId: "idem-1",
+      sessionKey: "agent:main:restart",
+      sessionId: "first-session",
+    });
+    throw Object.assign(createGatewayNormalCloseError(), { code: 1012, requestDispatched: true });
+  });
+  callGateway.mockResolvedValueOnce(gatewaySuccessReply("saved reply"));
+
+  const run = runText({ sessionKey: "agent:main:restart" });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await run;
+
+  expect(gatewayParams(0).acceptedSessionId).toBeUndefined();
+  expect(gatewayParams(1).acceptedSessionId).toBe("first-session");
+});
+
 it("keeps waiting when the Gateway reports a turn stopped by its restart", async () => {
   vi.useFakeTimers();
   const stopped = { runId: "run-1", status: "timeout", summary: "aborted", stopReason: "restart" };

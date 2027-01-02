@@ -30,8 +30,8 @@ import { createAgentTurnIo } from "./io.js";
 async function route(
   cfg: OpenClawConfig,
   request: Parameters<typeof prepareAgentRequestRouting>[0]["request"],
+  respond = vi.fn(),
 ) {
-  const respond = vi.fn();
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
   const preflight = expectDefined(
     await prepareAgentRequestPreflight({
@@ -53,9 +53,52 @@ async function route(
     clearDedupe: vi.fn(),
     authorizeSession: async () => null,
   });
-  expect(respond).not.toHaveBeenCalled();
+  if (!request.acceptedSessionId) {
+    expect(respond).not.toHaveBeenCalled();
+  }
   return routing;
 }
+
+it.each([
+  { chat: "the same", sessionId: "first", runs: true },
+  { chat: "a replaced", sessionId: "second", runs: false },
+  { chat: "a deleted", sessionId: undefined, runs: false },
+])("resends an accepted message to $chat chat: $runs", async ({ sessionId, runs }) => {
+  await withOpenClawTestState({ label: "accepted-session" }, async (state) => {
+    const storePath = state.statePath("sessions.json");
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      session: { store: storePath },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    try {
+      const sessionKey = "agent:main:resend";
+      if (sessionId) {
+        await replaceSessionEntry(
+          { agentId: "main", storePath, sessionKey },
+          { sessionId, updatedAt: 1 },
+        );
+      }
+      const respond = vi.fn();
+      const routing = await route(
+        cfg,
+        { message: "hello", sessionKey, acceptedSessionId: "first", idempotencyKey: "resend" },
+        respond,
+      );
+      expect(Boolean(routing)).toBe(runs);
+      if (!runs) {
+        expect(respond).toHaveBeenCalledExactlyOnceWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("It was not run again.") }),
+        );
+      }
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+});
 
 it("checks access to a chat found by session ID before waking recovery", async () => {
   await withOpenClawTestState({ label: "session-id-recovery" }, async (state) => {
