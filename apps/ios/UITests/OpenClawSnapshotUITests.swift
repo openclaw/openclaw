@@ -1263,10 +1263,11 @@ extension OpenClawSnapshotUITests {
         let appearance = app.buttons["SettingsHub.Appearance"]
         XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         appearance.tap()
-        let light = app.buttons["Light"]
-        XCTAssertTrue(light.waitForExistence(timeout: 5))
-        light.tap()
-        XCTAssertTrue(light.isSelected)
+        let mode = app.descendants(matching: .any)["Appearance.ColorMode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 5))
+        mode.tap()
+        app.buttons["Light"].tap()
+        self.waitForValue("Light", of: mode)
         // The theme belongs to the person's profile, so there is nothing to choose without a connection.
         XCTAssertTrue(app.staticTexts["Appearance.Notice"].exists)
         self.attachScreenshot(named: "native-settings-appearance-offline")
@@ -1297,7 +1298,6 @@ extension OpenClawSnapshotUITests {
         // Relaunch without the screenshot appearance override to verify the saved preference.
         let relaunchedApp = try openOfflineSettings(appearance: nil)
         relaunchedApp.buttons["SettingsHub.Appearance"].tap()
-        XCTAssertTrue(relaunchedApp.buttons["Light"].waitForExistence(timeout: 5))
-        XCTAssertTrue(relaunchedApp.buttons["Light"].isSelected)
+        self.waitForValue("Light", of: relaunchedApp.descendants(matching: .any)["Appearance.ColorMode"])
     }
 }

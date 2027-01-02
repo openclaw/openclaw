@@ -453,7 +453,7 @@ struct ChatModelPickerPhoneTests {
         model.healthOK = true
         model.isLoading = true
         await model.fetchSessions(limit: 1)
-        #expect(model.composerInlineModelLabel == "gpt-5.6-sol")
+        #expect(model.composerInlineModelLabel == "GPT-5.6 Sol")
         #expect(model.isWaitingForComposerModelName)
 
         model.modelChoices = try await transport.listModels(agentID: "main")
@@ -467,6 +467,26 @@ struct ChatModelPickerPhoneTests {
         model.syncSelectedModel()
         #expect(!model.isWaitingForComposerModelName)
         #expect(model.composerInlineModelLabel == "unlisted")
+
+        let routed = OpenClawChatModelChoice(
+            modelID: "anthropic/claude-opus-4-1", name: "My Review Model", provider: "router",
+            manualSelectionAllowed: false, contextWindow: nil)
+        model.modelChoices = [routed]
+        unlisted.modelProvider = "claude-cli"
+        for (id, name) in [
+            ("claude-opus-4-1", "My Review Model"),
+            ("claude-opus-4-5", "Claude Opus 4.5"), ("gpt-4.1-mini", "GPT-4.1 Mini"),
+            ("gemini-2.5-pro", "Gemini 2.5 Pro"), ("gpt-oss-20b", "gpt-oss-20b"),
+            ("claude-sonnet-4-20250514", "claude-sonnet-4-20250514"), ("my-model-v2", "my-model-v2"),
+        ] {
+            unlisted.model = id
+            model.sessions = [unlisted]
+            model.syncSelectedModel()
+            #expect(model.composerInlineModelLabel == name)
+        }
+        model.modelChoices.append(.init(
+            modelID: "claude-opus-4-1", name: "claude-opus-4-1", provider: "anthropic", contextWindow: nil))
+        #expect(model.modelPickerCatalog().search("My Review").map(\.provider) == ["anthropic"])
     }
 
     @Test func `a new chat uses the picked catalog row when another provider has its ID`() async throws {

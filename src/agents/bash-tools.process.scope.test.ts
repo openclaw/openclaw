@@ -423,9 +423,7 @@ test("explains a pre-restart handle after the process registry is recreated", as
   const result = await restarted
     .createProcessTool()
     .execute("old-handle", { action: "poll", sessionId });
-  expect(getTextContent(result)).toContain(
-    "was started before the Gateway restarted and is no longer tracked",
-  );
+  expect(getTextContent(result)).toContain("may be incorrect or from before a Gateway restart");
   expect(getTextContent(result)).toContain("Use process list to find the original command");
   expect(getTextContent(result)).toContain("use its full ID with poll or log");
   expect(getTextContent(result)).toContain("Check saved output and external state before retrying");

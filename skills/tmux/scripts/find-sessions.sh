@@ -50,7 +50,7 @@ fi
 
 list_sessions() {
   local label="$1"; shift
-  local tmux_cmd=(tmux "$@")
+  local tmux_cmd=(tmux -u "$@")
 
   local session_format=$'#{session_name}\t#{session_attached}\t#{t:session_created}'
 

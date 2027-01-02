@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -25,6 +26,7 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import { recoverDetachedRestore } from "./restore-undo-recovery.js";
+import { findBlockingSkillLintError } from "./skill-lint.js";
 import {
   prepareSkillMutation,
   type ApplySkillMutation,
@@ -62,7 +64,11 @@ const ARCHIVE_DIR = ".archive";
 export const NEW_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const EXISTING_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,254}$/;
 
-function resolveSkillPaths(config: OpenClawConfig, agentId: string, name: string): SkillPaths {
+export function resolveSkillPaths(
+  config: OpenClawConfig,
+  agentId: string,
+  name: string,
+): SkillPaths {
   if (!EXISTING_SKILL_NAME_PATTERN.test(name)) {
     throw new WorkshopWriteError(
       `Invalid skill name "${name}": use lowercase letters, digits, or hyphens, starting with a letter or digit (e.g. "deploy-staging").`,
@@ -87,14 +93,128 @@ export function normalizeWorkshopFilePath(filePath: string | undefined): string 
   }
 }
 
+const DEFAULT_MAX_SKILL_MARKDOWN_BYTES = 48_000;
+
+function isMarkdownSkillFile(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return filePath === SKILL_FILE || lower.endsWith(".md") || lower.endsWith(".markdown");
+}
+
+function workshopSkillMarkdownByteLimit(config: OpenClawConfig): number {
+  return Math.max(
+    resolveSkillWorkshopConfig(config).maxSkillBytes,
+    DEFAULT_MAX_SKILL_MARKDOWN_BYTES,
+  );
+}
+
+function sameFileIdentity(
+  left: { dev: number; ino: number },
+  right: { dev: number; ino: number },
+): boolean {
+  return left.ino !== 0 && right.ino !== 0 && left.dev === right.dev && left.ino === right.ino;
+}
+
+export async function enforceWorkshopSkillMarkdownBytes(
+  paths: Pick<SkillPaths, "skillDir" | "target">,
+  name: string,
+  updates: ReadonlyArray<readonly [string, string | Buffer]>,
+  config: OpenClawConfig,
+): Promise<void> {
+  const markdownUpdates = new Map<string, number>();
+  for (const [filePath, content] of updates) {
+    if (isMarkdownSkillFile(filePath)) {
+      markdownUpdates.set(
+        filePath,
+        typeof content === "string" ? Buffer.byteLength(content, "utf8") : content.byteLength,
+      );
+    }
+  }
+  if (markdownUpdates.size === 0) {
+    return;
+  }
+  const limit = workshopSkillMarkdownByteLimit(config);
+  const existingFiles = (await pathExists(paths.skillDir))
+    ? (await listSkillFiles({ ...paths.target, skillName: name })).files
+    : [];
+  const existingEntries: Array<{
+    filePath: string;
+    lower: string;
+    stat: Stats | undefined;
+    prevBytes: number;
+  }> = [];
+  const existingByPath = new Map<string, (typeof existingEntries)[number]>();
+  const existingByLower = new Map<string, Array<(typeof existingEntries)[number]>>();
+  for (const existing of existingFiles) {
+    if (!isMarkdownSkillFile(existing)) {
+      continue;
+    }
+    const stat = await fs.lstat(path.join(paths.skillDir, existing)).catch(() => undefined);
+    const entry = {
+      filePath: existing,
+      lower: existing.toLowerCase(),
+      stat,
+      prevBytes: stat?.isFile() ? stat.size : 0,
+    };
+    existingEntries.push(entry);
+    existingByPath.set(existing, entry);
+    const bucket = existingByLower.get(entry.lower);
+    if (bucket) {
+      bucket.push(entry);
+    } else {
+      existingByLower.set(entry.lower, [entry]);
+    }
+  }
+  const resolvedUpdates = new Map<string, number>();
+  for (const [filePath, bytes] of markdownUpdates) {
+    let targetKey = filePath;
+    if (!existingByPath.has(filePath)) {
+      const candidates = existingByLower.get(filePath.toLowerCase());
+      if (candidates?.length) {
+        const targetStat = await fs
+          .lstat(path.join(paths.skillDir, filePath))
+          .catch(() => undefined);
+        if (targetStat?.isFile()) {
+          const match = candidates.find(
+            (candidate) => candidate.stat?.isFile() && sameFileIdentity(candidate.stat, targetStat),
+          );
+          if (match) {
+            targetKey = match.filePath;
+          }
+        }
+      }
+    }
+    resolvedUpdates.set(targetKey, bytes);
+  }
+  let previousTotalBytes = 0;
+  let totalBytes = 0;
+  const seen = new Set<string>();
+  for (const entry of existingEntries) {
+    previousTotalBytes += entry.prevBytes;
+    totalBytes += resolvedUpdates.get(entry.filePath) ?? entry.prevBytes;
+    seen.add(entry.filePath);
+  }
+  for (const [filePath, bytes] of resolvedUpdates) {
+    if (!seen.has(filePath)) {
+      totalBytes += bytes;
+    }
+  }
+  if (totalBytes > limit && !(previousTotalBytes > limit && totalBytes <= previousTotalBytes)) {
+    throw new WorkshopWriteError(
+      `Skill "${name}" markdown files would total ${totalBytes} bytes, exceeding the ${limit}-byte budget. Trim redundant guidance or split unrelated procedures into separate skills.`,
+    );
+  }
+}
+
 export function validateWorkshopSkillFile(
   config: OpenClawConfig,
   name: string,
   filePath: string,
   content: string,
+  options?: { checkBlockingLint?: boolean; previousContent?: string },
 ): string | undefined {
+  let description: string | undefined;
   try {
-    return validateSkillFile({
+    description = validateSkillFile({
       skillName: name,
       filePath,
       content,
@@ -103,6 +223,13 @@ export function validateWorkshopSkillFile(
   } catch (error) {
     throw toWorkshopWriteError(error, filePath);
   }
+  if (options?.checkBlockingLint !== false && isMarkdownSkillFile(filePath)) {
+    const blockingLint = findBlockingSkillLintError(content, options?.previousContent);
+    if (blockingLint) {
+      throw new WorkshopWriteError(blockingLint);
+    }
+  }
+  return description;
 }
 
 function toWorkshopWriteError(error: unknown, filePath: string): unknown {
@@ -181,7 +308,9 @@ async function readRestorableVersion(
       throw refuse(`${filePath} could not be read safely (${formatErrorMessage(error)}).`);
     }
     try {
-      validateWorkshopSkillFile(config, name, filePath, file.buffer.toString("utf8"));
+      validateWorkshopSkillFile(config, name, filePath, file.buffer.toString("utf8"), {
+        checkBlockingLint: false,
+      });
     } catch (error) {
       throw refuse(formatErrorMessage(error));
     }
@@ -344,6 +473,7 @@ export async function createWorkshopSkill(
       await fs.rm(paths.skillDir, { recursive: true, force: true });
       throw error;
     }
+    ctx.onInstructions?.(params.content);
     return { summary: params.summary ?? `created: ${description}` };
   });
 }
@@ -386,9 +516,13 @@ export async function patchWorkshopSkill(
       );
     }
     const next = current.replace(params.oldText, () => params.newText);
-    validateWorkshopSkillFile(ctx.config, params.name, file, next);
+    validateWorkshopSkillFile(ctx.config, params.name, file, next, { previousContent: current });
+    await enforceWorkshopSkillMarkdownBytes(paths, params.name, [[file, next]], ctx.config);
     const versionId = await snapshotSkill(paths, "patch");
     await writeWorkshopFile(paths, file, next);
+    if (file === SKILL_FILE) {
+      ctx.onInstructions?.(next);
+    }
     return { summary: params.summary ?? `patched ${file}`, versionId };
   });
 }
@@ -400,17 +534,30 @@ export async function writeWorkshopSkillFile(
   const file = normalizeWorkshopFilePath(params.filePath);
   return await mutateSkill(ctx, params.name, "write_file", async (paths) => {
     await requireLiveSkill(paths, params.name);
-    if (
-      (await readSkillFile({ ...paths.target, skillName: params.name, filePath: file })) ===
-      params.content
-    ) {
+    const existing = await readSkillFile({
+      ...paths.target,
+      skillName: params.name,
+      filePath: file,
+    });
+    if (existing === params.content) {
       throw new WorkshopWriteError(
         `${params.name}/${file} already has this content; nothing changed.`,
       );
     }
-    validateWorkshopSkillFile(ctx.config, params.name, file, params.content);
+    validateWorkshopSkillFile(ctx.config, params.name, file, params.content, {
+      previousContent: existing ?? undefined,
+    });
+    await enforceWorkshopSkillMarkdownBytes(
+      paths,
+      params.name,
+      [[file, params.content]],
+      ctx.config,
+    );
     const versionId = await snapshotSkill(paths, "write_file");
     await writeWorkshopFile(paths, file, params.content);
+    if (file === SKILL_FILE) {
+      ctx.onInstructions?.(params.content);
+    }
     return {
       summary: params.summary ?? (file === SKILL_FILE ? "rewrote SKILL.md" : `wrote ${file}`),
       versionId,
@@ -584,6 +731,7 @@ function prepareArchive(ctx: WorkshopMutationContext, params: WorkshopArchivePar
         }
       }
       await fs.rm(detached, { recursive: true, force: true });
+      ctx.onInstructions?.(null);
       const detail = [
         params.absorbedInto ? `merged into ${params.absorbedInto}` : undefined,
         params.reason?.trim() || undefined,
@@ -647,6 +795,10 @@ export async function restoreWorkshopSkill(
         : params.versionId
           ? `restored version ${target.id}`
           : `undid ${target.action.replace("_", " ")}`);
+    const instructions = files.get(SKILL_FILE);
+    if (instructions) {
+      ctx.onInstructions?.(instructions.buffer);
+    }
     const changeId = versionId ? undefined : `${randomUUID()}:${target.id}`;
     return { summary, versionId, changeId };
   });
@@ -655,7 +807,16 @@ export async function restoreWorkshopSkill(
 export async function publishSkillOverlay(
   paths: MutationPaths,
   files: ReadonlyArray<readonly [string, string | Buffer]>,
+  options?: { enforceMarkdownBudget?: boolean },
 ): Promise<string | undefined> {
+  if (options?.enforceMarkdownBudget !== false) {
+    await enforceWorkshopSkillMarkdownBytes(
+      paths,
+      path.basename(paths.skillDir),
+      files,
+      paths.target.config,
+    );
+  }
   const live = await pathExists(paths.skillDir);
   return await publishSkillBundle(paths, "write_file", async (staging) => {
     if (live) {
