@@ -117,7 +117,7 @@ it.each([
         void Promise.resolve().then(() => {
           command.child.stdout.end(output);
           command.child.stderr.end();
-          command.exit(argv.includes("config") ? 1 : 0);
+          command.exit(argv.includes("config") && !argv.includes("core.ignorecase") ? 1 : 0);
         });
       }
       return result;
