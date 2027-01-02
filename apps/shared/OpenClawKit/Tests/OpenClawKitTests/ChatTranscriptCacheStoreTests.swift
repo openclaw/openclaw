@@ -273,6 +273,9 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         await databases.store(gatewayID: "gw-a").storeSessions([
             cacheSessionEntry(key: "main", updatedAt: 1),
         ])
+        #expect(databases.historyPageQueue != nil)
+        #expect(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent(OpenClawClientDatabases.historyPageCacheFilename).path))
         let legacyURL = directory.appendingPathComponent("chat-cache.sqlite")
         try withRawDatabase(at: legacyURL) { raw in
             execute(raw, "PRAGMA user_version = 99;")

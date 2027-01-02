@@ -55,34 +55,13 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         self.directoryURL.appendingPathComponent(Self.historyPageCacheFilename, isDirectory: false)
     }
 
-    var historyPageQueue: DatabaseQueue? {
-        self.historyPageQueueState.withLock { state in
-            switch state {
-            case let .open(queue):
-                return queue
-            case .unavailable, .closed:
-                return nil
-            case .unopened:
-                do {
-                    let queue = try Self.openHistoryPageCache(at: self.historyPageCacheURL)
-                    state = .open(queue)
-                    return queue
-                } catch {
-                    state = .unavailable
-                    databaseLogger.error("history page cache unavailable")
-                    return nil
-                }
-            }
-        }
-    }
-
     private enum HistoryPageLookup {
         case absent
         case open(DatabaseQueue)
         case unavailable
     }
 
-    private func lookupExistingHistoryPageQueue() -> HistoryPageLookup {
+    private func resolveHistoryPageQueue(createIfAbsent: Bool) -> HistoryPageLookup {
         self.historyPageQueueState.withLock { state in
             switch state {
             case let .open(queue):
@@ -90,7 +69,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             case .unavailable, .closed:
                 return .unavailable
             case .unopened:
-                guard FileManager.default.fileExists(atPath: self.historyPageCacheURL.path) else {
+                if !createIfAbsent, !FileManager.default.fileExists(atPath: self.historyPageCacheURL.path) {
                     return .absent
                 }
                 do {
@@ -106,8 +85,13 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         }
     }
 
+    var historyPageQueue: DatabaseQueue? {
+        if case let .open(queue) = self.resolveHistoryPageQueue(createIfAbsent: true) { return queue }
+        return nil
+    }
+
     var existingHistoryPageQueue: DatabaseQueue? {
-        if case let .open(queue) = self.lookupExistingHistoryPageQueue() { return queue }
+        if case let .open(queue) = self.resolveHistoryPageQueue(createIfAbsent: false) { return queue }
         return nil
     }
 
@@ -410,7 +394,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
         try self.mediaCache?.remove(gatewayID: gatewayID)
-        switch self.lookupExistingHistoryPageQueue() {
+        switch self.resolveHistoryPageQueue(createIfAbsent: false) {
         case .absent:
             break
         case let .open(historyPageQueue):
@@ -730,20 +714,172 @@ extension OpenClawClientDatabases {
         }
     }
 
-    private static let expectedCacheSchemaObjects: Set<String> = [
-        "table:cache_metadata",
-        "table:cached_settings_accounts",
-        "table:cached_sessions",
-        "table:cached_transcripts",
-        "table:cached_messages",
-        "table:cached_session_rosters",
-        "table:cached_agent_sessions",
-        "table:cached_agent_identities",
-        "index:cached_sessions_order",
-        "index:cached_transcripts_recency",
-        "index:cached_agent_sessions_order",
-        "trigger:invalidate_sidebar_roster_on_replace",
+    private struct CacheSchemaObject {
+        let type: String
+        let name: String
+        let sql: String
+    }
+
+    private struct CacheAdditiveColumn {
+        let table: String
+        let name: String
+        let definition: String
+    }
+
+    private static let cacheSchemaObjects: [CacheSchemaObject] = [
+        CacheSchemaObject(
+            type: "table",
+            name: "cache_metadata",
+            sql: """
+            CREATE TABLE IF NOT EXISTS cache_metadata(
+                id INTEGER NOT NULL PRIMARY KEY CHECK(id = 1),
+                format_version INTEGER NOT NULL
+            )
+            """),
+        CacheSchemaObject(
+            type: "table",
+            name: "cached_settings_accounts",
+            sql: """
+            CREATE TABLE IF NOT EXISTS cached_settings_accounts(
+                gateway_id TEXT PRIMARY KEY NOT NULL,
+                credential_binding TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                detail TEXT,
+                avatar_revision INTEGER,
+                avatar BLOB
+            )
+            """),
+        CacheSchemaObject(
+            type: "table",
+            name: "cached_sessions",
+            sql: """
+            CREATE TABLE IF NOT EXISTS cached_sessions(
+                gateway_id TEXT NOT NULL,
+                session_key TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                updated_at REAL NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY(gateway_id, session_key)
+            )
+            """),
+        CacheSchemaObject(
+            type: "index",
+            name: "cached_sessions_order",
+            sql: """
+            CREATE INDEX IF NOT EXISTS cached_sessions_order
+                ON cached_sessions(gateway_id, position)
+            """),
+        CacheSchemaObject(
+            type: "table",
+            name: "cached_transcripts",
+            sql: """
+            CREATE TABLE IF NOT EXISTS cached_transcripts(
+                gateway_id TEXT NOT NULL,
+                session_key TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY(gateway_id, session_key, agent_id)
+            )
+            """),
+        CacheSchemaObject(
+            type: "index",
+            name: "cached_transcripts_recency",
+            sql: """
+            CREATE INDEX IF NOT EXISTS cached_transcripts_recency
+                ON cached_transcripts(gateway_id, updated_at DESC)
+            """),
+        CacheSchemaObject(
+            type: "table",
+            name: "cached_messages",
+            sql: """
+            CREATE TABLE IF NOT EXISTS cached_messages(
+                gateway_id TEXT NOT NULL,
+                session_key TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                timestamp_ms REAL,
+                idempotency_key TEXT,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY(gateway_id, session_key, agent_id, position),
+                FOREIGN KEY(gateway_id, session_key, agent_id)
+                    REFERENCES cached_transcripts(gateway_id, session_key, agent_id)
+                    ON DELETE CASCADE
+            )
+            """),
+        CacheSchemaObject(
+            type: "table",
+            name: "cached_session_rosters",
+            sql: """
+            CREATE TABLE IF NOT EXISTS cached_session_rosters(
+                gateway_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                last_used_at REAL NOT NULL,
+                PRIMARY KEY(gateway_id, agent_id)
+            )
+            """),
+        CacheSchemaObject(
+            type: "table",
+            name: "cached_agent_sessions",
+            sql: """
+            CREATE TABLE IF NOT EXISTS cached_agent_sessions(
+                gateway_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                session_key TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                updated_at REAL NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY(gateway_id, agent_id, session_key),
+                FOREIGN KEY(gateway_id, agent_id)
+                    REFERENCES cached_session_rosters(gateway_id, agent_id)
+                    ON DELETE CASCADE
+            )
+            """),
+        CacheSchemaObject(
+            type: "index",
+            name: "cached_agent_sessions_order",
+            sql: """
+            CREATE INDEX IF NOT EXISTS cached_agent_sessions_order
+                ON cached_agent_sessions(gateway_id, agent_id, position)
+            """),
+        CacheSchemaObject(
+            type: "table",
+            name: "cached_agent_identities",
+            sql: """
+            CREATE TABLE IF NOT EXISTS cached_agent_identities(
+                gateway_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                avatar BLOB,
+                PRIMARY KEY(gateway_id, agent_id)
+            )
+            """),
     ]
+
+    private static let cacheAdditiveColumns: [CacheAdditiveColumn] = [
+        CacheAdditiveColumn(table: "cached_session_rosters", name: "sidebar_json", definition: "TEXT"),
+    ]
+
+    private static let cacheSchemaTriggers: [CacheSchemaObject] = [
+        // Older clients update last_used_at before replacing the rows. Invalidate their confirmation
+        // in the same transaction, including when they replace the roster with an empty list.
+        CacheSchemaObject(
+            type: "trigger",
+            name: "invalidate_sidebar_roster_on_replace",
+            sql: """
+            CREATE TRIGGER IF NOT EXISTS invalidate_sidebar_roster_on_replace
+            AFTER UPDATE OF last_used_at ON cached_session_rosters
+            WHEN OLD.sidebar_json IS NOT NULL
+            BEGIN
+                UPDATE cached_session_rosters SET sidebar_json = NULL
+                WHERE gateway_id = NEW.gateway_id AND agent_id = NEW.agent_id;
+            END
+            """),
+    ]
+
+    private static let expectedCacheSchemaObjects: Set<String> = Set(
+        (cacheSchemaObjects + cacheSchemaTriggers).map { "\($0.type):\($0.name)" })
 
     private static func hasCurrentCacheSchema(_ db: Database) throws -> Bool {
         let objects = try Set(Row.fetchAll(
@@ -757,7 +893,12 @@ extension OpenClawClientDatabases {
         guard try Int.fetchOne(db, sql: "SELECT format_version FROM cache_metadata WHERE id = 1")
             == self.gatewayCacheFormatVersion
         else { return false }
-        return try db.columns(in: "cached_session_rosters").contains { $0.name == "sidebar_json" }
+        for column in self.cacheAdditiveColumns {
+            guard try db.columns(in: column.table).contains(where: { $0.name == column.name }) else {
+                return false
+            }
+        }
+        return true
     }
 
     private static func prepareCacheSchema(_ queue: DatabaseQueue) throws {
@@ -780,104 +921,22 @@ extension OpenClawClientDatabases {
             {
                 throw GatewayCacheFormatMismatch()
             }
-            try db.execute(sql: """
-            CREATE TABLE IF NOT EXISTS cache_metadata(
-                id INTEGER NOT NULL PRIMARY KEY CHECK(id = 1),
-                format_version INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS cached_settings_accounts(
-                gateway_id TEXT PRIMARY KEY NOT NULL,
-                credential_binding TEXT NOT NULL,
-                profile_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                detail TEXT,
-                avatar_revision INTEGER,
-                avatar BLOB
-            );
-            CREATE TABLE IF NOT EXISTS cached_sessions(
-                gateway_id TEXT NOT NULL,
-                session_key TEXT NOT NULL,
-                position INTEGER NOT NULL,
-                updated_at REAL NOT NULL,
-                payload_json TEXT NOT NULL,
-                PRIMARY KEY(gateway_id, session_key)
-            );
-            CREATE INDEX IF NOT EXISTS cached_sessions_order
-                ON cached_sessions(gateway_id, position);
-            CREATE TABLE IF NOT EXISTS cached_transcripts(
-                gateway_id TEXT NOT NULL,
-                session_key TEXT NOT NULL,
-                agent_id TEXT NOT NULL,
-                updated_at REAL NOT NULL,
-                PRIMARY KEY(gateway_id, session_key, agent_id)
-            );
-            CREATE INDEX IF NOT EXISTS cached_transcripts_recency
-                ON cached_transcripts(gateway_id, updated_at DESC);
-            CREATE TABLE IF NOT EXISTS cached_messages(
-                gateway_id TEXT NOT NULL,
-                session_key TEXT NOT NULL,
-                agent_id TEXT NOT NULL,
-                position INTEGER NOT NULL,
-                timestamp_ms REAL,
-                idempotency_key TEXT,
-                payload_json TEXT NOT NULL,
-                PRIMARY KEY(gateway_id, session_key, agent_id, position),
-                FOREIGN KEY(gateway_id, session_key, agent_id)
-                    REFERENCES cached_transcripts(gateway_id, session_key, agent_id)
-                    ON DELETE CASCADE
-            );
-            INSERT OR REPLACE INTO cache_metadata(id, format_version)
-                VALUES (1, \(self.gatewayCacheFormatVersion));
-            """)
-            try self.ensureAgentSessionCacheSchema(db)
-            if try !db.columns(in: "cached_session_rosters").contains(where: { $0.name == "sidebar_json" }) {
-                try db.execute(sql: "ALTER TABLE cached_session_rosters ADD COLUMN sidebar_json TEXT")
+            for object in self.cacheSchemaObjects {
+                try db.execute(sql: object.sql)
             }
-            // Older clients update last_used_at before replacing the rows. Invalidate their confirmation
-            // in the same transaction, including when they replace the roster with an empty list.
-            try db.execute(sql: """
-            CREATE TRIGGER IF NOT EXISTS invalidate_sidebar_roster_on_replace
-            AFTER UPDATE OF last_used_at ON cached_session_rosters
-            WHEN OLD.sidebar_json IS NOT NULL
-            BEGIN
-                UPDATE cached_session_rosters SET sidebar_json = NULL
-                WHERE gateway_id = NEW.gateway_id AND agent_id = NEW.agent_id;
-            END;
-            """)
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO cache_metadata(id, format_version) VALUES (1, ?)",
+                arguments: [self.gatewayCacheFormatVersion])
+            for column in self.cacheAdditiveColumns {
+                if try !db.columns(in: column.table).contains(where: { $0.name == column.name }) {
+                    try db.execute(
+                        sql: "ALTER TABLE \(column.table) ADD COLUMN \(column.name) \(column.definition)")
+                }
+            }
+            for trigger in self.cacheSchemaTriggers {
+                try db.execute(sql: trigger.sql)
+            }
         }
-    }
-
-    private static func ensureAgentSessionCacheSchema(_ db: Database) throws {
-        try db.execute(sql: """
-        CREATE TABLE IF NOT EXISTS cached_session_rosters(
-            gateway_id TEXT NOT NULL,
-            agent_id TEXT NOT NULL,
-            last_used_at REAL NOT NULL,
-            PRIMARY KEY(gateway_id, agent_id)
-        );
-        CREATE TABLE IF NOT EXISTS cached_agent_sessions(
-            gateway_id TEXT NOT NULL,
-            agent_id TEXT NOT NULL,
-            session_key TEXT NOT NULL,
-            position INTEGER NOT NULL,
-            updated_at REAL NOT NULL,
-            payload_json TEXT NOT NULL,
-            PRIMARY KEY(gateway_id, agent_id, session_key),
-            FOREIGN KEY(gateway_id, agent_id)
-                REFERENCES cached_session_rosters(gateway_id, agent_id)
-                ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS cached_agent_sessions_order
-            ON cached_agent_sessions(gateway_id, agent_id, position);
-        CREATE TABLE IF NOT EXISTS cached_agent_identities(
-            gateway_id TEXT NOT NULL,
-            agent_id TEXT NOT NULL,
-            position INTEGER NOT NULL,
-            payload_json TEXT NOT NULL,
-            avatar BLOB,
-            PRIMARY KEY(gateway_id, agent_id)
-        );
-        """)
     }
 }
 
