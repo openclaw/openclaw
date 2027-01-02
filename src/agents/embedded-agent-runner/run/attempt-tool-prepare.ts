@@ -32,11 +32,12 @@ import { loadPairedComputerUseAvailabilityForSurface } from "../../computer-use-
 import { prepareConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../conversation-tool-policy-pipeline.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
-import { resolveExecDefaultsAsync, type ExecPolicyOverrides } from "../../exec-defaults.js";
+import type { ExecPolicyOverrides } from "../../exec-defaults.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { captureHarnessToolConstructionFacts } from "../../harness/host-requester.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { resolveEditorExecPolicy } from "../../harness/tool-surface-runtime.js";
 import { createConversationScribeToolBindings } from "../../knowledge-conversation-scribe.js";
 import {
   isLocalModelLeanEnabled,
@@ -590,7 +591,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolsRaw.some((tool) => tool.name === "apply_patch") &&
       toolsRaw.some((tool) => tool.name === "exec")
     ) {
-      const exec = await resolveExecDefaultsAsync({
+      editorExecPolicy = await resolveEditorExecPolicy({
         cfg: attempt.config,
         agentId: params.setup.sessionAgentId,
         sessionEntry: { permissionMode: sessionPermissionPolicy?.mode },
@@ -598,7 +599,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         execOverrides: attempt.execOverrides,
         participationCeiling,
       });
-      editorExecPolicy = { host: exec.effectiveHost, security: exec.security, ask: exec.ask };
     }
     return toolsRaw;
   };

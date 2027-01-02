@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { ExecApprovalsMigrationRequiredError } from "../../../infra/exec-approvals-migration-gate.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -15,7 +16,9 @@ import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import { createApplyPatchTool } from "../../apply-patch.js";
 import { createMemoryPatchSandbox } from "../../apply-patch.test-support.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
+import * as execDefaults from "../../exec-defaults.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { resolveEditorExecPolicy } from "../../harness/tool-surface-runtime.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import type { SandboxToolPolicy } from "../../sandbox/types.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
@@ -27,6 +30,10 @@ import {
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import type { AnyAgentTool } from "../../tools/common.js";
+import {
+  prepareSessionToolSurface,
+  retainEmbeddedSessionPromptState,
+} from "../session-prompt-state.js";
 import { parseToolSurfaceCheckpoint } from "../session-tool-checkpoint.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
@@ -39,6 +46,7 @@ async function plan(
   options: {
     visibleTools?: AnyAgentTool[];
     editorPreference?: "apply_patch" | "edit_write";
+    editorExecPolicy?: execDefaults.ExecPolicyOverrides;
     workspaceSession?: boolean;
     checkCatalog?: (
       catalog: Awaited<ReturnType<typeof prepareEmbeddedAttemptToolCatalog>>,
@@ -126,7 +134,7 @@ async function plan(
       ? { mode: "workspace" as const, root: attempt.workspaceDir }
       : undefined;
     const preparedToolBase = {
-      editorExecPolicy: undefined,
+      editorExecPolicy: options.editorExecPolicy,
       get sessionPermissionPolicy() {
         return sessionPermissionPolicy;
       },
@@ -246,6 +254,80 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it.each(["deny", "migration"] as const)(
+    "retains saved patch operations when shell access changes to %s",
+    async (shell) => {
+      using lease = retainEmbeddedSessionPromptState(`editor-${shell}`);
+      const memory = createMemoryPatchSandbox({ "draft.txt": "draft\n", "obsolete.txt": "old\n" });
+      const snapshot = {
+        state: lease.state,
+        routeKey: "openai/catalog-model",
+        toolPolicy: "unchanged",
+        entries: [],
+      };
+      for (const first of [true, false]) {
+        let editorExecPolicy: execDefaults.ExecPolicyOverrides = {
+          host: "gateway",
+          security: first ? "full" : "deny",
+          ask: "off",
+        };
+        if (!first && shell === "migration") {
+          using lookup = vi
+            .spyOn(execDefaults, "resolveExecDefaultsAsync")
+            .mockRejectedValueOnce(
+              new ExecApprovalsMigrationRequiredError("legacy-approvals.json"),
+            );
+          editorExecPolicy = await resolveEditorExecPolicy({ sessionEntry: {} });
+          expect(lookup).toHaveBeenCalledOnce();
+        }
+        await plan({
+          uncompactedTools: [
+            tool("edit"),
+            tool("write"),
+            createApplyPatchTool(memory.options),
+            tool("exec"),
+          ],
+          editorPreference: "edit_write",
+          editorExecPolicy,
+          toolSearch: false,
+          allow: null,
+          clientTools: [],
+          checkCatalog: async (catalog) => {
+            await catalog.installToolListingPin(
+              (current) => current,
+              () => lease.state.pendingToolSurface?.tools,
+            );
+            const tools = prepareSessionToolSurface({ ...snapshot, tools: catalog.effectiveTools });
+            const policy = createPromptBuildToolPolicy({
+              session: {
+                getActiveToolNames: () => tools.map((t) => t.name),
+                getToolDefinition: (name) => tools.find((t) => t.name === name),
+                setActiveToolsByName: () => {},
+              },
+              tools,
+              uncompactedEffectiveTools: tools,
+              effectiveTools: tools,
+              codeModeControlsEnabled: false,
+              getDeferredEditors: () => catalog.deferredEditors,
+            });
+            const callable = policy.apply(undefined).callableToolNames;
+            if (first) {
+              expect(callable).toEqual(["edit", "exec", "write"]);
+            } else {
+              expect(callable).toContain("apply_patch");
+              await tools
+                .find((t) => t.name === "apply_patch")
+                ?.execute("patch", {
+                  input:
+                    "*** Begin Patch\n*** Delete File: obsolete.txt\n*** Update File: draft.txt\n*** Move to: final.txt\n@@\n-draft\n+final\n*** End Patch",
+                });
+              expect([...memory.files.keys()]).toEqual(["/sandbox/final.txt"]);
+            }
+          },
+        });
+      }
+    },
+  );
   it("keeps remote patch operations when a full Gateway shell targets another workspace", async () => {
     const memory = createMemoryPatchSandbox({ "draft.txt": "draft\n", "obsolete.txt": "old\n" });
     await plan({

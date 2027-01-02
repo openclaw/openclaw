@@ -202,9 +202,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         sandboxedWorkspace: input.setup.sandbox?.enabled,
         execOverrides: preparedToolBase.editorExecPolicy ?? attempt.execOverrides,
         requireWorkspaceOnly: attempt.requireWorkspaceOnly,
-        pinnedTools: preparedToolBase.toolSurfaceRuntime.plan.editorPreference
-          ? readToolPin?.()
-          : undefined,
+        pinnedTools:
+          preparedToolBase.toolSurfaceRuntime.plan.editorPreference && pinToolListing
+            ? (readToolPin?.() ?? [])
+            : undefined,
       },
     });
     const toolSearch = compacted.catalog;
@@ -531,7 +532,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         restored.aliasesRequireRefresh ||
         Boolean(
           current.hiddenEditors?.size &&
-          readToolPin?.()?.some((tool) => current.hiddenEditors?.has(tool.name)),
+          (!current.deferredEditors ||
+            readToolPin?.()?.some((tool) => current.hiddenEditors?.has(tool.name))),
         );
       if (catalogRef?.current) {
         const entries = catalogRef.current.entries;

@@ -200,18 +200,25 @@ function mapManagedGoogleToolChoice(
   }
 }
 
-export function resolveGoogleProfileRetention(
+export function resolveManagedGoogleCacheRetention(
   extraParams: Record<string, unknown> | undefined,
   modelApi: string,
   modelId: string,
   preference: AgentRuntimeCachePreference | undefined,
+  configuredRetention?: ReturnType<typeof resolveCacheRetention>,
 ) {
-  return preference &&
-    isGooglePromptCacheEligible({ modelApi, modelId }) &&
-    !resolveExplicitCachedContent(extraParams) &&
-    resolvePromptCacheInputs(extraParams).allowsProfileDefault &&
-    extraParams?.cacheControlTtl === undefined
-    ? preference.retention
+  if (
+    !isGooglePromptCacheEligible({ modelApi, modelId }) ||
+    resolveExplicitCachedContent(extraParams)
+  ) {
+    return undefined;
+  }
+  if (configuredRetention) {
+    return configuredRetention;
+  }
+  return extraParams?.cacheControlTtl === undefined &&
+    resolvePromptCacheInputs(extraParams).allowsProfileDefault
+    ? preference?.retention
     : undefined;
 }
 
@@ -262,11 +269,7 @@ function recoverMissingGoogleCache(
 export async function prepareGooglePromptCacheStreamFn(
   params: PrepareGooglePromptCacheStreamFnParams,
 ): Promise<StreamFn | undefined> {
-  if (
-    !params.streamFn ||
-    resolveExplicitCachedContent(params.extraParams) ||
-    !isGooglePromptCacheEligible({ modelApi: params.model.api, modelId: params.modelId })
-  ) {
+  if (!params.streamFn) {
     return undefined;
   }
   const configuredRetention = resolveCacheRetention(
@@ -281,14 +284,13 @@ export async function prepareGooglePromptCacheStreamFn(
       provider: params.provider,
       modelId: params.modelId,
     });
-  const retention =
-    configuredRetention ??
-    resolveGoogleProfileRetention(
-      params.extraParams,
-      params.model.api,
-      params.modelId,
-      profilePreference(params.model),
-    );
+  const retention = resolveManagedGoogleCacheRetention(
+    params.extraParams,
+    params.model.api,
+    params.modelId,
+    configuredRetention ? undefined : profilePreference(params.model),
+    configuredRetention,
+  );
   if (retention !== "short" && retention !== "long") {
     return undefined;
   }

@@ -60,7 +60,7 @@ import {
   resolveExplicitSettingsTransport,
   resolvePreparedExtraParams,
 } from "../extra-params.js";
-import { resolveGoogleProfileRetention } from "../google-prompt-cache.js";
+import { resolveManagedGoogleCacheRetention } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import { createAttemptModelRequestTransformer } from "../model-request-hook.js";
 import type { PromptCacheRequestObservation } from "../prompt-cache-request-observer.js";
@@ -840,7 +840,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       promptCacheCompat,
       attempt.model.baseUrl,
     ) ??
-    resolveGoogleProfileRetention(
+    resolveManagedGoogleCacheRetention(
       effectiveExtraParams,
       attempt.model.api,
       attempt.modelId,

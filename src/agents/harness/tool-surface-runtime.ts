@@ -15,6 +15,11 @@ import {
 } from "../code-mode.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tools-allow-gate.js";
+import {
+  resolveExecDefaultsAsync,
+  type ExecPolicyOverrides,
+  type ResolveExecDefaultsParams,
+} from "../exec-defaults.js";
 import { resolveExecToolConfig, resolveModelExecCeilings } from "../lazy-exec-tool.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
 import { createParticipationToolGate } from "../participation-ceiling.js";
@@ -93,6 +98,17 @@ type PreparedPlan = Pick<
   toolSearchEnabledOverride?: boolean;
   exactGrantDisabledControls?: boolean;
 };
+
+export async function resolveEditorExecPolicy(
+  params: ResolveExecDefaultsParams,
+): Promise<ExecPolicyOverrides> {
+  try {
+    const exec = await resolveExecDefaultsAsync(params);
+    return { host: exec.effectiveHost, security: exec.security, ask: exec.ask };
+  } catch {
+    return { security: "deny" };
+  }
+}
 
 function hasCallableCoreTool(tools: AnyAgentTool[], name: string) {
   return tools.some(
@@ -232,7 +248,9 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     let effectiveTools = prepared
       ? projectedUncompactedTools
       : filterRuntimeCompatibleTools(projectedUncompactedTools).tools;
-    const deferSelection = Boolean(plan.editorPreference && hasGlobalHooks("before_prompt_build"));
+    const deferSelection = Boolean(
+      plan.editorPreference && (prepared?.pinnedTools || hasGlobalHooks("before_prompt_build")),
+    );
     let hiddenEditors =
       plan.editorPreference &&
       resolveHiddenEditors(
