@@ -489,15 +489,50 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(candidate, result.text.trim())
           : candidate;
-      const nextText = prependCliMediaDirectives(commentaryMedia, carriedText);
-      commentaryMedia.mediaUrls.length = 0;
-      commentaryMedia.audioAsVoice = false;
+      const holdCommentaryMedia = interim && !candidate;
+      const pendingMedia: CliMediaDirectives = holdCommentaryMedia
+        ? { mediaUrls: [], audioAsVoice: false }
+        : {
+            mediaUrls: commentaryMedia.mediaUrls.filter(
+              (url) => !(interim && params.isCommentaryMediaSentToSource?.(url)),
+            ),
+            audioAsVoice: commentaryMedia.audioAsVoice,
+          };
+      if (!holdCommentaryMedia) {
+        commentaryMedia.mediaUrls.length = 0;
+        commentaryMedia.audioAsVoice = false;
+      }
+      let nextText = prependCliMediaDirectives(pendingMedia, carriedText);
+      const streamedKey =
+        !streamedText && candidate === lastAnswerText
+          ? output?.streamedTextParts?.at(-1)
+          : candidate;
+      const previousAnswer =
+        output?.streamedTextParts?.at(-1) ??
+        output?.textParts?.at(-1) ??
+        (output?.text.trim() || undefined);
+      const repeatsPreviousAnswer =
+        previousAnswer !== undefined &&
+        (streamedKey === previousAnswer ||
+          carriedText === previousAnswer ||
+          candidate === lastAnswerText);
+      if (candidate && repeatsPreviousAnswer && nextText !== carriedText) {
+        const previousMedia = new Set(extractCliMediaDirectives(output?.text ?? "").mediaUrls);
+        const newMedia = pendingMedia.mediaUrls.filter((url) => !previousMedia.has(url));
+        const voiceIsNew =
+          pendingMedia.audioAsVoice && !(output?.text ?? "").includes("[[audio_as_voice]]");
+        nextText =
+          newMedia.length || voiceIsNew
+            ? prependCliMediaDirectives(
+                { mediaUrls: newMedia, audioAsVoice: pendingMedia.audioAsVoice },
+                "",
+              )
+            : carriedText;
+      }
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         nextText,
-        !streamedText && candidate === lastAnswerText
-          ? output?.streamedTextParts?.at(-1)
-          : candidate,
+        nextText !== carriedText && repeatsPreviousAnswer ? nextText : streamedKey,
       );
       if (completedText) {
         lastAnswerText = result.text.trim() || completedText;

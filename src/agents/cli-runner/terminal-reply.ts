@@ -1,4 +1,5 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { splitMediaFromOutput } from "../../media/parse.js";
 import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import {
   endsWithSilentReplyLine,
@@ -60,10 +61,16 @@ export function resolveCliSourceReplyMirror(params: {
 
 export function prepareCliRunTerminalReply(context: PreparedCliRunContext, output: CliOutput) {
   const rawText = output.rawFinalText ?? output.rawText ?? output.text;
-  const prepared =
+  let prepared =
     isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
       ? { text: "", terminalReply: { disposition: "silent" as const } }
       : prepareAgentRunTerminalReply({ rawText });
+  if (prepared.terminalReply.disposition === "empty") {
+    const lastPart = output.textParts?.at(-1) ?? output.text;
+    if (splitMediaFromOutput(lastPart).mediaUrls?.length) {
+      prepared = prepareAgentRunTerminalReply({ rawText: lastPart });
+    }
+  }
   const earlierParts =
     prepared.terminalReply.disposition === "silent" &&
     output.answerTextParts &&

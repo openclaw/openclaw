@@ -111,16 +111,28 @@ export function extractCliMediaDirectives(text: string): CliMediaDirectives & { 
   };
 }
 
+function serializeCliMediaDirective(url: string): string {
+  const trailing = url.at(-1) ?? "";
+  const needsQuote =
+    /\s/u.test(url) || [",", '"', "'", "\\", ")", "]", "}", "`"].includes(trailing);
+  if (!needsQuote) {
+    return `MEDIA:${url}`;
+  }
+  const quote = url.includes('"') && !url.endsWith('"') ? "'" : '"';
+  return `MEDIA:${quote}${url}${quote}`;
+}
+
 export function prependCliMediaDirectives(directives: CliMediaDirectives, answer: string): string {
   const answerMedia = new Set(splitMediaFromOutput(answer).mediaUrls);
   const mediaUrls = [...new Set(directives.mediaUrls)].filter((url) => !answerMedia.has(url));
-  return mediaUrls.length || (directives.audioAsVoice && answerMedia.size)
-    ? [
-        ...(directives.audioAsVoice ? ["[[audio_as_voice]]"] : []),
-        ...mediaUrls.map((url) => `MEDIA:${url}`),
-        answer,
-      ].join("\n")
-    : answer;
+  if (!mediaUrls.length && !(directives.audioAsVoice && answerMedia.size)) {
+    return answer;
+  }
+  const lines = [
+    ...(directives.audioAsVoice ? ["[[audio_as_voice]]"] : []),
+    ...mediaUrls.map(serializeCliMediaDirective),
+  ];
+  return answer ? [...lines, answer].join("\n") : lines.join("\n");
 }
 
 export function omitCliPreToolText(streamedText: string, answer: string): string {

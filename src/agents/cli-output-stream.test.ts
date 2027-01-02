@@ -1,4 +1,5 @@
 import { assert, expect, it, vi } from "vitest";
+import { splitMediaFromOutput } from "../media/parse.js";
 import type * as Cli from "./cli-output-contracts.js";
 import { transformCliResultText } from "./cli-output-results.js";
 import { parseCliOutput } from "./cli-output.js";
@@ -702,6 +703,107 @@ it("leaves media with durably delivered commentary", () => {
   );
   expect(commentaryTexts).toEqual(["Reading back.\nMEDIA:/tmp/orders.png"]);
   expect(parser.getOutput()?.text).toBe("Done.");
+});
+
+it("keeps a new file when the answer text repeats, without echoing the caption", () => {
+  const completed: string[] = [];
+  const parser = createClaudeParser({
+    onCommentaryText: () => undefined,
+    onCompletedReply: (text) => completed.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-repeat-new-file"),
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("Reading back.\nMEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("All finished."),
+    messageStop,
+    result("All finished."),
+  );
+  expect(completed).toEqual(["Done.", "MEDIA:/tmp/orders.png"]);
+  expect(parser.getOutput()?.textParts).toEqual([
+    "Done.",
+    "MEDIA:/tmp/orders.png",
+    "All finished.",
+  ]);
+});
+
+it.each([false, true])(
+  "does not resend a commentary file already sent to the source chat (%s)",
+  (sent) => {
+    const completed: string[] = [];
+    const parser = createClaudeParser({
+      onCommentaryText: () => undefined,
+      isCommentaryMediaSentToSource: (url) => sent && url === "/tmp/orders.png",
+      onCompletedReply: (text) => completed.push(text),
+    });
+    finishFrames(
+      parser,
+      init("session-sent-commentary-file"),
+      ...message("Reading back.\nMEDIA:/tmp/orders.png"),
+      toolStart("toolu_1", 1),
+      messageStop,
+      result("", { openclaw_interim_result: true }),
+      ...message("Started."),
+      messageStop,
+      result("Started.", { openclaw_interim_result: true }),
+      ...message("All finished."),
+      messageStop,
+      result("All finished."),
+    );
+    expect(completed).toEqual([sent ? "Started." : "MEDIA:/tmp/orders.png\nStarted."]);
+  },
+);
+
+it.each([
+  ["", "MEDIA:/tmp/orders.png", "visible"],
+  ["NO_REPLY", "", "silent"],
+])(
+  "terminal result %j keeps recovered media only when not silent",
+  (resultText, expectedText, disposition) => {
+    const parser = createClaudeParser({ onCommentaryText: () => undefined });
+    finishFrames(
+      parser,
+      init("session-media-only-terminal"),
+      ...message("MEDIA:/tmp/orders.png"),
+      toolStart("toolu_1", 1),
+      messageStop,
+      result(resultText),
+    );
+    const output = parser.getOutput();
+    assert(output);
+    const prepared = prepareCliRunTerminalReply(
+      buildPreparedCliRunContext({ provider: "claude-cli" }),
+      output,
+    );
+    expect(prepared.text).toBe(expectedText);
+    expect(prepared.terminalReply.disposition).toBe(disposition);
+  },
+);
+
+it("preserves a quoted media reference through carryover serialization", () => {
+  const url = "https://example.com/video.mp4?token=abc,";
+  const parser = createClaudeParser({ onCommentaryText: () => undefined });
+  finishFrames(
+    parser,
+    init("session-quoted-media"),
+    ...message(`Reading back.\nMEDIA:"${url}"`),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done."),
+  );
+  const text = parser.getOutput()?.text ?? "";
+  expect(text).toContain(`MEDIA:"${url}"`);
+  expect(splitMediaFromOutput(text).mediaUrls).toEqual([url]);
 });
 
 it("delivers completed shared-prefix results before settlement and retains retry boundaries", () => {

@@ -167,6 +167,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   captureWebSearch?: boolean;
   omitPreToolText?: boolean;
   carryCommentaryMedia?: boolean;
+  isCommentaryMediaSentToSource?: (url: string) => boolean;
   turnTaint?: { observed: boolean };
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;

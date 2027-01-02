@@ -446,6 +446,21 @@ it.each(
   },
 );
 
+it("keeps pre-tool answer text and its file in a partial preview without tool progress", async () => {
+  scriptCliMessages([
+    { blocks: ["Total: $42.\nMEDIA:/tmp/orders.png", { tool: "tool-1" }] },
+    { blocks: ["Done."], result: "Done." },
+  ]);
+  const { onPartialReply } = replySpies();
+  const result = await executeCliTurn({ onPartialReply }, false);
+  assert(result.kind === "success");
+  const replies = result.runResult.payloads?.map((payload) =>
+    prepareCliReplyPayload(payload.text ?? ""),
+  );
+  expect(replies?.map((reply) => reply.text)).toEqual(["Total: $42.\n\nDone."]);
+  expect(replies?.flatMap((reply) => reply.mediaUrls ?? [])).toEqual(["/tmp/orders.png"]);
+});
+
 it("delivers commentary payloads without block streaming", async () => {
   useRawBlockDelivery();
   mockCommentary("A durable commentary update.", "commentary-payload-1", "Final answer.");
