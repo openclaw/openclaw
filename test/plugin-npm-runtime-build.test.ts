@@ -13,6 +13,8 @@ import {
   resolvePluginNpmRuntimeBuildPlan,
   type PluginPackageJson,
 } from "../scripts/lib/plugin-npm-runtime-build.mts";
+import { collectModuleSpecifiers } from "../scripts/root-dependency-ownership-audit.mts";
+import { listDirectoryTreeStrictSync } from "../src/infra/directory-walk.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../src/infra/runtime-worker-url.js";
 import { defineBundledChannelSetupEntry } from "../src/plugin-sdk/channel-entry-contract.js";
 import { createCommandTest } from "./helpers/command-fixture.js";
@@ -453,6 +455,18 @@ it("includes top-level public runtime surfaces", () => {
     index: path.join(packageDir, "index.ts"),
     "runtime-api": path.join(packageDir, "runtime-api.ts"),
   });
+});
+
+it("packages Firecrawl tool schemas without a runtime TypeBox dependency", async () => {
+  const plan = await buildRuntime(copyPluginBuildFixture("firecrawl"));
+  for (const { dirent, relativePath } of listDirectoryTreeStrictSync(plan.outDir)) {
+    if (dirent.isFile() && /\.[cm]?js$/u.test(relativePath)) {
+      for (const id of collectModuleSpecifiers(readSource(plan.outDir, relativePath))) {
+        expect(id).not.toMatch(/^typebox(?:\/|$)/u);
+      }
+    }
+  }
+  expect(plan.packageJson.dependencies?.typebox).toBeUndefined();
 });
 
 it("builds msteams startup runtime surfaces as CommonJS files", async () => {
