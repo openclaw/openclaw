@@ -13,7 +13,6 @@ import type {
 import { serializeDurableMessagePayloadOutcomes } from "../../channels/message/runtime.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { projectOutboundPayloadPlanForJson } from "../../infra/outbound/payloads.js";
-import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../delivery-evidence-values.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
 
@@ -109,7 +108,11 @@ type DurableSendResult = Awaited<ReturnType<typeof sendDurableMessageBatchCore>>
 
 export function deliveryStatusFromDurableSend(
   send: DurableSendResult,
-  payloads: AgentCommandDeliveryResult["payloads"],
+  attachmentEvidence?: {
+    outbound: AgentCommandDeliveryResult["payloads"];
+    textByIndex: ReadonlyMap<number, string>;
+    deliveredNonText: boolean;
+  },
 ): AgentCommandDeliveryStatus {
   const payloadOutcomes = serializeDurableMessagePayloadOutcomes(send.payloadOutcomes, {
     includeHookEffect: true,
@@ -120,28 +123,22 @@ export function deliveryStatusFromDurableSend(
     status: send.status,
     ...(payloadOutcomes ? { payloadOutcomes } : {}),
   } as const;
-  if (
-    (send.status === "sent" || send.status === "partial_failed") &&
-    payloads.some((payload) => getReplyPayloadMetadata(payload)?.assistantMediaFailures?.length)
-  ) {
-    const replyByOutboundIndex = payloads
-      .filter((payload) => hasReplyPayloadContent(payload))
-      .map((payload) => {
+  if (attachmentEvidence && (send.status === "sent" || send.status === "partial_failed")) {
+    const confirmed =
+      attachmentEvidence.deliveredNonText ||
+      send.payloadOutcomes?.some((outcome) => {
+        if (outcome.status === "suppressed" || !outcome.results?.length) {
+          return false;
+        }
+        const payload = attachmentEvidence.outbound[outcome.index];
+        const content = attachmentEvidence.textByIndex.get(outcome.index);
+        if (!payload || !content) {
+          return false;
+        }
         const failures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
-        const text = stripReplyPayloadResponsePrefix(payload, payload.text).trimStart();
-        return hasReplyPayloadContent({
-          ...payload,
-          text: stripReplyMediaFailureFallback(text, failures),
-        });
+        const text = stripReplyPayloadResponsePrefix(payload, content).trim();
+        return Boolean(stripReplyMediaFailureFallback(text, failures)?.trim());
       });
-    const confirmed = send.payloadOutcomes?.length
-      ? send.payloadOutcomes.some(
-          (outcome) =>
-            outcome.status !== "suppressed" &&
-            outcome.results?.length &&
-            replyByOutboundIndex[outcome.index],
-        )
-      : replyByOutboundIndex.length > 0 && replyByOutboundIndex.every(Boolean);
     return {
       ...status,
       status: confirmed ? "partial_failed" : "failed",

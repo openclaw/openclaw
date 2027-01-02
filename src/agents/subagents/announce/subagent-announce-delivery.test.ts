@@ -659,6 +659,13 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         idempotencyKey: "announce-qa-fallback-empty:text-direct",
       },
     }),
+    completionCase("confirmed requester answer with a rejected attachment", "thread", {
+      response: responseWithResult({
+        payloads: [{ text: "Monday total is 42." }],
+        deliveryStatus: { status: "partial_failed", reason: "attachment_rejected", resultCount: 1 },
+      }),
+      expected: { delivered: true, path: "direct", requesterVisibleFinalDelivered: true },
+    }),
     completionCase("visible but failed delivery", "thread", {
       response: responseWithResult({
         payloads: [{ text: "Tests passed and the PR is ready for review." }],
@@ -1383,6 +1390,16 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
           },
         ],
       },
+      expected: undeliveredCompletion,
+    },
+    {
+      name: "warning without a requester answer",
+      deliveryStatus: { status: "failed", reason: "attachment_rejected", resultCount: 1 },
+      expected: undeliveredCompletion,
+    },
+    {
+      name: "rejected attachment without a confirmed receipt",
+      deliveryStatus: { status: "partial_failed", reason: "attachment_rejected", resultCount: 0 },
       expected: undeliveredCompletion,
     },
     {

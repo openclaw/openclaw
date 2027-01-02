@@ -193,7 +193,7 @@ it("settles a delivered warning without reporting a rejected attachment as sent"
     succeeded: false,
     resultCount: 1,
   });
-  expect(result.deliverySucceeded).toBe(false);
+  expect(result.deliverySucceeded).toBe(true);
   expect(compactionTestRuntime.loadSessionEntry(target)?.pendingFinalDelivery).toBeUndefined();
 });
 

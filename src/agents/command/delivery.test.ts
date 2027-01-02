@@ -524,6 +524,18 @@ describe("deliverAgentCommandResult payload normalization", () => {
   it.each([
     { name: "warning alone", payloads: [report], partial: false },
     { name: "caption", payloads: [{ ...answer, ...report }], partial: true },
+    {
+      name: "a second, accepted file",
+      payloads: [{ mediaUrls: [report.mediaUrl, "./notes.txt"] }],
+      accepted: ["./notes.txt"],
+      partial: true,
+    },
+    {
+      name: "caption removed by a send hook",
+      payloads: [{ ...answer, ...report }],
+      stripCaption: true,
+      partial: false,
+    },
     { name: "separate answer", payloads: [answer, report], partial: true },
     {
       name: "suppressed answer",
@@ -547,19 +559,27 @@ describe("deliverAgentCommandResult payload normalization", () => {
       } as const,
       partial: false,
     },
-  ])("reports a rejected attachment with $name", async ({ payloads, missed, partial }) => {
-    const failure = { code: "unsupported-format", label: "report.xlsx", kind: "document" } as const;
+  ])("reports a rejected attachment with $name", async (testCase) => {
+    const { payloads, missed, partial, stripCaption, accepted } = testCase;
+    const failure = {
+      code: "unsupported-format",
+      label: "report.xlsx",
+      kind: "document",
+    } as const;
     normalizerMock.mockImplementation(
       () => async (payload) =>
         applyPreparedReplyMedia(payload, [{ source: report.mediaUrl, outcome: { failure } }]),
     );
     outboundMock.mockImplementationOnce(async (params) =>
-      params.payloads.flatMap((_, index) => {
+      params.payloads.flatMap(({ text = "", mediaUrls }, index) => {
         if (missed?.index === index) {
           params.onPayloadDeliveryOutcome?.(missed);
           return [];
         }
         params.onPayloadDeliveryOutcome?.({ index, status: "sent", results: sentMessage });
+        const content = stripCaption ? text.replace(answer.text, "").trim() : text;
+        params.onDeliveredPayload?.({ text: content, mediaUrls: mediaUrls ?? [] });
+        params.onMessageSentEvent?.({ success: true, content }, index);
         return sentMessage;
       }),
     );
@@ -570,7 +590,9 @@ describe("deliverAgentCommandResult payload normalization", () => {
       payloads,
     });
 
-    expect(outboundArgs().payloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
+    expect(outboundArgs().payloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+      accepted ?? [],
+    );
     expect(outboundArgs().payloads.map((payload) => payload.text)).toContainEqual(
       expect.stringContaining("report.xlsx"),
     );
@@ -584,7 +606,7 @@ describe("deliverAgentCommandResult payload normalization", () => {
       expect(delivered.deliveryStatus?.errorMessage).toContain("answer failed");
       expect(delivered.deliveryStatus?.reason).toBeUndefined();
     }
-    expect(delivered.deliverySucceeded).toBe(false);
+    expect(delivered.deliverySucceeded).toBe(missed?.status !== "failed");
   });
 
   it.each([false, true])("reports best-effort delivery failure (partial=%s)", async (partial) => {

@@ -6,6 +6,7 @@ import {
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
   type ReplyPayload,
   formatBtwTextForExternalDelivery,
 } from "../../auto-reply/reply-payload.js";
@@ -637,6 +638,15 @@ export async function deliverAgentCommandResult(
       const completion = resolvePendingFinalDeliveryCompletion(payloads);
       const assertPlatformSendCurrent = createAgentCommandDeliveryGuard(params, completion);
       const restartAbort = createRestartOnlyAbortSignal(opts.abortSignal);
+      const attachmentEvidence = normalizedPayloads.some(
+        (payload) => getReplyPayloadMetadata(payload)?.assistantMediaFailures?.length,
+      )
+        ? {
+            outbound: normalizedPayloads.filter((payload) => hasReplyPayloadContent(payload)),
+            textByIndex: new Map<number, string>(),
+            deliveredNonText: false,
+          }
+        : undefined;
       const sendReply = (recorded: typeof completion): Promise<DurableSendResult> =>
         sendDurableMessageBatchCore({
           cfg,
@@ -675,6 +685,19 @@ export async function deliverAgentCommandResult(
           assertDirectAdapterHandoff: assertPlatformSendCurrent,
           onError: logDeliveryError,
           onPayload: printPayload,
+          ...(attachmentEvidence
+            ? {
+                onMessageSentEvent: ({ content }, index) => {
+                  attachmentEvidence.textByIndex.set(index, content);
+                },
+                onDeliveredPayload: (payload) => {
+                  attachmentEvidence.deliveredNonText ||= hasReplyPayloadContent({
+                    ...payload,
+                    text: undefined,
+                  });
+                },
+              }
+            : {}),
           deps: createOutboundSendDeps(deps),
         });
       let send: DurableSendResult;
@@ -696,13 +719,13 @@ export async function deliverAgentCommandResult(
       if (restartAbort.signal?.aborted && send.status === "failed") {
         throw restartAbort.signal.reason;
       }
-      deliveryStatus = deliveryStatusFromDurableSend(send, normalizedPayloads);
+      deliveryStatus = deliveryStatusFromDurableSend(send, attachmentEvidence);
       queueWriteFailed = send.status === "failed" && send.stage === "queue";
       if (!bestEffortDeliver && (send.status === "failed" || send.status === "partial_failed")) {
         completeDelivery(deliveryStatus, false, true);
         throw send.error;
       }
-      deliverySucceeded = deliveryStatus.succeeded === true;
+      deliverySucceeded = send.status === "sent" || send.status === "suppressed";
     }
   }
   if (!deliveryStatus) {
