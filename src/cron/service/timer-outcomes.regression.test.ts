@@ -1330,6 +1330,22 @@ it("ends a one-time automation once an unavailable user list used up its retries
   }
 });
 
+it("ends a one-time automation at once when its owner was removed", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    ownerProfileId: "removed-owner",
+  });
+  apply(
+    cronHostRefusal(
+      new CronHostRefusalError(
+        operatorRefusalText("automation-owner-removed", "run this automation"),
+      ),
+    ),
+  );
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+});
+
 it("ends a waiting one-time automation after a successful Run now", () => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
