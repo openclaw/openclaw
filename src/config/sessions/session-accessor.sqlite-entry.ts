@@ -333,10 +333,8 @@ function patchSourceKeys(
   databaseKey: string,
 ) {
   const guard = options.workerGuard;
-  if (!canPrepareSessionPredicates(guard?.source)) {
-    return [];
-  }
   if (
+    !guard?.source ||
     typeof update === "function" ||
     update.kind === "lifecycle" ||
     options.assertCommitAllowed ||
@@ -349,7 +347,29 @@ function patchSourceKeys(
   ) {
     return undefined;
   }
-  return guard?.source && plainSessionEntryKeys(guard.source, databaseKey);
+  return plainSessionEntryKeys(guard.source, databaseKey);
+}
+
+function matchesPatchSourceKeys(
+  source: PreparedSessionSourceAuthority,
+  keys: readonly string[],
+  databaseKey: string,
+) {
+  return (
+    !source.transaction &&
+    !source.nativeSource &&
+    !source.opaqueCommitGuard &&
+    !source.hasOpaqueCheck &&
+    source.checks.length === keys.length &&
+    source.checks.every(
+      ({ predicate }, index) =>
+        predicate.sessionKey === keys[index] &&
+        databaseKey === `file:${predicate.source.databaseIdentity}` &&
+        !predicate.members &&
+        !predicate.transcript &&
+        !predicate.conversationAlternatives?.some((alternative) => alternative.length > 0),
+    )
+  );
 }
 
 async function patchSqliteSessionEntrySnapshot(
@@ -445,15 +465,14 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
-  const sourceKeys =
-    useWorker && getDatabaseEngineInput("agent")
-      ? patchSourceKeys(params, targetIdentity.key)
-      : undefined;
   const chatKeys =
-    sourceKeys &&
-    (params.selection.kind === "entry"
-      ? [sessionKey, ...sourceKeys]
-      : [sessionKey, ...params.selection.target.storeKeys, ...sourceKeys]);
+    useWorker &&
+    getDatabaseEngineInput("agent") &&
+    !canPrepareSessionPredicates(options.workerGuard?.source)
+      ? params.selection.kind === "entry"
+        ? [sessionKey]
+        : [sessionKey, ...params.selection.target.storeKeys]
+      : undefined;
   const shutdownCapture =
     captureWorker &&
     !creatingExecution &&
@@ -470,9 +489,20 @@ async function patchSqliteSessionEntrySnapshot(
         )
       : undefined;
   let queuedExecution = creatingExecution;
+  const sourceKeys =
+    !chatKeys && useWorker && getDatabaseEngineInput("agent")
+      ? patchSourceKeys(params, targetIdentity.key)
+      : undefined;
+  const writeKeys = sourceKeys?.length
+    ? [
+        sessionKey,
+        ...(params.selection.kind === "target" ? params.selection.target.storeKeys : []),
+        ...sourceKeys,
+      ]
+    : chatKeys;
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
-      chatKeys,
+      chatKeys: writeKeys,
       database: { ...databaseOptions, path: databasePath },
       expectedCreationIdentity: targetIdentity,
       databaseIdentity:
@@ -540,23 +570,8 @@ async function patchSqliteSessionEntrySnapshot(
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
         if (
-          sourceKeys &&
-          (source.transaction ||
-            source.checks.length !== sourceKeys.length ||
-            (sourceKeys.length > 0 &&
-              (source.nativeSource ||
-                source.opaqueCommitGuard ||
-                source.hasOpaqueCheck ||
-                source.checks.some(
-                  ({ predicate }, index) =>
-                    predicate.sessionKey !== sourceKeys[index] ||
-                    targetIdentity.key !== `file:${predicate.source.databaseIdentity}` ||
-                    predicate.members ||
-                    predicate.transcript ||
-                    predicate.conversationAlternatives?.some(
-                      (alternative) => alternative.length > 0,
-                    ),
-                ))))
+          (chatKeys && (source.checks.length || source.transaction)) ||
+          (sourceKeys && !matchesPatchSourceKeys(source, sourceKeys, targetIdentity.key))
         ) {
           await source.release?.();
           throw new Error("Session source changed during patch admission");
@@ -683,7 +698,7 @@ async function patchSqliteSessionEntrySnapshot(
       ? "foreground-reentrant"
       : "foreground",
     options.signal,
-    chatKeys,
+    writeKeys,
     stop ? "stop" : undefined,
   );
   let committed: SessionEntry | null;
