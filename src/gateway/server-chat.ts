@@ -1050,7 +1050,7 @@ export function createAgentEventHandler({
           data: { ...eventForClients.data, continuation: { source: runContext.wakeSource } },
         }),
       ...((!isControlUiVisible || isToolEvent) && {
-        sessionId: eventForClients.sessionId ?? runContext?.sessionId,
+        sessionId: eventForClients.sessionId ?? evt.deliverySessionId ?? runContext?.sessionId,
       }),
       ...(sessionKey
         ? {

@@ -24,6 +24,7 @@ import {
   getAgentEventLifecycleGeneration,
   onAgentRuntimeEvent,
   resetAgentEventsForTest,
+  withAgentRunLifecycleGeneration,
   type AgentEventPayload,
 } from "../infra/agent-events.js";
 import {
@@ -1244,28 +1245,44 @@ describe("agent event handler", () => {
         label: "Tool session",
         childSessions: ["agent:main:child"],
       });
-      const h = createHarness({ resolveSessionKeyForRun: () => sessionKey });
-      registerAgentRunContext(runId, {
-        sessionKey,
-        sessionId: "session-lean-id",
-        verboseLevel: "full",
-        isControlUiVisible,
-      });
+      const h = createHarness();
       h.toolEventRecipients.add(runId, "conn-run");
       h.sessionMessageSubscribers.subscribe("conn-message", sessionKey);
-      const tool = { name: "exec", toolCallId: "lean-1" };
-      await h.emitMany(runId, [
-        ["tool", { ...tool, phase: "start" }],
-        ["tool", { ...tool, phase: "update", outputOnly: true }, { seq: 2 }],
-      ]);
+      const subscription = subscribeAgentEvents(h.handler);
+      onTestFinished(subscription);
+      const emit = (data: Record<string, unknown>) =>
+        emitRuntimeAgentEvent({
+          runId,
+          stream: "tool",
+          data: { name: "exec", toolCallId: "lean-1", ...data },
+        });
+      withAgentRunLifecycleGeneration(getAgentEventLifecycleGeneration(), () => {
+        registerAgentRunContext(runId, {
+          sessionKey,
+          sessionId: "session-lean-id",
+          verboseLevel: "full",
+          isControlUiVisible,
+        });
+        emit({ phase: "start" });
+        emit({ phase: "update", outputOnly: true });
+        clearRegisteredAgentRunContext(runId);
+        expect(getAgentRunContext(runId)).toBeUndefined();
+        emit({ phase: "result", result: "done" });
+      });
+      await subscription.drain();
 
-      const payloads = [
-        ...h.broadcastToConnIds.mock.calls.map(([, payload]) => payload),
-        ...h.nodeSendToSession.mock.calls.map((call) => call[2]),
-      ];
-      expect(payloads).toHaveLength(isControlUiVisible ? 3 : 1);
-      for (const payload of payloads) {
+      const clients = h.targetedAgent().map(([, payload]) => payload);
+      const nodes = h.nodeAgent().map((call) => call[2]);
+      expect(clients.map((payload) => payload.data.phase)).toEqual(["start", "result"]);
+      expect(h.targetedAgent().at(-1)?.[2]).toEqual(
+        new Set([isControlUiVisible ? "conn-run" : "conn-message"]),
+      );
+      expect(nodes.map((payload) => payload.data.phase)).toEqual(
+        isControlUiVisible ? ["start", "update", "result"] : [],
+      );
+      for (const payload of [...clients, ...nodes]) {
         expect(payload).toMatchObject({ runId, sessionKey, sessionId: "session-lean-id" });
+        expect(payload).not.toHaveProperty("deliverySessionId");
         expect(payload).not.toHaveProperty("session");
         expect(payload).not.toHaveProperty("label");
         expect(payload).not.toHaveProperty("childSessions");
