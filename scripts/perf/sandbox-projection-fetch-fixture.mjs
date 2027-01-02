@@ -53,6 +53,7 @@ function options() {
 }
 
 function* fastImportRecords({ files, updates, fileBytes, revisions }) {
+  const fillerBlock = "export const syntheticFixture = 'workspace source only';\n".repeat(1024);
   function commit(ref, mark, message, parent) {
     return (
       `commit refs/heads/${ref}\nmark :${mark}\n` +
@@ -61,24 +62,30 @@ function* fastImportRecords({ files, updates, fileBytes, revisions }) {
       (parent === undefined ? "" : `from :${parent}\n`)
     );
   }
-  function file(index, revision, size) {
+  function* file(index, revision, size) {
     const header = `// synthetic file ${index}, revision ${revision}\n`;
     const entropy = createHash("shake256", { outputLength: 768 }).update(header).digest("hex");
-    const filler = "export const syntheticFixture = 'workspace source only';\n";
-    const body = (header + entropy + "\n").padEnd(size, filler).slice(0, size);
+    const prefix = (header + entropy + "\n").slice(0, size);
     const directory = String(index % updates).padStart(4, "0");
     const name = String(index).padStart(5, "0");
-    return `M 100644 inline src/d${directory}/file${name}.ts\ndata ${size}\n${body}\n`;
+    let chunk = `M 100644 inline src/d${directory}/file${name}.ts\ndata ${size}\n${prefix}`;
+    let remaining = size - prefix.length;
+    while (remaining > fillerBlock.length) {
+      yield chunk + fillerBlock;
+      chunk = "";
+      remaining -= fillerBlock.length;
+    }
+    yield chunk + fillerBlock.slice(0, remaining) + "\n";
   }
   yield commit("main", 1, "initial synthetic source");
   for (let i = 0; i < files; i++) {
-    yield file(i, 0, fileBytes);
+    yield* file(i, 0, fileBytes);
   }
   yield "\n";
   for (let revision = 1; revision <= revisions; revision++) {
     yield commit("main", revision + 1, `synthetic history ${revision}`);
     for (let i = 0; i < updates; i++) {
-      yield file(i, revision, 1536);
+      yield* file(i, revision, 1536);
     }
     yield "\n";
     if (revision % 100 === 0) {
@@ -87,7 +94,7 @@ function* fastImportRecords({ files, updates, fileBytes, revisions }) {
   }
   yield commit("main", revisions + 2, "selected projection base");
   for (let i = 0; i < updates; i++) {
-    yield file(i, revisions + 1, fileBytes);
+    yield* file(i, revisions + 1, fileBytes);
   }
   yield "\n";
   const branchParentMarks = [
@@ -97,7 +104,7 @@ function* fastImportRecords({ files, updates, fileBytes, revisions }) {
   ];
   for (const [i, parent] of branchParentMarks.entries()) {
     yield commit(`pr-${i + 1}`, revisions + 3 + i, `synthetic PR ${i + 1}`, parent);
-    yield file(i, revisions + 2 + i, fileBytes);
+    yield* file(i, revisions + 2 + i, fileBytes);
     yield "\n";
   }
   yield "done\n";
@@ -118,8 +125,7 @@ async function prepare(args) {
     GIT_TERMINAL_PROMPT: "0",
   };
   const git = (...argv) =>
-    execFileSync("git", argv, {
-      cwd: source,
+    execFileSync("git", ["-C", source, ...argv], {
       env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "inherit"],
@@ -134,8 +140,7 @@ async function prepare(args) {
   const logPath = path.join(root, "fast-import.log");
   const log = openSync(logPath, "w");
   try {
-    const child = spawn("git", ["fast-import", "--quiet"], {
-      cwd: source,
+    const child = spawn("git", ["-C", source, "fast-import", "--quiet"], {
       env,
       stdio: ["pipe", log, log],
     });
@@ -160,8 +165,9 @@ async function prepare(args) {
   git("read-tree", "--reset", "-u", "HEAD");
   const fetchUrl = pathToFileURL(source);
   if (process.platform !== "win32") {
-    fetchUrl.pathname = fetchUrl.pathname.replace(/[^a-zA-Z0-9%/_.~-]/gu, (ch) =>
-      `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+    fetchUrl.pathname = fetchUrl.pathname.replace(
+      /[^a-zA-Z0-9%/_.~-]/gu,
+      (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
     );
   }
   const report = {

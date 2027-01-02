@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
@@ -10,24 +10,28 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const script = path.resolve("scripts/perf/sandbox-projection-fetch-fixture.mjs");
 const node = process.versions.bun ? "node" : process.execPath;
-const base = "c1b1c305399bb0764becbd7437d1883e63ea021c";
+const base = "873dbef27fe47aa751d9744d5f074bbd9d689d25";
 const heads = [
-  "43b060e74e719707e9087d25c65b40544a1b38ad",
-  "43e4c03f11a620781758a37ef3389569154d2961",
-  "edef76ea5f536fbc7c15a30e09130027209d19a3",
+  "303dae4cc1161ff4f08c220b2048f1c45ba41da0",
+  "f000c74ff383ea1a8320335f40bfee30feb86c97",
+  "9169006f603fa846748bf5d468d99b89c4ca4971",
 ];
 
-function generate(output: string, args: string[], env = process.env) {
+function generate(
+  output: string,
+  args: string[],
+  options: Pick<SpawnSyncOptions, "cwd" | "env"> = {},
+) {
   return spawnSync(node, [script, "--output", output, ...args], {
-    env,
+    ...options,
     encoding: "utf8",
     timeout: 10_000,
   });
 }
 
-it("reproduces the projection history, checked-out bytes and fetch report", () => {
+it("reproduces the projection history, multi-chunk file bytes and fetch report", () => {
   const output = path.join(tempDirs.make("projection-fetch-"), "space & café");
-  const dimensions = ["--files=5", "--file-bytes=1600", "--revisions=3", "--updates=2"];
+  const dimensions = ["--files=5", "--file-bytes=131073", "--revisions=3", "--updates=2"];
   const result = generate(output, dimensions);
   expect(result.status, result.stderr).toBe(0);
   const source = realpathSync(path.join(output, "source"));
@@ -46,7 +50,7 @@ it("reproduces the projection history, checked-out bytes and fetch report", () =
     remote: "https://github.com/example/projection.git",
     insteadOf: expect.any(String),
     files: 5,
-    currentTreeBytes: 8000,
+    currentTreeBytes: 655365,
     historyRevisions: 3,
     updatedPathsPerRevision: 2,
     gitCountObjects: git("count-objects", "-v"),
@@ -56,7 +60,7 @@ it("reproduces the projection history, checked-out bytes and fetch report", () =
   expect(refs).toEqual([base, ...heads]);
   const checkedOut = readFileSync(path.join(source, "src/d0000/file00000.ts"));
   expect(createHash("sha256").update(checkedOut).digest("hex")).toBe(
-    "0103110c0e2ff38013210a7ef113f0692dfc2274f69cd37a9bf0b48c2019e433",
+    "9e5008a71699f7f6eb62c751d9968d9343c8f16a9a35080f52b4911e0f28b1ad",
   );
 });
 
@@ -84,7 +88,7 @@ it("preserves an occupied output and rejects invalid dimensions before creating 
 });
 
 it.skipIf(process.platform === "win32")(
-  "reports the refusing fast-import exit and preserves its log",
+  "selects Git through the caller's relative PATH and reports its fast-import refusal",
   () => {
     const root = tempDirs.make("projection-import-");
     const bin = path.join(root, "bin");
@@ -93,7 +97,9 @@ it.skipIf(process.platform === "win32")(
       path.join(bin, "git"),
       [
         "#!/bin/sh",
-        'if [ "$1" = fast-import ]; then',
+        'if [ "$1" = -C ]; then operation=$3; else operation=$1; fi',
+        'echo "$operation" >> "$HOME/git-commands"',
+        'if [ "$operation" = fast-import ]; then',
         "  exec 0<&-",
         "  echo 'fixture refused fast-import' >&2",
         "  exit 42",
@@ -106,12 +112,13 @@ it.skipIf(process.platform === "win32")(
     const output = path.join(root, "fixture");
     const dimensions = ["--files=96", "--file-bytes=65536", "--revisions=3", "--updates=2"];
     const result = generate(output, dimensions, {
-      ...process.env,
-      PATH: [bin, process.env.PATH].join(path.delimiter),
+      cwd: root,
+      env: { ...process.env, PATH: ["bin", process.env.PATH].join(path.delimiter) },
     });
     const log = path.join(realpathSync(output), "fast-import.log");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`fast-import failed (42); inspect ${log}`);
+    expect(readFileSync(path.join(output, "git-commands"), "utf8").split("\n")).toContain("init");
     expect(readFileSync(log, "utf8")).toBe("fixture refused fast-import\n");
     expect(result.stdout).toBe("");
     expect(existsSync(path.join(output, "fixture.json"))).toBe(false);
