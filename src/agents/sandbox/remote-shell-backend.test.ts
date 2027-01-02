@@ -798,7 +798,7 @@ it
     );
     const prefix = explicitPath ? path.join(root, "addons") : bin;
     const pathPrepend = automaticOnly
-      ? mergeGatewayAgentCliPath()
+      ? (mergeGatewayAgentCliPath() ?? [])
       : mode === "default"
         ? []
         : [prefix];
