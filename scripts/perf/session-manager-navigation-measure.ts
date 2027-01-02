@@ -30,7 +30,7 @@ const replacements = [
   "agents/sessions/session-manager-core",
   "agents/sessions/session-manager-append",
   "config/sessions/session-actor-transcript-replica",
-  ...(values["cache-ttl"] ? ["config/sessions/session-cache-ttl-prefix"] : []),
+  ...(values["cache-ttl"] ? ["agents/sessions/session-manager-codec"] : []),
 ].map((name) =>
   registerPerfOwnerReplacement(
     new URL(`../../src/${name}.ts`, import.meta.url).href,

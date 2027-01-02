@@ -2569,6 +2569,7 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  @Config(shadows = [HiddenMagnifier::class])
   fun acceptedSendHidesKeyboardWhileRejectedSendKeepsItForEditing() {
     prefs.gatewayRegistry.upsert(
       GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
@@ -2595,8 +2596,7 @@ class ChatComposerLayoutTest {
     ) {
       val gate = CompletableDeferred<Unit>()
       withChatSendRequests(onSendJob = sendJob::set, responseGate = gate, sendFailure = failure) { sent ->
-        editor.performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
-        editor.performTextReplacement(text)
+        editor.performClick().performTextReplacement(text)
         composeRule.onNodeWithContentDescription(nativeString("Send message")).assertIsEnabled().performClick()
         composeRule.waitUntil { composeRule.runOnIdle { sent.isNotEmpty() } }
         beforeSettlement()

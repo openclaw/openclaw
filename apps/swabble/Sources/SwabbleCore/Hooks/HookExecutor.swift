@@ -53,21 +53,23 @@ public actor HookExecutor {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
 
-        try process.run()
-
         let timeoutNanos = UInt64(max(config.hook.timeoutSeconds, 0.1) * 1_000_000_000)
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                process.waitUntilExit()
+        var timeout: Task<Void, any Error>?
+        defer { timeout?.cancel() }
+        try await withCheckedThrowingContinuation { (exit: CheckedContinuation<Void, any Error>) in
+            process.terminationHandler = { _ in exit.resume() }
+            do {
+                try process.run()
+            } catch {
+                exit.resume(throwing: error)
+                return
             }
-            group.addTask {
+            timeout = Task {
                 try await Task.sleep(nanoseconds: timeoutNanos)
                 if process.isRunning {
                     process.terminate()
                 }
             }
-            try await group.next()
-            group.cancelAll()
         }
         self.lastRun = Date()
     }

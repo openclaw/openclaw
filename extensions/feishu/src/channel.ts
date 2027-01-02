@@ -85,7 +85,7 @@ import {
   FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER,
   normalizePossibleLocalImagePath,
 } from "./outbound.js";
-import { resolveFeishuGroupToolPolicy } from "./policy.js";
+import { resolveFeishuGroupSystemPrompt, resolveFeishuGroupToolPolicy } from "./policy.js";
 import {
   assertFeishuCardWithinEnvelope,
   buildFeishuPresentationCard,
@@ -691,6 +691,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
       },
       groups: {
         resolveToolPolicy: resolveFeishuGroupToolPolicy,
+        resolveSystemPrompt: resolveFeishuGroupSystemPrompt,
       },
       conversationBindings: {
         bindingStore: "adapter",

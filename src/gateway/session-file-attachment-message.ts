@@ -1,8 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
-import { readPersistedMediaImageLayout } from "../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { splitMediaOutput } from "../media/parse-output.js";
+import { readPersistedMediaImageLayout } from "../media/prompt-image-input.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   readAssistantDisplayContent,
