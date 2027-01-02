@@ -3,6 +3,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { i18n } from "../../../i18n/index.ts";
+import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
 import { projectMutableSource } from "../../../lib/reactive/projection.ts";
 import type { SessionToolOverrides } from "../../../lib/sessions/patch.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
@@ -20,10 +21,12 @@ import {
   ComposerMenuLoadingRows,
   renderComposerMenuOption as ComposerMenuOption,
 } from "./chat-composer-menu.tsx";
+import { resolveChatSlashCommandArgOptions } from "./chat-composer-menus.ts";
 import { ChatComposerPlusMenu } from "./chat-composer-plus-menu.tsx";
 import type { ChatComposerPlusMenuProps as Menu } from "./chat-composer-plus-menu.types.ts";
 import { createSlashMenu, type SlashMenuHost } from "./chat-composer-slash-menu-state.ts";
 import { SlashMenu } from "./chat-composer-slash-menu.tsx";
+import type { ChatComposerProps } from "./chat-composer-types.ts";
 
 function mountSlashMenu(paneId: string, draft = "/") {
   const host: SlashMenuHost = {
@@ -43,6 +46,20 @@ function mountSlashMenu(paneId: string, draft = "/") {
   menu.update(draft, host);
   return { menu, host, view };
 }
+
+it("runs a bare /context first and offers its views after it", () => {
+  const { menu, host } = mountSlashMenu("menu-context-views", "/context ");
+  const command = SLASH_COMMANDS.find((entry) => entry.key === "context")!;
+  // SAFETY: only /think reads the composer props.
+  const props = {} as ChatComposerProps;
+  host.resolveArgOptions = (entry) => resolveChatSlashCommandArgOptions(entry, props);
+  menu.selectCommand(command, host);
+  flush();
+  expect(menu.state.slashMenuArgItems).toEqual(["", "list", "detail", "map", "json", "help"]);
+  expect(menu.handleKeydown(new KeyboardEvent("keydown", { key: "Enter" }), host)).toBe(true);
+  expect(host.commitDraft).toHaveBeenLastCalledWith("/context");
+  expect(host.runCommand).toHaveBeenCalledOnce();
+});
 
 it("navigates the full slash menu in visual order and runs the highlighted command", async () => {
   const { menu, host, view } = mountSlashMenu("menu-keyboard-order");

@@ -228,6 +228,17 @@ const structuredDiscordArgCases: Array<{
     expectedPrompt: "/config get agents.defaults.model",
   },
   { command: "debug", optionValues: { action: "unset" }, expectedPrompt: "/debug unset" },
+  {
+    command: "approve",
+    optionValues: { id: "plugin:42 allow-once", decision: "deny" },
+    expectedPrompt: "/approve deny plugin:42 allow-once",
+  },
+  {
+    command: "approve",
+    optionValues: { input: "plugin:42 deny" },
+    expectedPrompt: "/approve plugin:42 deny",
+  },
+  { command: "context", optionValues: { input: "detail" }, expectedPrompt: "/context detail" },
 ];
 
 it.each(structuredDiscordArgCases)(

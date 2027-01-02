@@ -207,6 +207,36 @@ it("uses autocomplete for /acp action so inline action values are accepted", asy
   expect(respond).toHaveBeenCalledWith(expectedChoices("steer", "status", "install"));
 });
 
+it("gives /approve an id field and a fixed list of decisions", () => {
+  expect(createNativeCommand("approve").serializeOptions()).toEqual([
+    {
+      name: "id",
+      description: "Approval id from the pending request",
+      type: ApplicationCommandOptionType.String,
+      required: true,
+    },
+    {
+      name: "decision",
+      description: "allow-once, allow-always, or deny",
+      type: ApplicationCommandOptionType.String,
+      required: true,
+      choices: expectedChoices("allow-once", "allow-always", "deny"),
+    },
+  ]);
+});
+
+it("offers the /context views as choices and still allows a bare /context", () => {
+  expect(createNativeCommand("context").serializeOptions()).toEqual([
+    {
+      name: "view",
+      description: "list, detail, map, json, or help",
+      type: ApplicationCommandOptionType.String,
+      required: false,
+      choices: expectedChoices("list", "detail", "map", "json", "help"),
+    },
+  ]);
+});
+
 it("uses the routed agent cutoff in fast mode autocomplete", async () => {
   const { findCommandByNativeName } = await import("openclaw/plugin-sdk/native-command-registry");
   const command = findCommandByNativeName("fast", "discord");
