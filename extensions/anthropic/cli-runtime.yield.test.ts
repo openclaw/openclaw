@@ -134,6 +134,63 @@ it.each([
   },
 );
 
+it.each([
+  { ending: true, background: false },
+  { ending: true, background: true },
+  { ending: false, background: false },
+])(
+  "stops only a confirmed yield before the next request ($ending, background=$background)",
+  async ({ ending, background }) => {
+    const context = await harness.context(
+      String.raw`
+import { createInterface } from "node:readline";
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+let hooks;
+let inputs = 0;
+for await (const line of createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line);
+  if (message.type === "control_request") {
+    hooks = message.request.hooks;
+    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {} } });
+  } else if (message.type === "user" && ++inputs === 1 && hooks?.PostToolUse) {
+    if (process.env.BACKGROUND === "yes") {
+      send({ type: "system", subtype: "task_started", task_id: "background", task_type: "local_agent", is_backgrounded: true });
+    }
+    send({ type: "control_request", request_id: "yield", request: { subtype: "hook_callback",
+      callback_id: hooks.PostToolUse[0].hookCallbackIds[0],
+      input: { hook_event_name: "PostToolUse", tool_name: "mcp__openclaw__sessions_yield" } } });
+  } else {
+    const stopped = message.type === "control_response" && message.response.response.continue === false;
+    send({ type: "result", subtype: "success", is_error: false,
+      result: stopped ? "" : "No response requested.",
+      ...(stopped ? { terminal_reason: "hook_stopped", stop_reason: "tool_use" } : {}) });
+  }
+}
+`,
+      { liveSession: harness.liveSession(), completeYieldTurn: () => ending },
+      { BACKGROUND: background ? "yes" : "no" },
+    );
+    const records = await collectClaudeCli(context);
+    const result = records.find((record) => record.type === "result");
+    expect(result).toMatchObject({
+      subtype: "success",
+      is_error: false,
+      result: ending ? "" : "No response requested.",
+    });
+    expect(result?.terminal_reason).toBeUndefined();
+    if (background) {
+      expect(context.liveSession!.current()).toBeUndefined();
+    } else {
+      const handle = context.liveSession!.current();
+      expect(handle?.isIdle()).toBe(true);
+      expect(await collectClaudeCli(context)).toEqual([
+        expect.objectContaining({ type: "result", result: "No response requested." }),
+      ]);
+      expect(context.liveSession!.current()).toBe(handle);
+    }
+  },
+);
+
 it("keeps genuine cancellation an error without emitting a successful yield result", async () => {
   const controller = new AbortController();
   const context = await harness.context(fixture, {

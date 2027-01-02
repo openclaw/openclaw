@@ -68,10 +68,16 @@ export function createCliYieldTurnEnd(
   let yielded = false;
   let deliveredForInput = false;
   let pendingAfterSourceReply = false;
+  let completedNatively = false;
   return {
     yielded: () => yielded,
     suppressesAssistantOutput: () =>
-      (yielded || turnInterrupt.reason() === "source_reply") && turnInterrupt.isSupported(),
+      completedNatively ||
+      ((yielded || turnInterrupt.reason() === "source_reply") && turnInterrupt.isSupported()),
+    completeNatively() {
+      completedNatively ||= yielded || pendingAfterSourceReply;
+      return completedNatively;
+    },
     markYielded() {
       yielded = true;
     },
@@ -89,7 +95,11 @@ export function createCliYieldTurnEnd(
         (deliveredForInput || options.isOptionalSettleWake?.() === true);
     },
     onToolResult(toolName: string, isError: boolean | undefined) {
-      if (isError || stripOpenClawMcpToolPrefix(toolName) !== "sessions_yield") {
+      if (
+        completedNatively ||
+        isError ||
+        stripOpenClawMcpToolPrefix(toolName) !== "sessions_yield"
+      ) {
         return;
       }
       if (yielded) {

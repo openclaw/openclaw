@@ -24,10 +24,11 @@ function message(role: "assistant" | "user", content: Record<string, unknown>[])
 }
 
 it.each([
-  [true, "Late duplicate reply"],
-  [false, "Late duplicate reply"],
-  [false, "HEARTBEAT_OK"],
-] as const)("settles yield after receipt (%s, %s)", async (interruptible, lateReply) => {
+  [true, "Late duplicate reply", false],
+  [true, "Late duplicate reply", true],
+  [false, "Late duplicate reply", false],
+  [false, "HEARTBEAT_OK", false],
+] as const)("settles yield (%s, %s, %s)", async (interruptible, lateReply, native) => {
   const order: string[] = [];
   const interrupt = async (reason: string) => {
     order.push(reason);
@@ -69,6 +70,9 @@ it.each([
     mcp.markMcpLoopbackToolCallFinished(call);
     mcp.markMcpLoopbackRequestFinished(request);
     order.push("answered");
+    if (native) {
+      expect(execution.completeYieldTurn?.()).toBe(true);
+    }
     const receipt = message("user", [{ type: "tool_result", tool_use_id: "yield-1", ...result }]);
     yield receipt;
     yield receipt;
@@ -106,7 +110,7 @@ it.each([
     },
     classifyResult: classifyEmbeddedAgentRunResultForModelFallback,
   });
-  expect(order).toEqual(interruptible ? ["answered", "yield"] : ["answered"]);
+  expect(order).toEqual(interruptible && !native ? ["answered", "yield"] : ["answered"]);
   expect(attempts).toEqual(["primary"]);
   expect(outcome.attempts).toEqual([]);
   if (interruptible) {
@@ -269,9 +273,13 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "ends a turn whose reply was already sent when its yield is already pending (sent %s)",
-  async (sentReply) => {
+it.each([
+  { sentReply: true, native: false },
+  { sentReply: true, native: true },
+  { sentReply: false, native: true },
+])(
+  "ends an already-pending yield only after a reply (sent $sentReply, native $native)",
+  async ({ sentReply, native }) => {
     const order: string[] = [];
     const { context } = await createExecution();
     context.mcpDeliveryCapture = true;
@@ -345,6 +353,9 @@ it.each([true, false])(
         },
       };
       loopback("sessions_yield", {}, pending);
+      if (native) {
+        expect(execution.completeYieldTurn?.()).toBe(sentReply);
+      }
       yield message("user", [{ type: "tool_result", tool_use_id: "yield-1", ...pending }]);
       order.push("yield-receipt");
       yield message("assistant", [{ type: "text", text: narration }]);
@@ -352,7 +363,9 @@ it.each([true, false])(
     };
     context.executionTarget = { kind: "plugin", execute };
     const output = await executePreparedCliRun(context);
-    expect(order).toEqual(sentReply ? ["yield-receipt", "source_reply"] : ["yield-receipt"]);
+    expect(order).toEqual(
+      sentReply && !native ? ["yield-receipt", "source_reply"] : ["yield-receipt"],
+    );
     expect(output.text).toBe(sentReply ? "" : narration);
   },
 );

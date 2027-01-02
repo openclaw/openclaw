@@ -326,6 +326,7 @@ export async function executePluginOwnedProcess(params: {
     captureKey?: string;
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
     registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
+    completeYieldTurn?: () => boolean;
     waitForTurnInterrupt?: () => Promise<void>;
     onInputSubmitted?: (
       recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
@@ -613,6 +614,7 @@ export async function executePluginOwnedProcess(params: {
           },
         });
       }),
+      completeYieldTurn: params.mcpCapture?.completeYieldTurn,
       ...(detachReplyBackend
         ? {
             registerMessageInjection: AsyncLocalStorage.bind(
