@@ -897,6 +897,7 @@ class OpenShellSandboxBackendImpl {
     };
     const verify = [
       "verify() (",
+      'test ! -L "$1"',
       'cd "$1"',
       "invalid=$(find . ! -type d ! -type f -print -quit)",
       'test -z "$invalid"',
@@ -914,8 +915,7 @@ class OpenShellSandboxBackendImpl {
     ];
     const existing = await run([
       ...verify,
-      'test ! -L "$1"',
-      'if test -e "$1"; then verify "$1"; printf verified; else printf missing; fi',
+      'if test -e "$1" || test -L "$1"; then verify "$1"; printf verified; else printf missing; fi',
     ]);
     if (existing === "verified") {
       return;
@@ -937,9 +937,11 @@ class OpenShellSandboxBackendImpl {
         ];
       }),
       'verify "$stage"',
-      'mv -nT -- "$stage" "$1"',
-      'test ! -d "$stage"',
-      "trap - EXIT",
+      'if mv -nT -- "$stage" "$1" && test ! -d "$stage"; then',
+      "  trap - EXIT",
+      "else",
+      '  verify "$1"',
+      "fi",
       "printf verified",
     ]);
     if (published !== "verified") {

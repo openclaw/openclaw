@@ -1023,6 +1023,34 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     expect(
       seedUploadCalls().filter(([p]) => path.basename(p.args.at(-2)) === "seed.txt"),
     ).toHaveLength(1);
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    for (const winner of ["identical", "changed", "linked"]) {
+      const destination = "concurrent-" + winner;
+      const target = path.join(guest, "skills", destination);
+      sdkMocks.runSshSandboxCommand.mockImplementationOnce(async (params) => {
+        const missing = await ssh(params);
+        expect(missing.stdout.toString()).toBe("missing");
+        if (winner === "linked") {
+          await fs.symlink(dir, target);
+        } else {
+          await fs.cp(dir, target, { recursive: true });
+          if (winner === "changed") {
+            await fs.writeFile(path.join(target, "SKILL.md"), "guest copy");
+          }
+        }
+        return missing;
+      });
+      const result = g.publish!({ ...request, destination });
+      if (winner === "identical") {
+        await result;
+      } else {
+        await expect(result).rejects.toThrow();
+      }
+      expect((await fs.lstat(target)).isSymbolicLink()).toBe(winner === "linked");
+      expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe(
+        winner === "changed" ? "guest copy" : "approved",
+      );
+    }
     await fs.writeFile(path.join(dir, "SKILL.md"), "locally changed");
     await expect(g.publish!(request)).rejects.toThrow();
     expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("locally changed");
@@ -1037,6 +1065,9 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       }),
     ).rejects.toThrow();
     expect((await fs.readdir(path.join(guest, "skills"))).toSorted()).toEqual([
+      "concurrent-changed",
+      "concurrent-identical",
+      "concurrent-linked",
       "demo-v1",
       "ordinary",
     ]);
