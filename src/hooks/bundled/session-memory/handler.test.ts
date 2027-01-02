@@ -106,6 +106,53 @@ async function expectPathMissing(targetPath: string): Promise<void> {
 
 describe("session-memory hook", () => {
   it.each([
+    { tools: { allow: ["web_fetch"] }, saved: false },
+    { tools: { deny: ["group:fs", "group:memory"] }, saved: false },
+    { tools: { profile: "minimal" }, saved: false },
+    { tools: { allow: ["write"] }, saved: true },
+    { tools: { allow: ["group:memory"], deny: ["group:fs"] }, saved: true },
+    { tools: { profile: "minimal", alsoAllow: ["memory_get"] }, saved: true },
+  ] satisfies Array<{ tools: NonNullable<OpenClawConfig["tools"]>; saved: boolean }>)(
+    "applies persistence policy $tools (saved: $saved) to manual and automatic resets",
+    async ({ tools, saved }) => {
+      for (const boundary of [
+        { type: "command", action: "new" },
+        { type: "command", action: "reset" },
+        { type: "session", action: "auto-reset" },
+      ] as const) {
+        const workspaceDir = createCaseWorkspace();
+        const cfg: OpenClawConfig = {
+          agents: { entries: { reader: { workspace: workspaceDir, tools } } },
+          session: { store: path.join(workspaceDir, "sessions.json") },
+        };
+        const event = createHookEvent(boundary.type, boundary.action, "agent:reader:main", {
+          agentId: "reader",
+          cfg,
+          workspaceDir,
+          sessionEntry: { sessionId: "policy-session" },
+          previousSessionMemory: {
+            status: "available",
+            content: "user: Synthetic retained excerpt",
+            originClass: "agent",
+          },
+          reason: "idle",
+        });
+        await handler(event);
+        await flushSessionMemoryWritesForTest();
+        if (saved) {
+          const files = await fs.readdir(path.join(workspaceDir, "memory"));
+          expect(files).toHaveLength(1);
+          await expect(readMemory(workspaceDir, files[0])).resolves.toContain(
+            "user: Synthetic retained excerpt",
+          );
+        } else {
+          await expectPathMissing(path.join(workspaceDir, "memory"));
+        }
+      }
+    },
+  );
+
+  it.each([
     { type: "command", action: "new", sessionKey: "agent:main:dashboard:incognito-new" },
     { type: "session", action: "auto-reset", sessionKey: "agent:main:dashboard:incognito-idle" },
     { type: "command", action: "reset", sessionKey: "agent:main:private", incognito: true },

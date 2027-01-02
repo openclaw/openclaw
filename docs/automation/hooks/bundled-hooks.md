@@ -117,7 +117,10 @@ suffix if that name exists. Dates use `agents.defaults.userTimezone`, then proce
 | `model`      | Agent default | Optional configured alias, bare model ID on the default provider, or `provider/model` used for slug generation. |
 
 The file is written in the background. Wait for `Session context saved to ...` in
-logs before expecting it. Incognito sessions are never saved.
+logs before expecting it. Incognito sessions are never saved. Agents whose tool
+policy allows neither file-writing nor memory tools are also skipped, before
+writing files or asking a model to name the file. Agents with permitted memory
+tools keep saving snapshots even when their file-writing tools are disabled.
 
 The file is a filtered excerpt, not a complete transcript or a summary. It omits
 slash commands, tool messages, input from other sessions, and silent replies.

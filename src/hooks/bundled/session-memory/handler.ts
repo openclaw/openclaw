@@ -14,14 +14,20 @@ import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
 } from "../../../agents/agent-scope.js";
+import { prepareConversationCapabilityProfile } from "../../../agents/conversation-capability-profile.js";
+import { projectConversationToolNames } from "../../../agents/conversation-tool-policy-pipeline.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
+import { expandToolGroups } from "../../../agents/tool-policy.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../../../infra/env.js";
 import { publishSessionMemoryNote } from "../../../infra/fs-safe-filesystem-worker.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import { getMemoryCapabilityRegistration } from "../../../plugins/memory-state.js";
+import { getPluginRegistryForContext } from "../../../plugins/runtime.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../../process/gateway-work-admission.js";
 import {
   isIncognitoSessionKey,
@@ -337,12 +343,38 @@ const saveSessionToMemory: HookHandler = async (event) => {
     event.type === "command"
       ? (context.previousSessionEntry ?? context.sessionEntry)
       : context.sessionEntry
-  ) as { sessionId?: string; incognito?: boolean } | undefined;
+  ) as Partial<SessionEntry> | undefined;
   if (isIncognitoSessionKey(event.sessionKey) || sessionEntry?.incognito === true) {
     return undefined;
   }
   const agentId = requireSessionMemoryAgentId(event);
   const cfg = context.cfg as OpenClawConfig | undefined;
+  const memory = getMemoryCapabilityRegistration();
+  const memoryTools = (getPluginRegistryForContext()?.tools ?? [])
+    .filter((tool) => memory && tool.pluginId === memory.pluginId)
+    .flatMap((tool) => tool.names);
+  const permitted = projectConversationToolNames({
+    capabilityProfile: await prepareConversationCapabilityProfile({
+      config: cfg,
+      agentId,
+      sessionKey: event.sessionKey,
+      modelProvider: sessionEntry?.modelProvider,
+      modelId: sessionEntry?.model,
+    }),
+    toolNames: [
+      "write",
+      "edit",
+      "apply_patch",
+      ...expandToolGroups(["group:memory"]),
+      ...memoryTools,
+    ],
+    toolMeta: ({ name }) =>
+      memory && memoryTools.includes(name) ? { pluginId: memory.pluginId } : undefined,
+    warn: () => {},
+  });
+  if (permitted.length === 0) {
+    return undefined;
+  }
   const captureComplete = createDeferredCore();
   const captureAndSave = async () => {
     const transcript =
