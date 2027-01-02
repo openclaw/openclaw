@@ -248,6 +248,7 @@ export function createOpenClawDelegateToolsForRun(
       "Run 'configure model provider <id>'. Only with the exact path it returns, send 'config set-ref <path> <source> <ref-id> provider <alias>'. Use saved references from this setup or masked entry only. Never request or echo keys, invent resolvers or send CLI flags. " +
       "Custom/local provider IDs are user-defined. api selects protocol. " +
       "connectMcpServer requires a direct owner chat and human consent. " +
+      'To add a remote MCP server and sign in, send \'config set mcp.servers.<name> {"url":"<url>","transport":"streamable-http","auth":"oauth"}\' with connectMcpServer \'<name>\'. Use transport "sse" for an SSE server. ' +
       "Report each outcome, even pending or unsupported. Changes wait for the user to approve unless current Full Access or standing delegation permits. Approve in requesting chat (buttons or /approve), else Control UI/OpenClaw apps.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
