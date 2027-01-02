@@ -184,22 +184,35 @@ it("reports a redacted, collapsed, bounded prefix of the last of two rejected re
 it.each([
   { name: "cut-off JSON", text: '{"headline":"Reading the log","assessment":"The run' },
   { name: "no visible text", text: "" },
-])("reports an exhausted output budget instead of invalid JSON: $name", async ({ text }) => {
-  const completeModel = vi
-    .fn<typeof defaultCompleteModel>()
-    .mockResolvedValue({ ...modelMessage({}), text, truncated: true });
+  { name: "malformed retry", text: "", later: "not JSON" },
+  { name: "malformed fallback", text: "", later: "not JSON", fallbacks: ["fixture/recovery"] },
+])("reports an exhausted output budget: $name", async ({ text, later, fallbacks }) => {
+  const cfg = {
+    agents: { defaults: { utilityModel: { primary: "fixture/primary", fallbacks } } },
+  };
+  const truncated = { ...modelMessage({}), text, truncated: true as const };
+  const last = later === undefined ? truncated : { ...modelMessage({}), text: later };
+  let calls = 0;
+  const complete: NonNullable<Parameters<typeof runUtilityCompletion>[1]> = async () =>
+    calls++ % 2 === 0 ? truncated : last;
   const request = createSessionObserverCompletion({
-    getConfig: () => ({}),
-    prepareModel: vi.fn(async () => ({ ...preparedModel(), config: {} })),
-    completeModel,
+    getConfig: () => cfg,
+    prepareModel: async () => ({
+      ...preparedModel(),
+      config: cfg,
+      provider: "fixture",
+      model: "primary",
+      useUtilityModel: true,
+    }),
+    completeModel: (params) => runUtilityCompletion(params, complete),
     isCurrent: () => true,
     readEntry: async () => undefined,
   });
   const error = await request(observerState(), []).catch((caught: unknown) => caught);
   expect(error).toBeInstanceOf(Error);
-  expect((error as Error).message).toContain("ran out of output tokens");
-  expect((error as Error).message).not.toContain("invalid JSON");
-  expect(completeModel).toHaveBeenCalledTimes(2);
+  expect((error as Error).message).toContain("output tokens ran out");
+  expect((error as Error).message).toContain(`last rejected output: ${last.text}`);
+  expect(calls).toBe(fallbacks ? 4 : 2);
 });
 
 it("publishes a slow Auto digest with preferred sampling and a configured Codex command", async () => {
