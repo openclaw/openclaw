@@ -10,6 +10,7 @@ import {
 } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import {
+  applyChangedLines,
   OPENING_TEXT,
   promptDelta,
   SECTION_ORDER_CHANGED,
@@ -105,6 +106,12 @@ function applyPromptUpdate(view: PromptView, update: string): PromptView {
       continue;
     }
     const first = next.findIndex(([name]) => name === heading);
+    const patched =
+      first >= 0 && group.length === 1 && applyChangedLines(next[first]![1], group[0]![1]);
+    if (patched) {
+      next[first] = [heading, patched];
+      continue;
+    }
     const after = placement?.[1] === OPENING_TEXT ? "" : placement?.[1];
     const at =
       first >= 0

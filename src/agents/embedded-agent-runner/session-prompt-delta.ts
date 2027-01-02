@@ -1,3 +1,5 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+
 export const SECTION_ORDER_CHANGED =
   "Section order changed. The complete current system prompt below replaces all earlier sections and their order.\n\n";
 
@@ -51,6 +53,71 @@ function promptSections(text: string) {
   return { sections, order };
 }
 
+const LINES_CHANGED = "(Only these lines changed. The rest of this section still applies.)";
+const REMOVED = "Removed: ";
+const ADDED_AFTER = "Added after: ";
+const LINE_REFERENCE_CHARS = 80;
+
+const lineReference = (line: string) =>
+  line.length > LINE_REFERENCE_CHARS ? `${truncateUtf16Safe(line, LINE_REFERENCE_CHARS)}…` : line;
+
+/** Applies a section update that lists only changed lines; undefined when it doesn't fit the section. */
+export function applyChangedLines(section: string, update: string): string | undefined {
+  const [heading, marker, ...changes] = update.trimEnd().split("\n");
+  const lines = section.trimEnd().split("\n");
+  if (marker !== LINES_CHANGED || lines[0] !== heading) {
+    return undefined;
+  }
+  let at: number | undefined;
+  for (const change of changes) {
+    const keyword = [REMOVED, ADDED_AFTER].find((candidate) => change.startsWith(candidate));
+    if (!keyword) {
+      if (at === undefined) {
+        return undefined;
+      }
+      lines.splice(at, 0, change);
+      at += 1;
+      continue;
+    }
+    const reference = change.slice(keyword.length);
+    const index = lines.findIndex((line) => lineReference(line) === reference);
+    if (index < 0) {
+      return undefined;
+    }
+    if (keyword === REMOVED) {
+      lines.splice(index, 1);
+    } else {
+      at = index + 1;
+    }
+  }
+  return lines.join("\n");
+}
+
+function changedLines(previous: string, current: string): string | undefined {
+  const before = previous.trimEnd().split("\n");
+  const after = current.trimEnd().split("\n");
+  const kept = new Set(before);
+  const wanted = new Set(after);
+  const removed = before.filter((line) => !wanted.has(line));
+  const changes = removed.map((line) => REMOVED + lineReference(line));
+  for (const [index, line] of after.entries()) {
+    if (kept.has(line)) {
+      continue;
+    }
+    if (index > 0 && kept.has(after[index - 1]!)) {
+      changes.push(ADDED_AFTER + lineReference(after[index - 1]!));
+    }
+    changes.push(line);
+  }
+  const update = [after[0], LINES_CHANGED, ...changes].join("\n");
+  return update.length * 2 < current.length &&
+    splitPromptSections(update).length === 1 &&
+    !changes.some((line) => FENCE.test(line)) &&
+    applyChangedLines(previous, update) === current.trimEnd()
+    ? update
+    : undefined;
+}
+
 export function promptDelta(previous: string, current: string): string[] {
   const before = promptSections(previous);
   const after = promptSections(current);
@@ -72,8 +139,12 @@ export function promptDelta(previous: string, current: string): string[] {
       sections.push(
         `${section.trimEnd()}\n(Placed ${index ? `after ${headings[index - 1] || OPENING_TEXT}` : "first"}.)`,
       );
-    } else if (before.sections.get(heading)?.join("") !== section) {
-      sections.push(section);
+    } else {
+      const earlier = before.sections.get(heading);
+      if (earlier?.join("") !== section) {
+        const single = heading && earlier?.length === 1 && group.length === 1;
+        sections.push((single && changedLines(earlier[0]!, section)) || section);
+      }
     }
     before.sections.delete(heading);
   }
