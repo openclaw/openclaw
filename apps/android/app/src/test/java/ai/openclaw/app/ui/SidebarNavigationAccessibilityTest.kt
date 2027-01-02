@@ -36,6 +36,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -192,11 +193,10 @@ class SidebarNavigationAccessibilityTest {
       drafts[owner.copy(sessionKey = "agent:main:android-unverified", routingVerified = false)] = "Unverified draft"
       drafts[owner.copy(sessionKey = queued.key)] = "Queued follow-up draft"
       drafts[owner.copy(sessionKey = saved.key)] = "Existing conversation draft"
-      model.chatComposerState.addAttachments(fileOwner, listOf(PendingAttachment(id = "packing", fileName = "packing.txt", mimeType = "text/plain", base64 = "ZmlsZQ==")))
     }
 
+    awaitDraft("Plan the weekend")
     composeRule.onNodeWithText("Plan the weekend").assertIsDisplayed().performClick()
-    composeRule.onNodeWithText("packing.txt").assertIsDisplayed().performClick()
     composeRule.onNodeWithText("Other gateway draft").assertDoesNotExist()
     composeRule.onNodeWithText("Other agent draft").assertDoesNotExist()
     composeRule.onNodeWithText("Unverified draft").assertDoesNotExist()
@@ -205,20 +205,25 @@ class SidebarNavigationAccessibilityTest {
     composeRule.onNodeWithText("Queued conversation").assertIsDisplayed()
     composeRule.onNodeWithText("Saved conversation").assertIsDisplayed()
     composeRule.runOnIdle {
-      assertEquals(listOf(owner.sessionKey, fileOwner.sessionKey), selectedSessions)
+      assertEquals(listOf(owner.sessionKey), selectedSessions)
       assertEquals("Plan the weekend", model.chatComposerState.textDrafts[owner])
       assertEquals("Existing conversation draft", model.chatComposerState.textDrafts[owner.copy(sessionKey = saved.key)])
       displayedSessions.value = listOf(queued)
+      model.chatComposerState.addAttachments(fileOwner, listOf(PendingAttachment(id = "packing", fileName = "packing.txt", mimeType = "text/plain", base64 = "ZmlsZQ==")))
     }
+    awaitDraft("packing.txt")
+    composeRule.onNodeWithText("packing.txt").assertIsDisplayed().performClick()
     composeRule.onNodeWithText("Saved conversation").assertDoesNotExist()
     composeRule.onNodeWithText("Existing conversation draft").assertDoesNotExist()
     composeRule.runOnIdle {
+      assertEquals(listOf(owner.sessionKey, fileOwner.sessionKey), selectedSessions)
       assertEquals("Existing conversation draft", model.chatComposerState.textDrafts[owner.copy(sessionKey = saved.key)])
       model.chatComposerState.textDrafts[owner] = ""
     }
     composeRule.onNodeWithText("Plan the weekend").assertDoesNotExist()
     composeRule.onNodeWithText("packing.txt").assertIsDisplayed()
     composeRule.runOnIdle { prefs.gatewayRegistry.setActive("gateway-b") }
+    awaitDraft("Other gateway draft")
     composeRule.onNodeWithText("Other gateway draft").assertIsDisplayed()
     composeRule.onNodeWithText("packing.txt").assertDoesNotExist()
   }
@@ -235,6 +240,7 @@ class SidebarNavigationAccessibilityTest {
     val saved = ChatSessionEntry(key = "agent:main:saved", sessionId = "saved-session", updatedAtMs = 10, displayName = "Saved conversation")
     val queued = ChatSessionEntry(key = "agent:main:android-queued", updatedAtMs = 20, localFallbackTitle = "Queued conversation")
     showSidebar(sessions = listOf(saved, queued))
+    awaitDraft("Plan the weekend")
     composeRule.onNodeWithText("Plan the weekend").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick)).performClick()
     composeRule.onNodeWithText("Saved conversation").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
     composeRule.onNodeWithText("Queued conversation").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
@@ -346,6 +352,10 @@ class SidebarNavigationAccessibilityTest {
         }
       }
     }
+  }
+
+  private fun awaitDraft(text: String) {
+    composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.onAllNodesWithText(text).fetchSemanticsNodes().size == 1 }
   }
 
   private fun page(label: String) = composeRule.onNode(hasText(label) and hasAnyAncestor(hasTestTag("sidebar-pages-sheet")))
