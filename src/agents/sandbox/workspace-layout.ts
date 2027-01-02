@@ -34,7 +34,10 @@ import {
   sharedSourcesOverlapWorkspace,
 } from "./docker-mount-source.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
-import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
+import {
+  resolvePodmanSandboxRuntimeInfo,
+  validateSandboxContainerEngineTarget,
+} from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
   assertSandboxRegistryRetirementCurrent,
@@ -323,15 +326,25 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
+    const sharedNative =
+      scopeKey === "shared" && (cfg.backend === "docker" || cfg.backend === "podman")
+        ? { user: cfg.docker.user }
+        : undefined;
+    if (cfg.backend === "podman" && sharedNative?.user?.trim()) {
+      const podman = await resolvePodmanSandboxRuntimeInfo().catch(() => undefined);
+      assertCurrent?.();
+      if (!podman || podman.rootless) {
+        sharedNative.user =
+          podman?.target.key === "local" ? process.geteuid?.().toString() : undefined;
+      }
+    }
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,
       agentWorkspaceDir,
       params.config?.agents?.defaults?.skipBootstrap,
       params.config?.agents?.defaults?.skipOptionalBootstrapFiles,
       guard,
-      scopeKey === "shared" && (cfg.backend === "docker" || cfg.backend === "podman")
-        ? { user: cfg.docker.user }
-        : undefined,
+      sharedNative,
     );
   } else {
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);

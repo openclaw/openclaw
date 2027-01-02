@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -29,6 +30,7 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import * as engine from "./container-engine.js";
 import * as sourceNamespace from "./docker-mount-source.js";
 import { assertSharedSandboxMountPlan, prepareSandboxMountPlan } from "./mount-plan.js";
+import * as podman from "./podman-runtime.js";
 import { updateBrowserRegistry, updateRegistry } from "./registry.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "./runtime-status.js";
@@ -247,12 +249,21 @@ function waitForGate(
 }
 
 describe("sandbox workspace preparation", () => {
-  async function setup() {
+  async function setup(podmanUser?: string) {
     const { root, sandbox, seed } = await workspaceFixture();
     vi.stubEnv("OPENCLAW_STATE_DIR", root);
     const config = {
       agents: {
-        defaults: { skipBootstrap: true, sandbox: { mode: "all", workspaceRoot: sandbox } },
+        defaults: {
+          skipBootstrap: true,
+          sandbox: {
+            mode: "all",
+            workspaceRoot: sandbox,
+            ...(podmanUser
+              ? { scope: "shared" as const, backend: "podman", docker: { user: podmanUser } }
+              : {}),
+          },
+        },
       },
     } as const;
     const cfg = resolveSandboxConfigForAgent(config, "main");
@@ -275,6 +286,34 @@ describe("sandbox workspace preparation", () => {
   }
 
   afterEach(() => vi.unstubAllEnvs());
+
+  it.skipIf(process.platform === "win32")(
+    "uses the Podman bind owner when a shared folder is reopened with keep-id",
+    async () => {
+      const uid = expectDefined(process.geteuid?.(), "host user");
+      const user = `${uid + 2}:1000`;
+      const { prepare } = await setup(user);
+      using runtime = vi.spyOn(podman, "resolvePodmanSandboxRuntimeInfo");
+      using filesystem = vi.spyOn(workspaceFilesystem, "runWorkspaceFilesystemOperation");
+      const open = async (rootless: boolean, key = "local") => {
+        runtime.mockResolvedValue({
+          rootless,
+          version: "6.2.1",
+          machine: false,
+          target: { key, globalArgs: [] },
+        });
+        filesystem.mockClear();
+        await prepare();
+        const copy = filesystem.mock.calls
+          .map(([operation]) => operation)
+          .find((op) => op.kind === "copy");
+        return expectDefined(copy?.sharedNative, "shared workspace preparation").user;
+      };
+      expect(await open(false)).toBe(user);
+      expect(await open(true)).toBe(String(uid));
+      expect(await open(true, "socket:other")).toBeUndefined();
+    },
+  );
 
   it("keeps configured and default checkouts out of an existing team directory", async () => {
     const { sandbox } = await setup();

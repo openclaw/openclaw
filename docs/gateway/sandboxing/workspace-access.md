@@ -46,6 +46,10 @@ can't confirm that ownership stays the same for that account, have the owner or
 an administrator match the shared folder's owner, group and permissions to the
 parent. Keep the files in place, then reopen the chat.
 
+With rootless Podman, `keep-id` maps the sandbox account to the user running
+Podman on the host. Check that host user's access when switching from Docker,
+even if `docker.user` stays the same.
+
 OpenClaw leaves permissions on existing folders alone. On Linux, it checks for access
 control lists with the system `getfacl` or Python 3 before creating a shared folder.
 If OpenClaw can't verify or preserve the parent folder's permissions on Linux or macOS,
