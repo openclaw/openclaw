@@ -161,6 +161,7 @@ it.each([
 
 it.each([
   ["a typed reply", savedQuestion(answeredText, [message("user", "Yes", 1_100)])],
+  ["a typed option number", savedQuestion(answeredText, [message("user", "01", 1_100)])],
   ["a replacement message", savedQuestion(replacedText)],
   ["a shortened result", savedQuestion(answeredText.slice(0, -5))],
 ])("adds no saved question card for %s", (_case, messages) => {
@@ -171,11 +172,11 @@ it.each([
   ["expires", expiredText, [formatQuestion]],
   [
     "is answered in the panel",
-    'Choice: Yes\nBudget: 900\n\n{"status":"answered","answers":{"answers":{"choice":["Yes"],"budget":["900"]}}}',
+    'Choice: Yes\nBudget: 500\n\n{"status":"answered","answers":{"answers":{"choice":["Yes"],"budget":["500"]}}}',
     [formatQuestion, budgetQuestion],
   ],
 ])("keeps the card when a question %s after a refused reply", (_case, result, asked) => {
-  const saved = savedItems(savedQuestion(result, [message("user", "Yes", 1_100)], asked));
+  const saved = savedItems(savedQuestion(result, [message("user", "1", 1_100)], asked));
 
   expect(saved.some((item) => item.kind === "question")).toBe(true);
 });

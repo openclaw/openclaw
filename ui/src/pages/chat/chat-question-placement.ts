@@ -7,7 +7,6 @@ import type { QuestionPrompt } from "../../app/question-prompt.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatQuestionPanelEnglish } from "../../i18n/locales/en-chat-question-panel.ts";
 import type { ChatItem, RecordedQuestion, ToolCard } from "../../lib/chat/chat-types.ts";
-import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import {
   rawMessageTimestamp,
@@ -66,10 +65,7 @@ function readAskedQuestions(args: unknown): RecordedQuestion["questions"] {
     }
     const { id: questionId, question } = value;
     const header = truncateUtf16Safe(value.header.trim(), 12);
-    const options = (Array.isArray(value.options) ? value.options : []).flatMap((option) =>
-      isRecord(option) && typeof option.label === "string" ? [{ label: option.label }] : [],
-    );
-    return parseQuestion({ questionId, header, question, options }) ?? [];
+    return parseQuestion({ questionId, header, question, options: [] }) ?? [];
   });
 }
 
@@ -97,50 +93,17 @@ function readQuestionOutcome(
 }
 
 function findAskUserCall(history: readonly unknown[], resultIndex: number, callId: string) {
-  const replies: string[] = [];
+  let replied = false;
   for (let index = resultIndex; index >= 0; index--) {
     const message = history[index];
     const cards = extractToolCardsCached(message);
     const call = cards.find((card) => card.callId === callId && card.args !== undefined);
     if (call) {
-      return { call, replies };
+      return { call, replied };
     }
-    if (cards.length === 0 && safeNormalizeMessage(message)?.role === "user") {
-      replies.push(extractTextCached(message) ?? "");
-    }
+    replied ||= cards.length === 0 && safeNormalizeMessage(message)?.role === "user";
   }
   return undefined;
-}
-
-function replyShowsAnswers(
-  reply: string,
-  { questions, answers }: Pick<RecordedQuestion, "questions" | "answers">,
-): boolean {
-  const lines = reply.split("\n");
-  const values = lines.map((line) => line.replace(/^[^:=-]+[:=-]/u, ""));
-  const typed = new Set(
-    [
-      reply,
-      ...lines,
-      ...values,
-      ...[...lines, ...values].flatMap((line) => line.split(/[,;]/u)),
-    ].map((part) => part.trim().toLowerCase()),
-  );
-  return questions.every(({ questionId, options }) => {
-    const answered = answers?.answers[questionId] ?? [];
-    return (
-      answered.length > 0 &&
-      answered.every((answer) => {
-        const value = answer.trim().toLowerCase();
-        const option = options.findIndex(({ label }) => label === answer);
-        return (
-          typed.has(value) ||
-          (option >= 0 &&
-            (typed.has(String(option + 1)) || typed.has(value.replace(/\s+\(recommended\)$/u, ""))))
-        );
-      })
-    );
-  });
 }
 
 export function createRecordedQuestionProjector(
@@ -176,10 +139,7 @@ export function createRecordedQuestionProjector(
         return [];
       }
       const recorded: RecordedQuestion = { ...outcome, questions, answeredElsewhere: false };
-      if (
-        outcome.status === "answered" &&
-        asked.replies.some((reply) => replyShowsAnswers(reply, recorded))
-      ) {
+      if (outcome.status === "answered" && questions.length === 1 && asked.replied) {
         return [];
       }
       if (matchesSearch) {
