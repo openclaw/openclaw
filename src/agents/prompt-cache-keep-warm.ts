@@ -32,6 +32,7 @@ import {
 import { resolveFreshSessionTotalTokens, type SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { boundContextEngineAssembly } from "../context-engine/bounded-context.js";
+import { resolveEffectiveContextEngineId } from "../context-engine/registry-selection.js";
 import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
@@ -39,8 +40,8 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
+import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import {
   isGatewayRestartDraining,
@@ -181,6 +182,7 @@ const NOTED_SKIPS = new Set([
   "prewarm unsupported on this route",
   "prewarm unsupported on the ultrafast tier",
   "not interactive",
+  "custom context engine",
 ]);
 const MAX_NOTED_SKIPS = 256;
 const STOPPED_SUMMARY_SETTLE_MS = 5_000;
@@ -328,6 +330,10 @@ async function readPlan(
   previous?: ServedRoute,
   betweenTools = false,
 ): Promise<Plan | string> {
+  const registry = getPluginRegistryForContext();
+  const customEngine =
+    registry !== null &&
+    resolveEffectiveContextEngineId(cfg, registry) !== defaultSlotIdForKey("contextEngine");
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
   }
@@ -361,10 +367,9 @@ async function readPlan(
   const ahead = settledWindow !== undefined || previous !== undefined;
   const model =
     previous ?? resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry }).model;
-  const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
     !isIdleSummaryDisabled(cfg) &&
-    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
+    !customEngine &&
     (ahead || readOwedNotesSource(entry) === undefined);
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
@@ -409,6 +414,9 @@ async function readPlan(
   const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
   if (promptTokens < MIN_PROMPT_TOKENS) {
     return "small prompt";
+  }
+  if (customEngine) {
+    return "custom context engine";
   }
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";

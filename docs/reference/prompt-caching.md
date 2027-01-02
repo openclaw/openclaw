@@ -57,6 +57,7 @@ Keep-warm runs only when:
 - The last prompt was at least 50,000 tokens and the session is not near its compaction limit.
 - The route has a known cache lifetime from 5 minutes to one hour. This covers native OpenAI Responses with GPT-5.6 and later, Anthropic cache writes, and Kimi on Moonshot's API. Gemini, ChatGPT sign-in, Vertex, Bedrock Converse, and local models are not supported.
 - The session uses the built-in OpenClaw runtime, not Codex.
+- The session uses the default context engine. A selected context engine whose plugin is disabled counts as the default.
 - `cacheRetention` is not `"none"`, and fast mode is not `auto`.
 - A person used the session recently. Automations, subagents, and ACP sessions do not get keep-warm, except those eligible for an [idle summary](#idle-summary).
 
@@ -108,7 +109,7 @@ The same routes and minimum prompt size as keep-warm apply, and the same setting
 
 ### When background summaries are off
 
-Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine).
+Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when an active non-default [context engine](/concepts/context-engine) is selected (one whose plugin is disabled does not count).
 
 <a id="worker-turns" />
 
