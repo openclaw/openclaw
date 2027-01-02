@@ -37,6 +37,7 @@ import {
 import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
 import {
   subagentCompletionStatus,
+  subagentStoppedWithGateway,
   subagentWorkerOutcomeStatus,
 } from "../registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
@@ -375,7 +376,9 @@ async function runSubagentAnnounceFlowBound(
       : {
           ok: "completed; ready for parent review",
           timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
-          error: `failed: ${outcome.error || "unknown error"}`,
+          error: subagentStoppedWithGateway(outcome)
+            ? "interrupted by Gateway restart"
+            : `failed: ${outcome.error || "unknown error"}`,
           unknown: outcome.error || "worker outcome unknown",
           interrupted: outcome.error || "worker outcome unknown",
         }[workerStatus];

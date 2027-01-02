@@ -7,7 +7,6 @@ import {
   resolveRecordedRequester,
 } from "./subagent-child-owner-match.js";
 import { isDeliveryTerminalForRequesterSettle } from "./subagent-delivery-state.js";
-import { subagentStoppedWithGateway } from "./subagent-lifecycle-events.js";
 import {
   buildSubagentRunReadTopology,
   resolveControllerSessionKey,
@@ -34,7 +33,7 @@ import {
   getSubagentSessionStartedAt,
   isSubagentRunPausedForContinuation,
   resolveSubagentCollectorCompletion,
-  resolveSubagentSessionStatus,
+  resolveSubagentVisibleStatus,
 } from "./subagent-session-metrics.js";
 import type { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
 
@@ -52,9 +51,7 @@ function readSessionDisplayFacts(entry: SubagentRunReadRecord | null, now: numbe
     ownerSessionKey: resolveControllerSessionKey(entry).trim() || undefined,
     active: isSubagentRunLive(entry) || isSubagentRunQueued(entry),
     paused: isSubagentRunPausedForContinuation(entry),
-    status: subagentStoppedWithGateway(entry.execution.outcome)
-      ? ("interrupted" as const)
-      : resolveSubagentSessionStatus(entry),
+    status: resolveSubagentVisibleStatus(entry),
     startedAt: getSubagentSessionStartedAt(entry),
     endedAt: entry.execution.endedAt,
     runtimeMs: getSubagentSessionRuntimeMs(entry, now),
