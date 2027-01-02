@@ -137,8 +137,9 @@ export const healthHandlers: GatewayRequestHandlers = {
         }),
       };
     };
-    const collect = () =>
+    const collect = (blockedStore?: "state" | "agent") =>
       prepareStatusSummary({
+        ...(blockedStore ? { blockedStore, config: cfg } : {}),
         includeSensitive,
         includeChannelSummary: params.includeChannelSummary !== false,
         includeCliProjection: params.includeCliProjection === true,
@@ -146,6 +147,11 @@ export const healthHandlers: GatewayRequestHandlers = {
         ...(hostDesktopStatus ? { hostDesktopStatus } : {}),
       });
     const { readConnection, readTimeoutMs } = cfg.database?.postgres ?? {};
+    const splitEngines = readConnection
+      ? (await import("../../infra/database-engine/registry.js")).resolveDatabaseFamilyEngines(cfg)
+      : undefined;
+    const pluginOnly =
+      splitEngines && splitEngines.state !== "postgres" && splitEngines.agent !== "postgres";
     const known = async () => {
       if (!readConnection) {
         return undefined;
@@ -156,9 +162,46 @@ export const healthHandlers: GatewayRequestHandlers = {
       if (state.routing !== "blocked" || state.reason === "unprobed") {
         return undefined;
       }
-      const result = await partial();
-      if (result && !hasRecentReaderFailure(readTimeoutMs)) {
+      if (!hasRecentReaderFailure(readTimeoutMs)) {
         recheckPostgresReader();
+      }
+      if (pluginOnly) {
+        return undefined;
+      }
+      const result = await partial();
+      if (result && splitEngines && splitEngines.state !== splitEngines.agent) {
+        const affected = splitEngines.state === "postgres" ? "state" : "agent";
+        const mixed = await collect(affected);
+        return {
+          publish() {
+            const { summary, missingRoute } = mixed.publish();
+            const unavailable: string[] = [];
+            if (affected === "agent") {
+              unavailable.push("sessions");
+            }
+            if (affected === "state" || missingRoute) {
+              unavailable.push("heartbeat");
+            }
+            if (affected === "state" && params.includeChannelSummary !== false) {
+              unavailable.push("channelSummary");
+            }
+            return {
+              summary: {
+                ...summary,
+                partial: true,
+                databaseReader: state,
+                unavailable,
+                ...(affected === "agent"
+                  ? { sessions: { ...summary.sessions, count: null, byAgent: [] } }
+                  : {}),
+                ...(unavailable.includes("heartbeat")
+                  ? { heartbeat: { defaultAgentId: null, agents: [] } }
+                  : {}),
+                ...(unavailable.includes("channelSummary") ? { channelSummary: null } : {}),
+              },
+            };
+          },
+        };
       }
       return result;
     };
@@ -170,7 +213,7 @@ export const healthHandlers: GatewayRequestHandlers = {
           error instanceof Error &&
           error.message.includes("PostgreSQL reader blocked:")
         ) {
-          const degraded = await partial();
+          const degraded = await known();
           if (degraded) {
             return degraded;
           }
@@ -180,6 +223,11 @@ export const healthHandlers: GatewayRequestHandlers = {
     const workerPools = await readGatewayWorkerPoolFacts();
     const childRuntime = await prepareChildRuntimeViability();
     const status = prepared.publish().summary;
+    const readerWarning = pluginOnly
+      ? (
+          await import("../../infra/database-engine/postgres-reader-status.js")
+        ).postgresReaderStatus()
+      : undefined;
     const shutdownBudget = context.hostLifecycle?.getShutdownBudget?.();
     const activeWork = shutdownBudget
       ? readGatewayMaintenanceWork(createGatewayServerActiveWorkInspectors(context))
@@ -196,6 +244,9 @@ export const healthHandlers: GatewayRequestHandlers = {
       true,
       {
         ...status,
+        ...(readerWarning?.routing === "blocked" && readerWarning.reason !== "unprobed"
+          ? { databaseReader: readerWarning }
+          : {}),
         tlsRenewalValidFrom: context.getTlsRenewalValidFrom?.(),
         modelRuntime: getPreparedModelRuntimeStartupStatus(),
         ...readGatewayProcessVitals(context.getEventLoopHealth),

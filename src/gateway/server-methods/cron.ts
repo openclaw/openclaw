@@ -39,6 +39,7 @@ import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronDeliveryPreview, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { readCronReport } from "../../infra/agent-run-registry.automation.js";
+import { withPostgresStartup } from "../../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
@@ -832,6 +833,14 @@ export const cronHandlers: GatewayRequestHandlers = {
 };
 
 for (const [method, handler] of Object.entries(cronHandlers)) {
+  const mutation =
+    method === "cron.add" ||
+    method === "cron.update" ||
+    method === "cron.remove" ||
+    method === "cron.bind" ||
+    method === "cron.reauthorize" ||
+    method === "cron.acknowledgeFailure" ||
+    method === "cron.scratch.set";
   const invoke: GatewayRequestHandler = async (args) => {
     const identity = args.client?.internal?.agentRuntimeIdentity;
     if (!identity) {
@@ -894,7 +903,11 @@ for (const [method, handler] of Object.entries(cronHandlers)) {
   };
   const wrapped: GatewayRequestHandler = async (args) => {
     try {
-      await invoke(args);
+      if (mutation) {
+        await withPostgresStartup(async () => invoke(args));
+      } else {
+        await invoke(args);
+      }
     } catch (error) {
       respondError(error, args);
     }

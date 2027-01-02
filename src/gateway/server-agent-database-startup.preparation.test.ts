@@ -8,6 +8,7 @@ import {
   PreparedModelRuntimePublicationSupersededError,
 } from "../agents/prepared-model-runtime.errors.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isPostgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { AgentDatabaseSchemaAdmissionChangedError } from "../state/agent-database-admission-error.js";
 import {
@@ -548,6 +549,24 @@ it("retries publication when a config reload retires its plugin generation", asy
     expectAdmission(fleet, "idle");
     expect(mocks.refreshModels).toHaveBeenCalledTimes(2);
     expectLog(mocks.warn, supersededRetryMessage, { agentId: "idle", attempt: 1 });
+  });
+});
+
+it("admits a deferred agent without consulting a stopped reader", async ({ signal }) => {
+  const fleet = createFleet(["main"]);
+  mocks.journal.mockImplementation(async () => {
+    if (!isPostgresWriterOperation()) {
+      throw new Error("PostgreSQL reader blocked: unreachable");
+    }
+    return "absent";
+  });
+  await fleet.run(async (admission) => {
+    fleet.inspect(0);
+    await withinTest(admission.pendingPreparation ?? Promise.resolve(), signal);
+    expect(mocks.journal).toHaveBeenCalled();
+    expectAdmission(fleet, "main");
+    expect(mocks.opened).toHaveBeenCalledOnce();
+    expect(isPostgresWriterOperation()).toBe(false);
   });
 });
 

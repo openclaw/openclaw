@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { retryAsync } from "../infra/retry.js";
 import {
@@ -334,7 +335,7 @@ class AgentDatabaseStartupAdmission {
         }
       });
       const checked = Promise.allSettled(inspections.map(({ result }) => result));
-      const work = runInDetachedAsyncContext(async () => {
+      const prepareAgent = async () => {
         const preparation: {
           maintenance?: () => Promise<void>;
           recoverInputs?: AgentRestartInputRecovery;
@@ -660,8 +661,8 @@ class AgentDatabaseStartupAdmission {
             release?.();
           }
         }
-      });
-      this.track(work);
+      };
+      this.track(runInDetachedAsyncContext(() => withPostgresStartup(prepareAgent)));
     }
     return refusals;
   }

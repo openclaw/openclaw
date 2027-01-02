@@ -4,14 +4,12 @@ import { computeBackoffMs, createDeliveryReaderLog } from "./delivery-recovery.s
 import type { GatewayScheduler, GatewaySchedulerScope } from "./gateway-scheduler.js";
 import {
   drainPendingSessionDelivery,
+  loadSessionDeliveryForRecovery,
+  listSessionDeliveriesForRecovery,
   type DeliverSessionDeliveryFn,
   type SessionDeliveryRecoveryLogger,
   type SettleSessionDeliveryFn,
 } from "./session-delivery-queue-recovery.js";
-import {
-  loadPendingSessionDeliveries,
-  loadPendingSessionDelivery,
-} from "./session-delivery-queue-storage.js";
 import {
   isProducedSessionDelivery,
   type QueuedSessionDelivery,
@@ -172,7 +170,7 @@ export async function scheduleSessionDelivery(
   try {
     let entry: QueuedSessionDelivery | null;
     try {
-      entry = await loadPendingSessionDelivery(id, activeRuntime.queueContext);
+      entry = await loadSessionDeliveryForRecovery(id, activeRuntime.queueContext);
     } catch (error) {
       activeRuntime.log.error(`session delivery: failed to load ${id}: ${String(error)}`);
       armSessionDeliveryId(id, RUNTIME_RELOAD_RETRY_MS, activeRuntime);
@@ -199,7 +197,7 @@ export async function schedulePendingSessionDeliveries(): Promise<void> {
   try {
     let entries: QueuedSessionDelivery[];
     try {
-      entries = await loadPendingSessionDeliveries(activeRuntime.queueContext);
+      entries = await listSessionDeliveriesForRecovery(activeRuntime.queueContext);
     } catch (error) {
       activeRuntime.readerLog.failure(error, () =>
         activeRuntime.log.error(

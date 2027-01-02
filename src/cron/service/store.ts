@@ -46,6 +46,7 @@ import { publishCronJobNames } from "../store/job-name.js";
 import { CronRunReceiptRevisionError } from "../store/run-receipt-store.js";
 import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
+import type { LoadedCronStore } from "../store/types.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
@@ -121,26 +122,7 @@ export function hasCurrentCronStore(state: CronServiceState): boolean {
   );
 }
 
-export async function ensureLoaded(
-  state: CronServiceState,
-  opts?: {
-    forceReload?: boolean;
-    deferQuarantinePersist?: boolean;
-  },
-) {
-  if (state.store && !opts?.forceReload) {
-    const loadedRevision = loadedCronStoreRevisions.get(state)?.revision;
-    if (
-      loadedRevision === undefined ||
-      loadedRevision === getCronJobsStoreRevision(state.deps.storeKey)
-    ) {
-      return;
-    }
-  }
-  const loadedRevision = getCronJobsStoreRevision(state.deps.storeKey);
-  const loaded = await loadCronJobsStoreWithConfigJobsByKey(state.deps.storeKey, {
-    includeConfigRevisions: Boolean(state.deps.onDefinitionChange),
-  });
+export function prepareCronInventory(state: CronServiceState, loaded: LoadedCronStore) {
   const loadNowMs = state.deps.nowMs();
   const loadedJobs = (loaded.store.jobs ?? []).filter(isRecord);
   const jobs: CronJob[] = [];
@@ -221,16 +203,36 @@ export async function ensureLoaded(
     jobs.push(hydrated);
     durableNextRunAtMsByJobId.set(hydrated.id, hydrated.state.nextRunAtMs);
   }
+  return { jobs, loadNowMs, quarantinedConfigJobs, durableNextRunAtMsByJobId };
+}
+
+export async function ensureLoaded(
+  state: CronServiceState,
+  opts?: {
+    forceReload?: boolean;
+    deferQuarantinePersist?: boolean;
+  },
+) {
+  if (state.store && !opts?.forceReload) {
+    const loadedRevision = loadedCronStoreRevisions.get(state)?.revision;
+    if (
+      loadedRevision === undefined ||
+      loadedRevision === getCronJobsStoreRevision(state.deps.storeKey)
+    ) {
+      return;
+    }
+  }
+  const loadedRevision = getCronJobsStoreRevision(state.deps.storeKey);
+  const loaded = await loadCronJobsStoreWithConfigJobsByKey(state.deps.storeKey, {
+    includeConfigRevisions: Boolean(state.deps.onDefinitionChange),
+  });
+  const { jobs, loadNowMs, quarantinedConfigJobs, durableNextRunAtMsByJobId } =
+    prepareCronInventory(state, loaded);
   const previousJobs = state.store?.jobs;
-  state.store = {
-    version: 1,
-    jobs,
-  };
+  state.store = { version: 1, jobs };
   state.durableNextRunAtMsByJobId = durableNextRunAtMsByJobId;
   state.storeLoadedAtMs = loadNowMs;
-  loadedCronStoreRevisions.set(state, {
-    revision: loadedRevision,
-  });
+  loadedCronStoreRevisions.set(state, { revision: loadedRevision });
   emitCronDefinitionChanges(state, previousJobs, jobs, loaded.configRevisions);
 
   if (quarantinedConfigJobs.length > 0 && !opts?.deferQuarantinePersist) {

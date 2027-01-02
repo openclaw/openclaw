@@ -1,4 +1,5 @@
 import { availableParallelism } from "node:os";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   isSqliteInspectionDeadlineOwnedByCaller,
@@ -146,7 +147,7 @@ export async function preflightAgentDatabasesBounded<T>(
         length: concurrency,
       },
       () =>
-        withSqliteReadOnlyWorkerScope(worker, {
+        withSqliteReadOnlyWorkerScope(startup ? () => withPostgresStartup(worker) : worker, {
           signal: inspectionSignal ?? new AbortController().signal,
           deadlineOwnedByCaller,
         }),

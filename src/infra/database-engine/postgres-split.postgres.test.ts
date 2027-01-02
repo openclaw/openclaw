@@ -51,7 +51,7 @@ import {
 import { withPostgresConnection, withPostgresReadConnection } from "./postgres-store-metadata.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
 import { openEngineWorkerStore, runEngineStoreOperation } from "./worker-store.js";
-import { withPostgresWriter } from "./writer-operation.js";
+import { isPostgresWriterOperation, withPostgresWriter } from "./writer-operation.js";
 
 const writer: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const reader: unknown = getEnvironmentData("openclaw.test.state.conformance.reader");
@@ -598,6 +598,122 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       expect(discovered.legacySources).toBe(true);
       expect(discovered.targets).toContainEqual(
         expect.objectContaining({ agentId: "fresh", version: 0 }),
+      );
+    });
+
+    it("recovers outbound work without a standby and leaves passive reads blocked", async () => {
+      const { enqueueDelivery, loadUnfinishedDeliveries } =
+        await import("../outbound/delivery-queue-storage.js");
+      const { recoverPendingDeliveries } = await import("../outbound/delivery-queue-recovery.js");
+      const { captureDeliveryQueueStateContext, countPendingDeliveryQueueEntries } =
+        await import("../delivery-queue-sqlite.js");
+      const { OUTBOUND_DELIVERY_QUEUE_NAME } =
+        await import("../outbound/delivery-queue-namespaces.js");
+      const stateDir = dirs.make("split-outbound-");
+      const pg = input();
+      const selection = {
+        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+        postgres: {
+          ...pg,
+          reader: {
+            ...pg.reader,
+            connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          },
+        },
+      };
+      await withDatabaseEngineSelection(selection, async () => {
+        const context = captureDeliveryQueueStateContext(stateDir);
+        const deliver = vi.fn(async () => {
+          expect(isPostgresWriterOperation()).toBe(false);
+          return [];
+        });
+        await enqueueDelivery(
+          { channel: "demo-channel-a", to: "fixture", payloads: [{ text: "fixture" }] },
+          stateDir,
+        );
+        const result = await recoverPendingDeliveries(
+          { cfg: {}, stateDir, deliver, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
+          undefined,
+          context,
+        );
+        expect(result.recovered).toBe(1);
+        expect(deliver).toHaveBeenCalledOnce();
+        await expect(
+          countPendingDeliveryQueueEntries([OUTBOUND_DELIVERY_QUEUE_NAME], stateDir, context),
+        ).rejects.toThrow(/reader blocked/i);
+        await expect(loadUnfinishedDeliveries(stateDir, context)).rejects.toThrow(
+          /reader blocked/i,
+        );
+      });
+    });
+
+    it("delivers and settles pending session work with an offline reader", async () => {
+      const { withSessionDeliveryQueue, enqueueUnclaimedSessionDeliveryFixture } =
+        await import("../session-delivery-queue.test-helpers.js");
+      const {
+        schedulePendingSessionDeliveries,
+        startSessionDeliveryRuntime,
+        scheduleSessionDelivery,
+      } = await import("../session-delivery-queue-runtime.js");
+      const { loadPendingSessionDeliveries } = await import("../session-delivery-queue-storage.js");
+      const { createGatewaySchedulerClock, createTestGatewayScheduler } =
+        await import("../../test-utils/gateway-scheduler-clock.js");
+      const pg = input();
+      const selection = {
+        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+        postgres: {
+          ...pg,
+          reader: {
+            ...pg.reader,
+            connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          },
+        },
+      };
+      await withDatabaseEngineSelection(selection, () =>
+        withSessionDeliveryQueue(async (_dir, queueContext) => {
+          const enqueue = (id: string) =>
+            enqueueUnclaimedSessionDeliveryFixture(
+              {
+                kind: "agentTurn",
+                sessionKey: "agent:main:main",
+                message: "fixture",
+                messageId: id,
+                expectedMediaUrls: ["https://example.test/fixture.png"],
+              },
+              queueContext,
+            );
+          const first = await enqueue("first");
+          const clock = createGatewaySchedulerClock(Date.now());
+          const scheduler = createTestGatewayScheduler(clock.clock);
+          const delivered: string[] = [];
+          const stop = startSessionDeliveryRuntime({
+            queueContext,
+            scheduler,
+            log: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+            deliver: async (entry) => {
+              expect(isPostgresWriterOperation()).toBe(false);
+              delivered.push(entry.id);
+            },
+          });
+          try {
+            await schedulePendingSessionDeliveries();
+            await clock.advanceBy(0);
+            expect.soft(delivered).toEqual([first]);
+            const second = await enqueue("second");
+            expect(await scheduleSessionDelivery(second, queueContext)).toBe(true);
+            await clock.advanceBy(1000);
+            expect.soft(delivered).toEqual([first, second]);
+            await expect(
+              withPostgresWriter(() => loadPendingSessionDeliveries(queueContext)),
+            ).resolves.toEqual([]);
+            await expect(loadPendingSessionDeliveries(queueContext)).rejects.toThrow(
+              /reader blocked/i,
+            );
+          } finally {
+            await stop();
+            await scheduler.stop();
+          }
+        }),
       );
     });
 

@@ -6,7 +6,6 @@ import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
-import { isPostgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runPostgresReadSnapshotSync } from "../infra/postgres-sync/transaction.js";
@@ -504,11 +503,7 @@ function openStateReadConnectionResult(
       const input = selection?.postgres;
       const inspect = () => openExistingStatePostgresConnection(pathname, expectedIdentity);
       const postgres =
-        selection &&
-        input?.reader &&
-        input.ownership === "installation" &&
-        !input.ownerLock &&
-        isPostgresWriterOperation()
+        selection && input?.reader && input.ownership === "installation" && !input.ownerLock
           ? withDatabaseEngineSelection(
               { ...selection, postgres: { ...input, readOnly: true } },
               inspect,

@@ -242,7 +242,7 @@ describe("status commands", () => {
 
   afterEach(restoreMocksAndEnvs);
 
-  it.each(["deep", "usage", "both"] as const)(
+  it.each(["deep", "usage", "both", "writer"] as const)(
     "keeps requested %s checks when the Gateway reader is down",
     async (kind) => {
       const summary = {
@@ -286,6 +286,14 @@ describe("status commands", () => {
       mocks.callGateway.mockImplementation(async ({ method }) =>
         method === "health" ? healthyGateway() : null,
       );
+      if (kind === "writer") {
+        const writer = new Error("Cannot open PostgreSQL connection: writer unavailable");
+        mocks.audit.mockRejectedValueOnce(writer);
+        await expect(runStatusOutput({ deep: true })).rejects.toBe(writer);
+        mocks.usage.mockRejectedValueOnce(writer);
+        await expect(runStatusOutput({ usage: true })).rejects.toBe(writer);
+        return;
+      }
       if (kind === "both") {
         mocks.audit.mockRejectedValueOnce(new Error("PostgreSQL reader blocked: unreachable"));
       }

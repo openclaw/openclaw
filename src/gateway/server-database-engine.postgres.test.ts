@@ -213,6 +213,12 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     .for([
       "gateway run",
       "gateway run installation",
+      "gateway run cron",
+      "gateway run cron online",
+      ...(typeof splitReader === "string" &&
+      new URL(splitReader).searchParams.get("host")?.startsWith("/")
+        ? ["gateway run recovery" as const]
+        : []),
       "agents add retained",
       "doctor --fix writer only",
       "doctor --fix online",
@@ -244,7 +250,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           OPENCLAW_SKIP_CHANNELS: "1",
           OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
           OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
-          OPENCLAW_SKIP_CRON: mode.endsWith("installation") ? undefined : "1",
+          OPENCLAW_SKIP_CRON: mode.startsWith("gateway run ") ? undefined : "1",
           OPENCLAW_SKIP_GMAIL_WATCHER: "1",
           OPENCLAW_SKIP_PROVIDERS: "1",
           OPENCLAW_NO_RESPAWN: "1",
@@ -272,6 +278,54 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         const { createUpdateRun, finishUpdateRun, recordUpdateRunStep } =
           await import("../infra/update-run-ledger.js");
         const warning = "split-history-fixture";
+        let reconnect: (() => Promise<void>) | undefined;
+        let deliveryId: string | undefined;
+        if (mode === "gateway run recovery") {
+          const target = new URL(replica);
+          const socketDir = target.searchParams.get("host");
+          if (!socketDir) {
+            throw new Error("Recovery needs the test socket directory");
+          }
+          const alias = path.join(current.home, "standby");
+          target.searchParams.set("host", alias);
+          instance.env[readerKey] = target.href;
+          reconnect = () => fs.symlink(socketDir, alias, "dir");
+          const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env });
+          await replaceSessionEntry(
+            { agentId: "main", sessionKey: "agent:main:split-retry", storePath },
+            { sessionId: randomUUID(), updatedAt: Date.now() },
+          );
+          await closeOpenClawAgentDatabasesAsync(current.stateDir);
+          const { enqueueClaimedSessionDelivery, failSessionDelivery } =
+            await import("../infra/session-delivery-queue-storage.js");
+          const queue = captureOpenClawStateWorkerContext({ env: current.env });
+          const media = "https://example.test/queued.txt";
+          const entry = await enqueueClaimedSessionDelivery(
+            {
+              kind: "agentTurn",
+              sessionKey: "agent:main:split-retry",
+              messageId: "recovery-proof",
+              expectedMediaUrls: [media],
+              preparedMediaBlocks: { [media]: [{ type: "text", text: "reader recovery proof" }] },
+              route: { channel: "webchat", to: "fixture", chatType: "direct" },
+              inputProvenance: { kind: "inter_session" },
+              sourceReplyDeliveryMode: "automatic",
+              completionRetention: "permanent",
+            },
+            25000,
+            queue,
+          );
+          deliveryId = entry.id;
+          await failSessionDelivery(entry.id, "fixture retry", queue);
+        }
+        if (mode.startsWith("gateway run cron")) {
+          const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env });
+          await replaceSessionEntry(
+            { agentId: "main", sessionKey: "agent:main:split-cron", storePath },
+            { sessionId: randomUUID(), updatedAt: Date.now() },
+          );
+          await closeOpenClawAgentDatabasesAsync(current.stateDir);
+        }
         if (mode === "gateway run installation") {
           const { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem } =
             await import("../infra/device-identity.js");
@@ -327,7 +381,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         expect(anchor).toBeDefined();
         await current.writeConfig({
           ...sourceConfig,
-          ...(mode.endsWith("installation") ? { agents: { entries: { main: {} } } } : {}),
+          ...(mode.startsWith("gateway run ") ? { agents: { entries: { main: {} } } } : {}),
           database: {
             ...sourceConfig.database,
             postgres: {
@@ -368,8 +422,164 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           await instance.startGateway();
           expect(instance.child?.pid).toBeGreaterThan(0);
           expect(instance.readiness.at(-1)?.outcome).toBe("ready");
-          expect(instance.logs()).toContain("PostgreSQL reader: unreachable (blocked)");
-          expect(instance.logs()).toContain("Device pairing preload deferred");
+          if (!mode.endsWith("online")) {
+            expect(instance.logs()).toContain("PostgreSQL reader: unreachable (blocked)");
+            expect(instance.logs()).toContain("Device pairing preload deferred");
+          }
+          if (reconnect && deliveryId && anchor) {
+            const pid = instance.child?.pid;
+            const readQueue = () =>
+              queryRows(
+                `SELECT status FROM ${quoteIdentifier(anchor.namespace)}.delivery_queue_entries WHERE queue_name='session' AND id=$1`,
+                [deliveryId],
+              );
+            expect(await readQueue()).toEqual([{ status: "pending" }]);
+            await reconnect();
+            await expect
+              .poll(
+                async () =>
+                  (
+                    await instance.cli(["cron", "list", "--all", "--json"], {
+                      execPath: node,
+                      timeoutMs: 30000,
+                    })
+                  ).code,
+                { timeout: 40000, interval: 500 },
+              )
+              .toBe(0);
+            const create = await instance.cli(
+              [
+                "gateway",
+                "call",
+                "sessions.create",
+                "--params",
+                JSON.stringify({
+                  key: "agent:main:after-recovery",
+                  agentId: "main",
+                  label: "Recovered",
+                }),
+                "--json",
+              ],
+              { execPath: node, timeoutMs: 30000 },
+            );
+            expect(create.code).toBe(0);
+            expect(JSON.parse(create.stdout)).toMatchObject({ key: "agent:main:after-recovery" });
+            await expect
+              .poll(readQueue, { timeout: 50000, interval: 500 })
+              .toEqual([{ status: "completed" }]);
+            expect(instance.child?.pid).toBe(pid);
+            expect(instance.logs().includes("agent database remains degraded")).toBe(false);
+            await instance.stopGateway();
+            return;
+          }
+          if (mode.startsWith("gateway run cron")) {
+            const call = (method: string, params: Record<string, unknown>) =>
+              instance.cli(
+                ["gateway", "call", method, "--params", JSON.stringify(params), "--json"],
+                { execPath: node, timeoutMs: 60000 },
+              );
+            const created = await call("sessions.create", {
+              key: "agent:main:split-created",
+              agentId: "main",
+              label: "Offline create",
+            });
+            expect(created.code).toBe(0);
+            expect(JSON.parse(created.stdout)).toMatchObject({ key: "agent:main:split-created" });
+            const patched = await call("sessions.patch", {
+              key: "agent:main:split-cron",
+              label: "Offline patch",
+            });
+            expect(patched.code).toBe(0);
+            const agentAnchor = await readPostgresAnchor(
+              current,
+              resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env }),
+            );
+            if (!agentAnchor || !anchor) {
+              throw new Error("Missing seeded PostgreSQL store");
+            }
+            const sessions = await queryRows(
+              `SELECT session_key, entry_json::jsonb->>'label' AS label FROM ${quoteIdentifier(agentAnchor.namespace)}.session_nodes WHERE session_key IN ($1,$2) ORDER BY session_key`,
+              ["agent:main:split-created", "agent:main:split-cron"],
+            );
+            expect(sessions).toEqual([
+              { session_key: "agent:main:split-created", label: "Offline create" },
+              { session_key: "agent:main:split-cron", label: "Offline patch" },
+            ]);
+            const add = await instance.cli(
+              [
+                "cron",
+                "add",
+                "--name",
+                "offline-cron",
+                "--every",
+                "1d",
+                "--agent",
+                "main",
+                "--session",
+                "session:agent:main:split-cron",
+                "--message",
+                "fixture",
+                "--no-deliver",
+                "--disabled",
+                "--json",
+              ],
+              { execPath: node, timeoutMs: 60000 },
+            );
+            expect(add.code).toBe(0);
+            const job = JSON.parse(add.stdout);
+            expect(job).toMatchObject({ name: "offline-cron", enabled: false });
+            const update = await call("cron.update", {
+              id: job.id,
+              patch: { name: "changed-cron", sessionTarget: "session:agent:main:split-cron" },
+            });
+            expect(update.code).toBe(0);
+            const readJob = () =>
+              queryRows(
+                `SELECT name FROM ${quoteIdentifier(anchor.namespace)}.cron_jobs WHERE job_id=$1`,
+                [job.id],
+              );
+            expect(await readJob()).toEqual([{ name: "changed-cron" }]);
+            const list = await instance.cli(["cron", "list", "--all", "--json"], {
+              execPath: node,
+              timeoutMs: 60000,
+            });
+            if (mode.endsWith("online")) {
+              expect(list.code).toBe(0);
+              expect(JSON.parse(list.stdout).jobs).toContainEqual(
+                expect.objectContaining({ id: job.id, name: "changed-cron" }),
+              );
+            } else {
+              expect(list.code).not.toBe(0);
+              expect(list.stderr).toMatch(/reader blocked/i);
+            }
+            const remove = await call("cron.remove", { id: job.id });
+            expect(remove.code).toBe(0);
+            expect(await readJob()).toEqual([]);
+            const plain = await instance.cli(
+              [
+                "cron",
+                "add",
+                "--name",
+                "default-target",
+                "--every",
+                "1d",
+                "--message",
+                "fixture",
+                "--disabled",
+                "--no-deliver",
+                "--json",
+              ],
+              { execPath: node, timeoutMs: 60000 },
+            );
+            expect(plain.code).toBe(0);
+            const plainJob = JSON.parse(plain.stdout);
+            expect(plainJob).toMatchObject({ name: "default-target", enabled: false });
+            expect((await call("cron.remove", { id: plainJob.id })).code).toBe(0);
+            if (mode.endsWith("online")) {
+              await instance.stopGateway();
+              return;
+            }
+          }
           if (mode.endsWith("installation")) {
             const { probeGateway } = await import("./probe.js");
             const paired = await probeGateway({

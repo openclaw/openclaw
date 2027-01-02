@@ -339,6 +339,7 @@ export async function prepareStatusSummary(
     sourceConfig?: OpenClawConfig;
     hostDesktopStatus?: import("../gateway/desktop/host-source.js").HostDesktopStatus;
     sessionStores?: PreparedStatusSessionStores;
+    blockedStore?: "state" | "agent";
     sessionRowProjection?: SessionRowProjection;
   } = {},
 ) {
@@ -349,6 +350,7 @@ export async function prepareStatusSummary(
       ? { config: cfg }
       : { config: cfg, activationSourceConfig: options.sourceConfig };
   const needsChannelPlugins =
+    options.blockedStore !== "state" &&
     includeChannelSummary &&
     (await channelPluginIdsModuleLoader
       .load()
@@ -364,7 +366,9 @@ export async function prepareStatusSummary(
           )
       : null,
     listGatewayAgentsBasic(cfg),
-    readHeartbeatSummaryForStatus(() => readHeartbeatSummarySnapshot(cfg)),
+    readHeartbeatSummaryForStatus(() =>
+      options.blockedStore === "state" ? Promise.resolve([]) : readHeartbeatSummarySnapshot(cfg),
+    ),
   ] as const);
   const heartbeatJobs = new Map(heartbeat.jobs.toReversed().map((job) => [job.agentId, job]));
   const heartbeatInputs = withAgentRosterFactsBatch(cfg, () => {
@@ -422,32 +426,34 @@ export async function prepareStatusSummary(
     store.sessionKeys.push(routeTarget.sessionKey);
   }
   const heartbeatStoreInputs = [...heartbeatStores.values()];
-  const heartbeatEntries = heartbeatStoreInputs.length
-    ? await withSessionEntriesFromStoresInWorker(
-        heartbeatStoreInputs.map(({ agentId, storePath, sessionKeys }) => ({
-          agentId,
-          storePath,
-          sessionKeys,
-          projection: "exact",
-          snapshotFields: [],
-        })),
-        (reads) =>
-          new Map(
-            reads.flatMap(({ result }, index) =>
-              result.entries.map(
-                (row) =>
-                  [
-                    `${heartbeatStoreInputs[index]!.storePath}\0${row.sessionKey}`,
-                    row.entry,
-                  ] as const,
+  const missingRoute = options.blockedStore === "agent" && heartbeatStoreInputs.length > 0;
+  const heartbeatEntries =
+    !missingRoute && heartbeatStoreInputs.length
+      ? await withSessionEntriesFromStoresInWorker(
+          heartbeatStoreInputs.map(({ agentId, storePath, sessionKeys }) => ({
+            agentId,
+            storePath,
+            sessionKeys,
+            projection: "exact",
+            snapshotFields: [],
+          })),
+          (reads) =>
+            new Map(
+              reads.flatMap(({ result }, index) =>
+                result.entries.map(
+                  (row) =>
+                    [
+                      `${heartbeatStoreInputs[index]!.storePath}\0${row.sessionKey}`,
+                      row.entry,
+                    ] as const,
+                ),
               ),
             ),
-          ),
-      )
-    : new Map<string, SessionEntry>();
+        )
+      : new Map<string, SessionEntry>();
   const heartbeatAgents: HeartbeatStatus[] = [];
   for (const { status, routeTarget } of heartbeatInputs) {
-    if (routeTarget) {
+    if (routeTarget && !missingRoute) {
       const entry = heartbeatEntries.get(`${routeTarget.storePath}\0${routeTarget.sessionKey}`);
       if (routeTarget.target === "last") {
         const route = deliveryContextFromSession(entry);
@@ -478,12 +484,12 @@ export async function prepareStatusSummary(
         cfg,
         agentList.agents,
         includeSensitive ? STATUS_RECENT_SESSION_LIMIT : 0,
-        { projection: options.sessionRowProjection },
+        { projection: options.sessionRowProjection, rosterOnly: options.blockedStore === "agent" },
       ),
   ] as const);
   const [sessionDetails, hostDesktopStatus, secretEgressProxy, sessionMaintenanceWarnings] =
     await settleCurrentReadPreparations([
-      includeSensitive
+      includeSensitive && !options.blockedStore
         ? prepareSessionStatusDetails(cfg, Date.now(), sessionStores.candidates)
         : undefined,
       options.hostDesktopStatus ??
@@ -491,6 +497,7 @@ export async function prepareStatusSummary(
           .then(({ inspectHostDesktop }) => inspectHostDesktop({ config: cfg.desktop?.host }))
           .then(({ status }) => status),
       Promise.resolve().then(getSecretEgressCertificateStatus),
+      !options.blockedStore &&
       cfg.session?.maintenance?.mode === "warn" &&
       (options.includeCliProjection || options.includeSessionMaintenanceWarnings)
         ? import("../config/sessions/session-maintenance-warnings.js").then(
@@ -546,6 +553,7 @@ export async function prepareStatusSummary(
       );
       return {
         sessionStores: publishedStores,
+        missingRoute,
         summary: {
           ...readStatusRuntimeFields(includeSensitive),
           ...(sessionMaintenanceWarnings ? { sessionMaintenanceWarnings } : {}),

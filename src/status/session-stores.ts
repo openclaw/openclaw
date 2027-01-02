@@ -47,6 +47,7 @@ type SessionStoreReadOptions = {
   projection?: SessionRowProjection;
   recoverReadError?: (error: unknown) => SessionStoreSummary;
   fallbackToUnscopedStore?: boolean;
+  rosterOnly?: boolean;
 };
 
 function compareSessionRows(
@@ -316,6 +317,10 @@ export async function prepareStatusSessionStores<Agent extends { id: string; nam
     { agent: Agent; path: string } & Pick<SessionStoreSummary, "count" | "recent">
   > = [];
   for (const agent of agents) {
+    if (options.rosterOnly) {
+      byAgent.push({ agent, path: "", count: 0, recent: [] });
+      continue;
+    }
     try {
       const summary = await reader.read(
         resolveSessionStorePathCore(cfg.session?.store, { agentId: agent.id }),

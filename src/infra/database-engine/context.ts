@@ -52,8 +52,7 @@ export function getDatabaseEngineSelection() {
   return withOwnerLock(maintenance.getStore() ?? state.selection);
 }
 
-export function captureDatabaseEngineSelection() {
-  const selection = getDatabaseEngineSelection();
+export function captureDatabaseEngineSelection(selection = getDatabaseEngineSelection()) {
   return selection?.postgres?.reader && isPostgresWriterOperation() && !selection.writerOperation
     ? { ...selection, writerOperation: true as const }
     : selection;

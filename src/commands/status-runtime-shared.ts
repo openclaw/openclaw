@@ -16,6 +16,7 @@ import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
 import type { GatewayServiceLoadState, SystemdServiceReadTarget } from "../daemon/service-types.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
+import { ReaderAdmissionError } from "../infra/database-engine/postgres-reader.js";
 import type { HeartbeatEventPayload } from "../infra/heartbeat-events.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
@@ -354,9 +355,8 @@ export async function resolveStatusRuntimeSnapshot(params: {
     signal?.throwIfAborted();
     if (
       params.allowUnavailableReader &&
-      error instanceof Error &&
-      (error.message.includes("PostgreSQL reader blocked:") ||
-        error.message.startsWith("Cannot open PostgreSQL connection:"))
+      (error instanceof ReaderAdmissionError ||
+        (error instanceof Error && error.message.startsWith("PostgreSQL reader blocked:")))
     ) {
       return undefined;
     }

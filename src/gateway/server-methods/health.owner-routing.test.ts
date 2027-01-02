@@ -411,6 +411,102 @@ describe("Gateway status owner routing", () => {
     });
   });
 
+  it.each([
+    ["state", true],
+    ["agent", true],
+    ["state", false],
+    ["agent", false],
+  ] as const)(
+    "retains unaffected status when only %s is on the blocked reader (known=%s)",
+    async (family, known) => {
+      await withOpenClawTestState({ label: "status-mixed-state" }, async () => {
+        const blocked = postgresReaderBlocked("unreachable");
+        const observations = vi.spyOn(readerState, "postgresReaderStatus").mockReturnValue(blocked);
+        if (!known) {
+          observations.mockReturnValueOnce(postgresReaderBlocked("unprobed"));
+          vi.spyOn(statusSummary, "prepareStatusSummary").mockRejectedValueOnce(
+            new ReaderAdmissionError(blocked),
+          );
+        }
+        vi.spyOn(readerState, "hasRecentReaderFailure").mockReturnValue(true);
+        const cfg: OpenClawConfig = {
+          agents: { entries: { main: {} } },
+          database: {
+            engine: "sqlite",
+            families: { [family]: { engine: "postgres" } },
+            postgres: {
+              connection: "postgresql://primary.example.test/db",
+              readConnection: "postgresql://reader.example.test/db",
+            },
+          },
+        };
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey: "agent:main:main" },
+          { sessionId: "visible-session", updatedAt: Date.now() },
+        );
+        const result = await callStatus(cfg);
+        expect(result).toMatchObject({
+          databaseReader: blocked,
+          partial: true,
+          sessions: { count: family === "agent" ? null : 1 },
+          heartbeat: { defaultAgentId: family === "state" ? null : "main" },
+          queuedSystemEvents: expect.any(Array),
+        });
+        expect(result.unavailable).toContain(family === "state" ? "heartbeat" : "sessions");
+        expect(result.unavailable).not.toContain(family === "state" ? "sessions" : "heartbeat");
+      });
+    },
+  );
+
+  it("keeps SQLite status data visible when only the Workboard reader is blocked", async () => {
+    await withOpenClawTestState({ layout: "split", prefix: "status-workboard-" }, async () => {
+      const blocked = postgresReaderBlocked("unreachable");
+      const observation = vi.spyOn(readerState, "postgresReaderStatus").mockReturnValue(blocked);
+      const recent = vi.spyOn(readerState, "hasRecentReaderFailure").mockReturnValue(true);
+      const recheck = vi.spyOn(readerState, "recheckPostgresReader").mockImplementation(() => {
+        observation.mockReturnValue({
+          configured: true,
+          reachable: true,
+          routing: "reader",
+          reason: "available",
+          lagMs: 0,
+        });
+      });
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        database: {
+          engine: "sqlite",
+          families: { workboard: { engine: "postgres" } },
+          postgres: {
+            connection: "postgresql://primary.example.test/db",
+            readConnection: "postgresql://reader.example.test/db",
+          },
+        },
+      };
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "visible-session", updatedAt: Date.now() },
+      );
+      const result = await callStatus(cfg);
+      expect(result).toMatchObject({
+        databaseReader: blocked,
+        sessions: { count: 1 },
+        heartbeat: { defaultAgentId: "main" },
+        channelSummary: expect.any(Array),
+        queuedSystemEvents: expect.any(Array),
+      });
+      expect(result).not.toHaveProperty("unavailable");
+      expect(recheck).not.toHaveBeenCalled();
+      recent.mockReturnValue(false);
+      await callStatus(cfg);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      const recovered = await callStatus(cfg);
+      expect(recovered).not.toHaveProperty("unavailable");
+      expect(recovered).not.toHaveProperty("databaseReader");
+      expect(recovered.sessions.count).toBe(1);
+    });
+  });
+
   it.each([true, false])(
     "returns a known reader outage without waiting on a full summary (recent=%s)",
     async (recent) => {
