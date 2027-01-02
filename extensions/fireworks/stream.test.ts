@@ -110,7 +110,7 @@ it.each([
       model: original,
     });
     assert(model);
-    const stream = await streamSimple(
+    const stream = streamSimple(
       model,
       { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
       {
@@ -159,7 +159,7 @@ it.each([
       model: createModel({ id: glmId }),
     });
     assert(model);
-    const stream = await streamSimple(
+    const stream = streamSimple(
       model,
       { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
       {
