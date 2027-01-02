@@ -272,7 +272,7 @@ with `--enable-prompt-tokens-details` or [SGLang](/providers/sglang) with `--ena
 
 ### Ollama
 
-Pruning covers the `api: "ollama"` route on the local-host `ollama` provider (local and `:cloud` models) and on `ollama-cloud`. An `api: "openai-completions"` route instead uses `compat.supportsPromptCacheKey`. See [session pruning](/concepts/session-pruning#client-side-pruning).
+Pruning covers `api: "ollama"` on both bundled providers (`ollama` and `ollama-cloud`), regardless of daemon location. An `api: "openai-completions"` route instead uses `compat.supportsPromptCacheKey`. See [session pruning](/concepts/session-pruning#client-side-pruning).
 
 ### Other providers
 
