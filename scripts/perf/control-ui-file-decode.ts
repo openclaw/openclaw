@@ -9,6 +9,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
 import type { SkillsLibraryReceipt } from "../../packages/gateway-protocol/src/schema/skill-library.ts";
+import {
+  MAX_TIMER_TIMEOUT_MS,
+  parseStrictPositiveInteger,
+} from "../../packages/normalization-core/src/number-coercion.ts";
 import { resolveSandboxHostPort } from "../../src/agents/sandbox-host.ts";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.ts";
 import {
@@ -32,6 +36,9 @@ const { values } = parseArgs({
     candidate: { type: "string", default: "." },
     gateway: { type: "string" },
     pairs: { type: "string" },
+    "ready-timeout-ms": { type: "string" },
+    "probe-timeout-ms": { type: "string" },
+    "poll-ms": { type: "string" },
     output: { type: "string" },
     chromium: { type: "string" },
   },
@@ -40,6 +47,18 @@ assert(
   values.baseline && values.output,
   "Supply --baseline <built checkout> --output <new JSON file>",
 );
+function readinessMs(name: "ready-timeout-ms" | "probe-timeout-ms" | "poll-ms", fallback: number) {
+  const ms = parseStrictPositiveInteger(values[name] ?? fallback);
+  assert(
+    ms !== undefined && ms <= MAX_TIMER_TIMEOUT_MS,
+    `--${name} must be an integer from 1 to ${MAX_TIMER_TIMEOUT_MS}`,
+  );
+  return ms;
+}
+
+const readyTimeoutMs = readinessMs("ready-timeout-ms", 180_000);
+const probeTimeoutMs = readinessMs("probe-timeout-ms", 1_000);
+const pollMs = readinessMs("poll-ms", 200);
 const pairs = parseStrictIntegerOption({ label: "pairs", raw: values.pairs, min: 5, fallback: 11 });
 const catalogId = "file-proof";
 const notice = "Binary attachment retained with this revision.";
@@ -205,16 +224,17 @@ async function startGateway(checkout: string, cleanup: AsyncDisposableStack) {
     ),
   );
   await once(child, "spawn");
-  const deadline = Date.now() + 180000;
-  while (child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
-    cancellation.signal.throwIfAborted();
+  const signal = AbortSignal.any([cancellation.signal, AbortSignal.timeout(readyTimeoutMs)]);
+  while (child.exitCode === null && child.signalCode === null) {
+    signal.throwIfAborted();
     const ready = await fetch(`http://127.0.0.1:${port}/readyz`, {
-      signal: AbortSignal.timeout(1000),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(probeTimeoutMs)]),
     }).catch(() => null);
+    signal.throwIfAborted();
     if (ready?.ok) {
       return { ...admission, index };
     }
-    await delay(200);
+    await delay(pollMs, undefined, { signal });
   }
   throw new Error("Isolated foreground Gateway did not become ready");
 }
