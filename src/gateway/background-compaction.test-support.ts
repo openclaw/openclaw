@@ -102,6 +102,7 @@ export type ToolStep = {
   reads?: true;
   before?: () => Promise<unknown>;
   final?: boolean;
+  refuse?: boolean;
 };
 
 export function createBackgroundCompactionHarness() {
@@ -435,6 +436,16 @@ export function createBackgroundCompactionHarness() {
       }
       const step = toolSteps.shift();
       await step?.before?.();
+      if (step?.refuse) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "invalid_request_error", message: "request refused" },
+          }),
+        );
+        return undefined;
+      }
       if (step && !step.final) {
         write(response, "", step.size, undefined, {
           ...(fx.helpers > 0 || step.reads

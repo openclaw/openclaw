@@ -502,6 +502,28 @@ describe("shared memory gateway", () => {
     180_000,
   );
 
+  it.each(["stopped", "failed"] as const)(
+    "saves the notes of a long turn that is %s after it compacted",
+    async (end) => {
+      await start("memory");
+      const key = `agent:main:long-turn-notes-${end}`;
+      fx.summaries = "write";
+      const stop = async () => {
+        await chat.client.request("sessions.abort", { key });
+      };
+      const runId = await startLongTurn(key, [
+        { size: ABOVE_TRIGGER },
+        { size: 5_000, ...(end === "stopped" ? { before: stop } : { refuse: true }) },
+      ]);
+      await chat.client.request("agent.wait", { runId, timeoutMs: 90_000 }, { timeoutMs: 95_000 });
+      expect(compactions(key)).toBe(1);
+      await until(() => expect(count("notes")).toBe(1));
+      expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    },
+    180_000,
+  );
+
   it("keeps failed notes owed and saves them after the next turn", async () => {
     await start("memory");
     const key = "agent:main:long-turn-notes-failed";

@@ -21,6 +21,7 @@ import {
   noteServedRoute,
   promptCacheKeepWarmCandidateKey,
 } from "../../prompt-cache-keep-warm-candidates.js";
+import { scheduleOwedNotes } from "../../session-maintenance/owed-notes.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import {
@@ -816,6 +817,9 @@ export async function runEmbeddedAttemptPromptPhase(
     }
   } finally {
     stopAcceptingSteerMessages();
+    if (useRequestBoundary && !attempt.sessionForkRequest) {
+      scheduleOwedNotes(sessionAgentId, attempt);
+    }
   }
 
   if (requestBoundaryCompacted) {

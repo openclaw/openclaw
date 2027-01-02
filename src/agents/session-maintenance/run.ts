@@ -79,6 +79,8 @@ export type SessionMaintenanceRequest = {
   /** The turn yielded: only an early summary starts behind it. */
   earlySummaryOnly?: boolean;
   compactionPending?: true;
+  /** Saves only the notes an applied summary left due; every other request leaves them to it. */
+  owedNotes?: true;
   /** Compaction count of a ready early summary: the notes of the history it replaces are due. */
   earlySummaryReady?: number;
 };
@@ -276,7 +278,11 @@ export function scheduleSessionMaintenance(
           );
           return;
         }
-        if (!request.compactionPending && request.earlySummaryReady === undefined) {
+        if (
+          !request.compactionPending &&
+          !request.owedNotes &&
+          request.earlySummaryReady === undefined
+        ) {
           const { startEarlySummary } = await import("../prompt-cache-keep-warm.js");
           void runOutsideAsyncWorkScope(() =>
             startEarlySummary(
@@ -447,6 +453,9 @@ export function scheduleSessionMaintenance(
                                 config: prepared.cfg,
                               });
                               const notesOwed = readOwedNotesSource(entry) !== undefined;
+                              if (notesOwed !== (request.owedNotes === true)) {
+                                return;
+                              }
                               const compactionPending =
                                 request.compactionPending ??
                                 (notesOwed ||

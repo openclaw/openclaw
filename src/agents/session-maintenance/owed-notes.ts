@@ -1,0 +1,68 @@
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { getAgentRunLifecycleGeneration } from "../../infra/agent-events.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
+import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
+import { readRunOperatorAuthority } from "../admitted-run-context.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { owesIdleSummaryNotes, readOwedNotesSource } from "../prompt-cache-idle-summary-store.js";
+import {
+  createSessionMaintenanceFollowup,
+  prepareSessionMaintenanceRequest,
+  scheduleSessionMaintenance,
+} from "./run.js";
+
+const log = createSubsystemLogger("agents/session-maintenance");
+
+/** Saves the notes a compaction left due after this turn, even when it was stopped or failed. */
+export function scheduleOwedNotes(agentId: string, attempt: EmbeddedRunAttemptParams): void {
+  const { config: cfg, sessionKey, timeoutMs } = attempt;
+  if (!cfg || !sessionKey || !owesIdleSummaryNotes(agentId, sessionKey)) {
+    return;
+  }
+  const storePath =
+    attempt.sessionTarget?.storePath ??
+    resolveSessionStorePathCore(cfg.session?.store, { agentId });
+  const runtimePolicySessionKey = attempt.sandboxSessionKey;
+  const lifecycleGeneration = getAgentRunLifecycleGeneration();
+  const settled = getCurrentSessionControllerOwner()?.ownerSettlement;
+  const schedule = async () => {
+    await settled;
+    const sessionEntry = await readSessionEntryReadOnlyInWorker({
+      agentId,
+      storePath,
+      sessionKey,
+      readConsistency: "latest",
+    });
+    if (sessionEntry?.sessionId !== attempt.sessionId || !readOwedNotesSource(sessionEntry)) {
+      return;
+    }
+    const request = await prepareSessionMaintenanceRequest({
+      prepared: { cfg, sessionKey, storePath, timeoutMs, runtimePolicySessionKey },
+      followupRun: createSessionMaintenanceFollowup({
+        run: { ...attempt, agentId, fastModeOverride: attempt.fastMode !== undefined },
+        sessionEntry,
+        cfg,
+        sessionKey,
+        runtimePolicySessionKey,
+        provider: attempt.provider,
+        model: attempt.modelId,
+        auth: attempt,
+        operatorAuthority: readRunOperatorAuthority(attempt),
+      }),
+      sessionId: sessionEntry.sessionId,
+      lifecycleRevision: sessionEntry.lifecycleRevision,
+      lifecycleGeneration,
+      startedAt: Date.now(),
+      owedNotes: true,
+    });
+    if (request) {
+      scheduleSessionMaintenance(request);
+    }
+  };
+  void runOutsideAsyncWorkScope(schedule).catch((error: unknown) => {
+    log.warn(`Memory notes stay due: ${formatErrorMessage(error)}`);
+  });
+}
