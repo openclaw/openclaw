@@ -1188,7 +1188,15 @@ type PublishSkill = NonNullable<
   NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]
 >;
 
-function pythonOnlyRemote(f: Awaited<ReturnType<typeof createFixture>>, publish: PublishSkill) {
+type VerifySkill = NonNullable<
+  NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["verify"]
+>;
+
+function pythonOnlyRemote(
+  f: Awaited<ReturnType<typeof createFixture>>,
+  publish: PublishSkill,
+  verify?: VerifySkill,
+) {
   const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
     const available = String(stdin).includes("for name in python3 python");
     return {
@@ -1200,10 +1208,56 @@ function pythonOnlyRemote(f: Awaited<ReturnType<typeof createFixture>>, publish:
   f.selection.backend = {
     ...guest("managed-guest"),
     id: "openshell",
-    skillRuntimeTransport: { prepare: async () => {}, runCommand, publish },
+    skillRuntimeTransport: { prepare: async () => {}, runCommand, publish, verify },
   };
   return () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
 }
+
+it.each(["verified", "occupied", "changed", "expired"])(
+  "rechecks a released report without uploading twice on the first turn (%s)",
+  async (outcome) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    const released = await seedReleased(f);
+    const initial = await f.sync();
+    expect(initial).toMatchObject([
+      { readPath: released.readPath, sourceRevision: released.revision },
+    ]);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime?.selections ?? []).toEqual([]);
+    const deadline = new AbortController();
+    const budget = vi.spyOn(runtimeAdmission, "createSkillRuntimeBudget").mockReturnValueOnce({
+      signal: deadline.signal,
+      timeoutMs: 30_000,
+    });
+    const publish = vi.fn<PublishSkill>(async () => {
+      if (outcome === "changed") {
+        await fs.appendFile(released.helper, "# changed\n");
+      } else if (outcome === "expired") {
+        deadline.abort(new DOMException("admission expired", "TimeoutError"));
+      }
+      throw new Error("confirmation lost");
+    });
+    const verify = vi.fn<VerifySkill>().mockResolvedValue(outcome !== "occupied");
+    const sync = pythonOnlyRemote(f, publish, verify);
+    f.pending.mockClear();
+    const expected = outcome === "verified" ? initial : [];
+    expect(await sync()).toEqual(expected);
+    expect(budget).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledOnce();
+    if (outcome === "changed" || outcome === "expired") {
+      expect(verify).not.toHaveBeenCalled();
+    } else {
+      expect(verify).toHaveBeenCalledOnce();
+      expect(verify.mock.calls[0]![0]).toEqual(publish.mock.calls[0]![0]);
+    }
+    expect(f.pending).toHaveBeenCalledTimes(outcome === "verified" ? 0 : 1);
+    f.selection.backend = undefined;
+    expect(await sync()).toEqual(expected);
+  },
+);
 
 it("rechecks a selected remote report after losing its initial confirmation", async () => {
   const f = await createFixture();

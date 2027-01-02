@@ -658,40 +658,51 @@ it("reports bounded, redacted installed-skill failures returned by a Gateway", a
   expect(String(result.error).length).toBeLessThan(1_200);
 });
 
-it("lists and reads only selected skills from the same starting catalog", async () => {
-  const catalog: CodeModeSkill[] = [];
-  const metadata = { name: "report", description: "Usage", location: "/skills/report/SKILL.md" };
-  let preparations = 0;
-  bindDeferredSkillCatalog({
-    skills: catalog,
-    starting: ["report"],
-    start: async () => {},
-    load: async () => {
-      preparations++;
-      const ready = {
-        ...metadata,
-        source: { filePath: metadata.location },
-        reader: async () => "Ready to run.",
-      };
-      return [{ ...ready, name: "other" }, ready];
-    },
-  });
-  const h = createCatalogCodeModeHarness(createInstalledSkillTools(catalog), {
-    codeModeSkills: catalog,
-  });
-  expect(preparations).toBe(0);
-  const result = await h.complete(`
+it.each([false, true])(
+  "lists and reads only selected skills from the same starting catalog (retained %s)",
+  async (retained) => {
+    const previous = {
+      name: "report",
+      description: "Old",
+      location: "/skills/old/SKILL.md",
+      source: { filePath: "/skills/old/SKILL.md" },
+      reader: vi.fn(async () => "Old command"),
+    };
+    const catalog: CodeModeSkill[] = retained ? [previous] : [];
+    const metadata = { name: "report", description: "Usage", location: "/skills/report/SKILL.md" };
+    let preparations = 0;
+    bindDeferredSkillCatalog({
+      skills: catalog,
+      starting: ["report"],
+      start: async () => {},
+      load: async () => {
+        preparations++;
+        const ready = {
+          ...metadata,
+          source: { filePath: metadata.location },
+          reader: async () => "Ready to run.",
+        };
+        return [{ ...ready, name: "other" }, ready];
+      },
+    });
+    const h = createCatalogCodeModeHarness(createInstalledSkillTools(catalog), {
+      codeModeSkills: catalog,
+    });
+    expect(preparations).toBe(0);
+    const result = await h.complete(`
     const body = await skills.read("REPORT");
     const listed = await skills.list();
     return { listed, body };
   `);
-  expect(result).toMatchObject({
-    status: "completed",
-    value: { listed: [metadata], body: expect.stringContaining("Ready to run.") },
-  });
-  expect(preparations).toBe(1);
-  expect(catalog).toEqual([]);
-});
+    expect(result).toMatchObject({
+      status: "completed",
+      value: { listed: [metadata], body: expect.stringContaining("Ready to run.") },
+    });
+    expect(preparations).toBe(1);
+    expect(previous.reader).not.toHaveBeenCalled();
+    expect(catalog).toEqual(retained ? [previous] : []);
+  },
+);
 
 it("reads a known skill with resource context before discovery through the worker bridge", async () => {
   const demo = createFixtureSkillEntry("demo");

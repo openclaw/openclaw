@@ -1318,8 +1318,11 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         remoteSkillFile("scripts/demo's command", "#!/bin/sh\nprintf working", true),
       ],
     };
-    await Promise.all([f.publish!(request), g.publish!(request)]);
     const dir = path.join(guest, "skills", "demo-v1");
+    await expect(g.verify!(request)).resolves.toBe(false);
+    await expect(fs.lstat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+    await Promise.all([f.publish!(request), g.publish!(request)]);
+    await expect(g.verify!(request)).resolves.toBe(true);
     await withExec(first, async () => {
       expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("approved");
       expect(execFileSync(path.join(dir, "scripts/demo's command"), { encoding: "utf8" })).toBe(
@@ -1377,6 +1380,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     ).rejects.toMatchObject({
       code: "ENOENT",
     });
+    await expect(g.verify!(interrupted)).resolves.toBe(false);
     await expect(g.publish!(interrupted)).resolves.toBe("occupied");
     const replaced = { ...request, destination: "replaced" };
     const replaceAfterEntering = (name: string) =>
@@ -1411,6 +1415,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       "approved",
     );
     await fs.writeFile(path.join(dir, "SKILL.md"), "locally changed");
+    await expect(g.verify!(request)).resolves.toBe(false);
     await expect(g.publish!(request)).resolves.toBe("occupied");
     expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("locally changed");
     await expect(
@@ -1486,9 +1491,11 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     };
     await expect(g.publish!(minimal)).resolves.toHaveProperty("created");
     await expect(g.publish!(minimal)).resolves.toBe("verified");
+    await expect(g.verify!(minimal)).resolves.toBe(true);
     const sample = path.join(guest, "skills/minimal/sample");
     expect(await fs.readFile(sample, "utf8")).toBe("one\\two\n\nthree's $PATH\n\n");
     await fs.writeFile(sample, "one\\two\n\nother's $PATH\n\n");
+    await expect(g.verify!(minimal)).resolves.toBe(false);
     await expect(g.publish!(minimal)).resolves.toBe("occupied");
 
     await fs.unlink(path.join(tools, "stat"));

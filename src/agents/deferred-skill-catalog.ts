@@ -19,12 +19,10 @@ export function bindDeferredSkillCatalog(params: {
 }) {
   const { skills, start, assertCurrent } = params;
   const pending = new Set(params.starting);
-  for (const skill of skills) {
-    pending.delete(skill.name);
-  }
   if (!pending.size) {
     return;
   }
+  const stable = skills.filter((skill) => !pending.has(skill.name));
   const folded = new Set(Array.from(pending, (name) => name.toLowerCase()));
   let prepared: Promise<readonly InstalledSkill[]> | undefined;
   deferredCatalogs.set(skills, async (signal, name) => {
@@ -32,9 +30,9 @@ export function bindDeferredSkillCatalog(params: {
     assertCurrent?.();
     if (
       name !== undefined &&
-      (!folded.has(name.toLowerCase()) || skills.some((skill) => skill.name === name))
+      (!folded.has(name.toLowerCase()) || stable.some((skill) => skill.name === name))
     ) {
-      return skills;
+      return stable;
     }
     try {
       await start(signal);
@@ -42,7 +40,7 @@ export function bindDeferredSkillCatalog(params: {
       assertCurrent?.();
       prepared ??= params
         .load()
-        .then((ready) => [...skills, ...ready.filter((skill) => pending.has(skill.name))]);
+        .then((ready) => [...stable, ...ready.filter((skill) => pending.has(skill.name))]);
       const catalog = await racePromiseWithAbortSignal(
         prepared,
         signal,
@@ -56,13 +54,13 @@ export function bindDeferredSkillCatalog(params: {
       assertCurrent?.();
       if (
         name !== undefined ||
-        !skills.length ||
+        !stable.length ||
         isAbortError(error) ||
         hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")
       ) {
         throw error;
       }
-      return skills;
+      return stable;
     }
   });
 }

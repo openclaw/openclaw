@@ -43,7 +43,11 @@ function skillTools(skills: InstalledSkill[]) {
 }
 
 it.each(["start", "load"])("keeps ready skills searchable when sandbox %s fails", async (phase) => {
-  const skills = [skill({ reader: async () => "Ready instructions" })];
+  const retained = vi.fn(async () => "Obsolete instructions");
+  const skills = [
+    skill({ reader: async () => "Ready instructions" }),
+    skill({ name: "report", reader: retained }),
+  ];
   const failed = new Error("sandbox unavailable");
   const start = vi.fn(async () => {
     if (phase === "start") {
@@ -69,6 +73,9 @@ it.each(["start", "load"])("keeps ready skills searchable when sandbox %s fails"
   expect(start).not.toHaveBeenCalled();
   expect((await find("lookup", "guide")).details).toMatchObject({ skills: [guideMetadata] });
   await expect(load("pending", "report")).rejects.toBe(failed);
+  await expect(load("folded", "REPORT")).rejects.toBe(failed);
+  expect((await find("pending", "report")).details).toMatchObject({ skills: [] });
+  expect(retained).not.toHaveBeenCalled();
   await expect(find("cancel", "guide", AbortSignal.abort(failed))).rejects.toBe(failed);
   current = false;
   await expect(find("stale", "guide")).rejects.toThrow("attempt ended");

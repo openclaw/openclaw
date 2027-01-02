@@ -1061,10 +1061,11 @@ export async function syncWorkspaceSkills(params: {
       }
       return { usage, generation: { ...previous } };
     };
-    const publishSelection = sandboxRuntime?.backend?.skillRuntimeTransport?.publish;
+    const transport = sandboxRuntime?.backend?.skillRuntimeTransport;
+    const publishSelection = transport?.publish;
     const deliver =
       publishSelection &&
-      (async ({ usage, generation }: RuntimeChoice) => {
+      (async ({ usage, generation }: RuntimeChoice, verifyOnly = false) => {
         const folder = path.dirname(usage.readPath);
         const expected = generation?.revision ?? usage.sourceRevision;
         try {
@@ -1079,9 +1080,17 @@ export async function syncWorkspaceSkills(params: {
           const { signal } = admissionBudget();
           signal.throwIfAborted();
           const destination = path.basename(folder);
-          const result = await publishSelection({ destination, files: bundle.files, signal });
+          const request = { destination, files: bundle.files, signal };
+          const result = verifyOnly
+            ? (await transport?.verify?.(request)) === true
+              ? "verified"
+              : "failed"
+            : await publishSelection(request);
           assertCurrent?.();
           signal.throwIfAborted();
+          if (result === "failed") {
+            return result;
+          }
           if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
             return result;
           }
@@ -1111,13 +1120,21 @@ export async function syncWorkspaceSkills(params: {
     >();
     const publish =
       deliver &&
-      (async (choice: RuntimeChoice, phase: "publish" | "confirm" = "publish") => {
+      (async (choice: RuntimeChoice, phase: "publish" | "confirm" | "upgrade" = "publish") => {
         const { usage, generation } = choice;
         const key = JSON.stringify([usage.readPath, generation?.revision ?? usage.sourceRevision]);
         let result = deliveriesByPathAndRevision.get(key);
         if (!result) {
           result = await deliver(choice);
-          if (phase === "publish" || result !== "failed") {
+          if (
+            phase === "upgrade" &&
+            result === "failed" &&
+            transport?.verify &&
+            !sharedBudget?.signal.aborted
+          ) {
+            result = await deliver(choice, true);
+          }
+          if (phase !== "confirm" || result !== "failed") {
             deliveriesByPathAndRevision.set(key, result);
           }
         }
@@ -1168,7 +1185,7 @@ export async function syncWorkspaceSkills(params: {
           if (
             choice &&
             path.basename(path.dirname(choice.usage.readPath)) === destination &&
-            (!publish || (await publish(choice, selection ? "confirm" : "publish")) === "verified")
+            (!publish || (await publish(choice, selection ? "confirm" : "upgrade")) === "verified")
           ) {
             verifiedIncumbents.set(identity, choice);
           }
@@ -1208,19 +1225,19 @@ export async function syncWorkspaceSkills(params: {
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
+          if (
+            source.kind === "ready" &&
+            !sandboxRuntime.backend &&
+            isSkillPromptVisible(plan.entry)
+          ) {
+            sandboxRuntime.onStarting?.(plan.entry.skill.name);
+          }
           if (!(await retainAvailable(plan, source))) {
             plan.destinationPath = undefined;
             const previousDestination = manifest?.destinations[plan.identity];
             if (isSkillRuntimeDestination(previousDestination)) {
               preservedRuntime.add(previousDestination);
               plan.destinationPath = path.join(targetSkillsDir, previousDestination);
-            }
-            if (
-              source.kind === "ready" &&
-              !sandboxRuntime.backend &&
-              isSkillPromptVisible(plan.entry)
-            ) {
-              sandboxRuntime.onStarting?.(plan.entry.skill.name);
             }
             runtimePending.set(
               plan.entry.skill.name,

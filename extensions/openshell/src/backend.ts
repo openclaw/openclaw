@@ -788,6 +788,12 @@ class OpenShellSandboxBackendImpl {
       if (cfg.workspaceAccess !== "rw" && this.params.execContext.config.mode === "remote") {
         handle.skillRuntimeTransport.publish = (params) =>
           this.runRuntimeProbeOperation(() => this.syncRemoteSkillAfterSeed(params), params.signal);
+        handle.skillRuntimeTransport.verify = (params) =>
+          this.runRuntimeProbeOperation(
+            async () =>
+              (await this.syncRemoteSkillAfterSeed({ ...params, verifyOnly: true })) === "verified",
+            params.signal,
+          );
         handle.skillRuntimeTransport.retire = (params) =>
           this.runWorkspaceOperation(async () => {
             await this.syncRemoteSkillAfterSeed(params);
@@ -872,9 +878,12 @@ class OpenShellSandboxBackendImpl {
     files,
     signal,
     receipt,
+    verifyOnly,
   }: Parameters<
     NonNullable<NonNullable<OpenShellSandboxBackend["skillRuntimeTransport"]>["publish"]>
-  >[0] & { receipt?: string }): Promise<"verified" | "occupied" | { created: string }> {
+  >[0] & { receipt?: string; verifyOnly?: boolean }): Promise<
+    "verified" | "occupied" | { created: string }
+  > {
     const root = path.posix.join(this.params.remoteWorkspaceDir, "skills");
     const target = path.posix.join(root, destination);
     if (
@@ -892,7 +901,13 @@ class OpenShellSandboxBackendImpl {
       signal.throwIfAborted();
       const result = await this.runRemoteShellScriptInternal({
         script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\ncd "$1"\nexec /bin/sh -eu -s -- "$5" "$1" "$2"`,
-        args: [root, this.params.remoteWorkspaceDir, "0", "0", "./" + destination],
+        args: [
+          root,
+          this.params.remoteWorkspaceDir,
+          "0",
+          verifyOnly ? "1" : "0",
+          "./" + destination,
+        ],
         stdin: lines.join("\n") + "\n",
         signal,
       });
@@ -960,6 +975,9 @@ class OpenShellSandboxBackendImpl {
       if (existing === "verified" || existing === "occupied") {
         return existing;
       }
+      if (verifyOnly && (existing === "missing" || existing === "")) {
+        return "occupied";
+      }
       if (existing !== "missing" && existing !== "compare") {
         throw new Error("OpenShell did not confirm the remote skill state");
       }
@@ -999,6 +1017,10 @@ class OpenShellSandboxBackendImpl {
       "  fi",
       "}",
     ];
+    if (verifyOnly) {
+      const status = await run([...compare(), ...verifyDestination, 'printf %s "$status"']);
+      return status === "verified" ? "verified" : "occupied";
+    }
     const retirement = prepareOpenShellSkillRetirement({
       runtime: openShellRuntimeIdentityKey(this.params.execContext),
       target,

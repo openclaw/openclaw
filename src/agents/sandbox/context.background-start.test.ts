@@ -151,9 +151,13 @@ it("returns before the container runs, and commands wait for it", async () => {
   expect(() => bridge.resolvePath({ filePath: "masked/a" })).toThrow("container-only");
 });
 
-it.each(["docker", "podman"] as const)(
-  "starts a text turn before %s can qualify a packaged helper",
-  async (engine) => {
+it.each(
+  (["docker", "podman"] as const).flatMap((engine) =>
+    [false, true].map((retained) => ({ engine, retained })),
+  ),
+)(
+  "starts a text turn before $engine can qualify a packaged helper (retained $retained)",
+  async ({ engine, retained }) => {
     const root = await fs.realpath(tempDirs.make("background-runtime-"));
     await fs.mkdir(path.join(root, "workspace"));
     const skill = path.join(root, "skills", "report");
@@ -175,6 +179,8 @@ it.each(["docker", "podman"] as const)(
     using packageRoot = vi
       .spyOn(packageRoots, "resolveOpenClawPackageRoot")
       .mockResolvedValue(root);
+    let seeding = retained;
+    const family = retained ? "bun" : "node";
     const checking = Promise.withResolvers<void>();
     const qualified = Promise.withResolvers<void>();
     using admission = vi
@@ -183,12 +189,15 @@ it.each(["docker", "podman"] as const)(
         if (!backend) {
           return { kind: "pending", reason: "Reporter needs the engine." };
         }
-        checking.resolve();
-        await qualified.promise;
+        if (!seeding) {
+          checking.resolve();
+          await qualified.promise;
+        }
+        const selected = seeding ? "node" : family;
         return {
           kind: "installed",
-          family: "node",
-          executable: "/usr/bin/node",
+          family: selected,
+          executable: "/usr/bin/" + selected,
           container: backend.runtimeId,
         };
       });
@@ -205,11 +214,21 @@ it.each(["docker", "podman"] as const)(
       },
     );
     const workspaceDir = path.join(root, "workspace");
-    const opened = resolveSandboxContextBeforeStart({
-      config,
-      workspaceDir,
-      sessionKey: "agent:main:packaged-" + engine,
-    });
+    const params = { config, workspaceDir, sessionKey: "agent:main:packaged-" + engine };
+    let previous: string | undefined;
+    if (seeding) {
+      createBackend.mockResolvedValueOnce(startedBackend({ id: engine }));
+      const seeded = await resolveSandboxContext(params);
+      if (!seeded?.skillUsagePaths?.[0]) {
+        throw new Error("Missing original Node selection");
+      }
+      openSandboxes.push(seeded);
+      previous = seeded.skillUsagePaths[0].readPath;
+      expect(await fs.readFile(previous, "utf8")).toContain("'/usr/bin/node'");
+      seeding = false;
+      admission.mockClear();
+    }
+    const opened = resolveSandboxContextBeforeStart(params);
     await requested.promise;
     try {
       expect(await pending(opened)).toBe(false);
@@ -219,7 +238,7 @@ it.each(["docker", "podman"] as const)(
       }
       openSandboxes.push(sandbox);
       const planned = sandbox.skillUsagePaths;
-      expect(planned).toEqual([]);
+      expect(planned?.map((row) => row.readPath)).toEqual(previous ? [previous] : []);
       expect(sandbox.skillsSelectionBound).toBe(true);
       const embedded = await prepareEmbeddedSkills({
         attempt: { config },
@@ -229,7 +248,9 @@ it.each(["docker", "podman"] as const)(
         includeCodeModeSkills: true,
         resolveSkillEnvironment: false,
       });
-      expect(embedded.installedSkills).toEqual([]);
+      expect(embedded.installedSkills.map((skill) => skill.name)).toEqual(
+        retained ? ["report"] : [],
+      );
       expect(embedded.skillsPrompt).toContain("report");
       expect(embedded.skillsPrompt).not.toContain(root);
       expect(embedded.codeModeSkills).toBe(embedded.installedSkills);
@@ -284,10 +305,15 @@ it.each(["docker", "podman"] as const)(
       expect(sandbox.skillsPending).toBeUndefined();
       expect(sandbox.skillsSelectionBound).toBe(true);
       expect(sandbox.skillUsagePaths).toMatchObject([{ skillName: "report" }]);
-      expect(planned).toEqual([]);
+      expect(planned?.map((row) => row.readPath)).toEqual(previous ? [previous] : []);
+      const executable = "'/usr/bin/" + family + "'";
       expect(await fs.readFile(sandbox.skillUsagePaths![0]!.readPath, "utf8")).toContain(
-        "'/usr/bin/node'",
+        executable,
       );
+      if (previous) {
+        expect(sandbox.skillUsagePaths![0]!.readPath).not.toBe(previous);
+        expect(await fs.readFile(previous, "utf8")).toContain("'/usr/bin/node'");
+      }
       const directory = path.basename(path.dirname(sandbox.skillUsagePaths![0]!.readPath));
       const location = expect.stringContaining("/skills/" + directory + "/SKILL.md");
       expect((await searching).details).toMatchObject({ skills: [{ name: "report", location }] });
@@ -305,10 +331,12 @@ it.each(["docker", "podman"] as const)(
       expect(result.details).toMatchObject({
         name: "report",
         location,
-        content: expect.stringContaining("'/usr/bin/node'"),
+        content: expect.stringContaining(executable),
       });
       expect(sandbox.startingSkills).toBeUndefined();
-      expect(embedded.installedSkills).toEqual([]);
+      expect(embedded.installedSkills.map((skill) => skill.name)).toEqual(
+        retained ? ["report"] : [],
+      );
       expect(packageRoot).toHaveBeenCalled();
       expect(admission).toHaveBeenCalledTimes(2);
     } finally {

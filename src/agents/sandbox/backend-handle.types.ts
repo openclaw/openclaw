@@ -86,6 +86,7 @@ export type SandboxBackendHandle = {
       lookupPaths?: readonly string[],
     ) => Promise<SandboxBackendCommandResult>;
     publish?: (params: SandboxSkillCopy) => Promise<"verified" | "occupied" | { created: string }>;
+    verify?: (params: SandboxSkillCopy) => Promise<boolean>;
     retire?: (params: SandboxSkillCopy & { receipt: string }) => Promise<void>;
   };
   buildExecSpec(params: {
