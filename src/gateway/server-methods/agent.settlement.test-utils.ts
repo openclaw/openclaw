@@ -48,7 +48,6 @@ import {
   waitForAgentCommandCallAfter,
   waitForAssertion,
 } from "./agent.test-harness.js";
-import type { AgentCommandCall } from "./agent.test-harness.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 
 const mocks = getAgentTestMocks();
@@ -129,6 +128,14 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
       expectedError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
       expectedWaitError: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
     },
+    {
+      name: "failed delivery of a finished reply",
+      timeout: false,
+      stopReason: "stop",
+      recordedError: "Delivery was not queued or sent",
+      expectedError: "Delivery was not queued or sent",
+      expectedWaitError: "failed",
+    },
   ])("retains the $name diagnostic on the terminal outcome", async (scenario) => {
     useTestStateDir(makeStateDir());
     primeMainAgentRun();
@@ -145,7 +152,7 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
             },
             ...(scenario.timeout
               ? { timeoutPhase: "provider", providerStarted: true }
-              : { stopReason: "error" }),
+              : { stopReason: scenario.stopReason ?? "error" }),
           },
         },
         "failed",
@@ -185,7 +192,7 @@ export function registerCompactionSessionSettlementCase() {
     primeMainAgentRun();
     const context = makeContext();
     let trackedSessionId: string | undefined;
-    mocks.agentCommand.mockImplementation(async (call: AgentCommandCall) => {
+    mocks.agentCommand.mockImplementation(async (call) => {
       const onSessionIdChanged = call.onSessionIdChanged;
       if (typeof onSessionIdChanged !== "function") {
         throw new Error("expected session id change callback");

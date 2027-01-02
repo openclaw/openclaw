@@ -6,6 +6,7 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { defaultRuntime } from "../runtime.js";
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createTestConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const TEST_MAX_IDENTITY_FILE_BYTES = 4 * 1024 * 1024;
@@ -122,6 +123,17 @@ describe("agents set-identity command", () => {
     },
   );
 
+  it("reports the current identity without rewriting an unchanged profile", async () => {
+    const identity = { name: "Pip", theme: "Garden" };
+    setAgents({ entries: { main: { identity } } });
+
+    expect(await jsonIdentity({ agent: "main", name: "Pip" })).toMatchObject({
+      agentId: "main",
+      identity,
+    });
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+  });
+
   it("resolves --from-identity against the selected agent workspace", async () => {
     const { root, workspace } = await createIdentityWorkspace();
     await writeIdentityFile(workspace, ["- Name: Workspace Agent"]);
@@ -154,6 +166,44 @@ describe("agents set-identity command", () => {
           : `No agent workspace matches ${workspace}. Pass --agent to target a specific agent.`,
       );
       await expect(fs.readFile(identityPath, "utf8")).resolves.toBe(originalIdentity);
+    },
+  );
+
+  it("targets --workspace when --identity-file belongs to another agent", async () => {
+    const { root, workspace } = await createIdentityWorkspace();
+    const identityFile = await writeIdentityFile(root, ["- Theme: Customer help"]);
+    const writer = { workspace: root, identity: { name: "Writer" } };
+    setAgents({ entries: { writer, support: { workspace } } });
+
+    const result = await jsonIdentity({ workspace, identityFile, name: "Support Desk" });
+
+    const identity = { name: "Support Desk", theme: "Customer help" };
+    expect(result).toEqual({
+      agentId: "support",
+      identity,
+      workspace: root,
+      storedWorkspace: workspace,
+      identityFile,
+    });
+    expect(writtenAgent("support")).toMatchObject({ workspace, identity });
+    expect(writtenAgent("writer")).toEqual(writer);
+  });
+
+  it.each(["unmatched", "shared"])(
+    "rejects %s workspaces even when --identity-file has a unique owner",
+    async (target) => {
+      const { root, workspace } = await createIdentityWorkspace();
+      const identityFile = await writeIdentityFile(root, ["- Name: Editor"]);
+      const writer = { workspace: root };
+      const shared = target === "shared";
+      setAgents({
+        entries: shared ? { writer, support: { workspace }, ops: { workspace } } : { writer },
+      });
+
+      await expectIdentityCommandFailure(
+        { workspace, identityFile },
+        shared ? /Multiple agents match/ : /No agent workspace matches/,
+      );
     },
   );
 
@@ -259,11 +309,35 @@ describe("agents set-identity command", () => {
     { agent: "main", identityFile: "/missing/IDENTITY.md" },
   ])("rejects unknown agent $agent before reading or writing identity", async (options) => {
     setAgents({ entries: { ops: {} } });
-    await expectIdentityCommandFailure(
-      options,
-      `Agent "${options.agent}" not found. Create it with \`openclaw agents add\`.`,
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+      async () => {
+        await expectIdentityCommandFailure(
+          options,
+          `Agent "${options.agent}" not found. Create it with \`openclaw agents add\`.`,
+        );
+      },
     );
   });
+
+  it.each([
+    ["work", "work", undefined, "openclaw --profile work agents add"],
+    ["bad/id", "work", undefined, "openclaw --profile work agents add"],
+    ["research", "default", undefined, "openclaw --profile default agents add"],
+    ["bad/id", "default", undefined, "openclaw --profile default agents add"],
+    ["work", "dev", undefined, "openclaw --profile dev agents add"],
+    ["work", undefined, "demo", "openclaw --container demo agents add"],
+  ] as const)(
+    "keeps the selected profile or container in the hint for %s (profile=%s, container=%s)",
+    async (agent, profile, container, command) => {
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+        expectIdentityCommandFailure(
+          { agent, name: "Work" },
+          `Agent "${agent}" not found. Create it with \`${command}\`.`,
+        ),
+      );
+    },
+  );
 
   it("errors when an explicit identity file exceeds the size cap", async () => {
     const { workspace } = await createIdentityWorkspace();

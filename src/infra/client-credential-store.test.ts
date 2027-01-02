@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   performClientCredentialOperation,
@@ -31,6 +31,7 @@ import {
 } from "./device-identity-material.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { thrownBy } from "./sqlite-maintenance-fixture.test-support.js";
+import { transactionLog } from "./sqlite-transaction-diagnostics.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 function fixture() {
@@ -333,6 +334,41 @@ it("does not create a read-only store and refuses writes through retained read-o
     kind: "identity",
     identity,
   });
+});
+
+it("identifies slow credential writes and reads without logging the path or receipt", () => {
+  const { root, env } = fixture();
+  using now = vi.spyOn(Date, "now").mockReturnValue(0);
+  using warn = vi.spyOn(transactionLog, "warn").mockImplementation(() => {});
+  const beforeCommit = () => {
+    now.mockReturnValue(Date.now() + 1_500);
+  };
+
+  runClientCredentialOperation(env, { kind: "token.replace", key: token, token }, { beforeCommit });
+  const read = runClientCredentialOperation(
+    env,
+    { kind: "token.read", key: token },
+    { inspect: true, beforeCommit },
+  );
+  expect(read).toMatchObject({ kind: "token", token: { token: token.token } });
+
+  const holds = warn.mock.calls.filter(([message]) => message === "slow SQLite transaction hold");
+  expect(holds.map(([, data]) => data)).toMatchObject([
+    {
+      database: "client-credentials",
+      operation: "client.credentials.token.replace",
+      mode: "immediate",
+    },
+    {
+      database: "client-credentials",
+      operation: "client.credentials.token.read",
+      mode: "deferred",
+    },
+  ]);
+  const logged = JSON.stringify(warn.mock.calls);
+  for (const value of [root, token.token, token.device_id, token.role]) {
+    expect(logged).not.toContain(value);
+  }
 });
 
 it("rolls back a cancelled operation before publishing new credential material", () => {

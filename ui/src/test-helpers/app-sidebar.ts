@@ -49,10 +49,12 @@ import { sessionListResult } from "./chat-model.ts";
 import { sidebarGatewayHello } from "./gateway-methods.ts";
 import { waitForSolid } from "./solid-settle.ts";
 
-// mock-isolation: Keep attention health RPCs out of sidebar call-order assertions; sidebar-attention.test.ts owns its rendering.
-vi.mock("../components/sidebar-attention.tsx", () => ({
-  SidebarAttention: () => document.createElement("openclaw-sidebar-attention"),
-}));
+if (!("__vitest_browser__" in globalThis)) {
+  // mock-isolation: Isolate unit RPC order only; Chromium cannot remap an imported sidebar.
+  vi.doMock("../components/sidebar-attention.tsx", () => ({
+    SidebarAttention: () => document.createElement("openclaw-sidebar-attention"),
+  }));
+}
 
 export type SessionGroupMutationResult = Awaited<ReturnType<SessionCapability["groupsRename"]>>;
 type SessionDeleteResult = Awaited<ReturnType<SessionCapability["delete"]>>;
@@ -76,7 +78,7 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     ...args: Parameters<GatewayBrowserClient["request"]>
   ): Promise<T> => {
     const [method] = args;
-    if (method === "cron.list") {
+    if (method === "cron.list" || method === "cron.listSuspended") {
       return Promise.resolve({ jobs: [], total: 0 } as T);
     }
     if (method === "cron.status") {
@@ -187,6 +189,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     }
   };
   const pullRequestSummaries = new Map<string, SessionCatalogPullRequestSummary>();
+  const deletions = new Map<string, "pending" | "confirmed">();
+  let sidebarFacts = { key: "", revision: 0 };
   const archiveProvenance = createSessionRowProvenance();
   const archiveState = createSessionArchiveState(
     (key) => state.result?.sessions.find((row) => row.key === key),
@@ -321,7 +325,23 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     patchMany,
     acknowledgeHiddenRuns: (...args: Parameters<SessionCapability["acknowledgeHiddenRuns"]>) =>
       scopedSessions!.acknowledgeHiddenRuns(...args),
-    deletionState: () => undefined,
+    deletionState: (key: string) => deletions.get(key.trim()),
+    // Keyed by value like the session owner's revision.
+    get sidebarFactsRevision() {
+      const factsKey = [
+        ...[...pullRequestSummaries].map(
+          ([key, summary]) => `pr\0${key}\0${JSON.stringify(summary)}`,
+        ),
+        ...archiveState.facts(),
+        ...[...deletions].map(([key, deletion]) => `deletion\0${key}\0${deletion}`),
+      ]
+        .toSorted()
+        .join("\n");
+      if (factsKey !== sidebarFacts.key) {
+        sidebarFacts = { key: factsKey, revision: sidebarFacts.revision + 1 };
+      }
+      return sidebarFacts.revision;
+    },
     delete: deleteSession,
     deleteMany,
     list,
@@ -336,6 +356,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setBackgroundLists: (...args: Parameters<SessionCapability["setBackgroundLists"]>) =>
+      scopedSessions!.setBackgroundLists(...args),
     setNavigationRosterVisible: (visible: boolean) =>
       scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>
@@ -472,6 +494,15 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     reconcileMutation,
     subscribeMessages,
     unsubscribeMessages,
+    /** Sets or clears a deletion the sidebar hides, as the session owner's deletions do. */
+    setDeletionState(key: string, deletion: "pending" | "confirmed" | undefined) {
+      if (deletion) {
+        deletions.set(key, deletion);
+      } else {
+        deletions.delete(key);
+      }
+      notify();
+    },
     publish,
     publishList(statePatch: Partial<SessionState>) {
       canonicalListRevision += 1;

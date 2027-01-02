@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { resolveAgentWorkspaceDir } from "../src/agents/agent-scope-config.js";
 import { TRANSCRIPT_CONTINUATION_PROMPT } from "../src/agents/embedded-agent-runner/run/transcript-continuation-prompt.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
@@ -19,12 +20,16 @@ import { findSubagentSpawnReceipt } from "../src/gateway/server.subagent-stop-se
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
-import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../src/state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../src/state/openclaw-state-db.paths.js";
 import { setUserProfileRole } from "../src/state/user-profile-writes.worker.js";
 import { reserveTestPortListener } from "../src/test-utils/port-claims.js";
+import { cleanupSessionStateForTest } from "../src/test-utils/session-state-cleanup.js";
 import { restartResumeConfig } from "./gateway-restart-resume.test-support.js";
 import {
   connectProxiedRestartOperator,
@@ -44,9 +49,9 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const RESUME = "The Gateway restarted while you were working.";
 const MISSING_REQUESTER_NOTICE =
-  "OpenClaw did not resume this run after the Gateway restarted. " +
-  "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
-  "Send a new message to start the task with your current permissions.";
+  "OpenClaw did not resume this run after the Gateway restarted, because " +
+  "the permissions it ran with were not saved. " +
+  "Send your message again to run it with your current permissions.";
 const SHELL_CHECKPOINT = "no saved terminal result";
 const shellCases = [
   { cycle: 30, effect: "committed", expected: "Verified the file; no repeat." },
@@ -77,6 +82,7 @@ const fresh = (cycle: number) => `FRESH_AFTER_RESTART_${cycle}`;
 const CRASH_QUEUED = "QUEUED_BEFORE_RESTART_2_0";
 const AFTER_CRASH = "FRESH_AFTER_CRASH_WORKS";
 const WARMUP = "COMPACTION_HISTORY_TO_SUMMARIZE";
+const MEMORY_IMPORT_NOTE = "The restart fixture project is called Copper Wren.";
 const SETTLE_RESTART_ROOT = "SETTLE_RESTART_ROOT";
 const SETTLE_RESTART_LEAF = "SETTLE_RESTART_LEAF";
 const SETTLE_RESTART_SECOND_LEAF = "SETTLE_RESTART_SECOND_LEAF";
@@ -200,6 +206,18 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             return;
           }
           if (!tools.length) {
+            if (input.includes(MEMORY_IMPORT_NOTE)) {
+              calls.push({
+                cycle: 0,
+                name: "stream",
+                input,
+                current,
+                resumeInput: restarting,
+                ordinal: requestOrdinal,
+              });
+              gate(restarting ? "memory:resumed" : "memory:started").resolve();
+              return;
+            }
             text("Synthetic restart resume session");
             return;
           }
@@ -977,15 +995,21 @@ it.skipIf(process.platform === "win32")(
         client = undefined;
         const interrupted = readRestartSession(instance.state.agentDir("other"), sessionKey);
         expect(interrupted?.lifecycleRunId).toEqual(expect.any(String));
-        expect(interrupted?.resumeAfterRestart).toBeUndefined();
+        expect(interrupted?.resumeAfterRestart).toMatchObject({
+          admittedSource: { kind: "gateway" },
+        });
         const staleRun = await seedUnfinished(staleKey, staleStartedAt);
         provider.restart();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
-        await waitFinal(sessionKey, MISSING_REQUESTER_NOTICE);
-        expect(provider.calls.filter((call) => call.cycle === 0 && call.resumeInput)).toEqual([]);
+        await provider.wait("resume:0:stream");
+        provider.release(0);
+        await waitFinal(sessionKey, "RESUMED_0_stream");
+        expect(provider.calls.filter((call) => call.cycle === 0 && call.resumeInput)).toHaveLength(
+          1,
+        );
         expect(JSON.stringify((await history(sessionKey)).messages)).toContain(marker(0, "stream"));
-        elapsedMs.crashRefusalCompleted = Math.round(performance.now() - proofStartedAt);
+        elapsedMs.crashResumeCompleted = Math.round(performance.now() - proofStartedAt);
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
         await vi.waitFor(() => expectSettled(staleKey, staleRun), { timeout: 15_000 });
         expect(provider.calls.filter((call) => call.cycle === 9 && call.resumeInput)).toEqual([]);
@@ -1066,7 +1090,10 @@ it.skipIf(process.platform === "win32")(
             .filter((call) => call.resumeInput)
             .map(({ cycle, name }) => ({ cycle, name }))
             .toSorted((left, right) => left.cycle - right.cycle),
-        ).toEqual([{ cycle: 1, name: "stream" }]);
+        ).toEqual([
+          { cycle: 0, name: "stream" },
+          { cycle: 1, name: "stream" },
+        ]);
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
@@ -1184,6 +1211,17 @@ it
   async (scenario, { signal, onTestFailed }) => {
     const provider = await providerFixture(signal);
     const model = buildMockOpenAiResponsesProvider(provider.baseUrl);
+    const importsMemory = scenario === "Memory import interrupted twice";
+    const config = restartResumeConfig(model);
+    if (importsMemory) {
+      config.plugins = {
+        enabled: true,
+        allow: ["knowledge", "openai"],
+        slots: { memory: "knowledge" },
+        entries: { knowledge: { enabled: true } },
+      };
+      config.tools = { ...config.tools, allow: ["read", "knowledge_memory_import_progress"] };
+    }
     const origin = "https://revocation.restart.example.test";
     const deniedUser = "denied@restart.example.test";
     const healthyUser = "healthy@restart.example.test";
@@ -1193,7 +1231,7 @@ it
       name: "restart-admission-failure",
       signal,
       config: {
-        ...restartResumeConfig(model),
+        ...config,
         gateway: {
           roles: {
             default: "operator",
@@ -1244,10 +1282,33 @@ it
     });
     await runQaGatewayFixture(
       async () => {
+        if (importsMemory) {
+          const memoryDir = path.join(
+            resolveAgentWorkspaceDir(config, "other", instance.env),
+            "memory",
+          );
+          await mkdir(memoryDir, { recursive: true });
+          await writeFile(path.join(memoryDir, "2026-12-23.md"), MEMORY_IMPORT_NOTE);
+        }
         await instance.startGateway();
         if (scenario === "Memory import interrupted twice") {
           const sessionKey = key(0, "stream");
           const memoryImport = { kind: "memory", sources: ["daily-notes"] };
+          client = await connectAs(admin, ["operator.admin"]);
+          const {
+            result: { grants },
+          } = await client.call<{ result: { grants: { revision: string } } }>(
+            "plugins.sessionAction",
+            { pluginId: "knowledge", actionId: "stores_snapshot", payload: {} },
+          );
+          expect(
+            await client.call("plugins.sessionAction", {
+              pluginId: "knowledge",
+              actionId: "stores_grant",
+              payload: { expectedRevision: grants.revision, sessionKey, access: "read-write" },
+            }),
+          ).toMatchObject({ ok: true, result: { outcome: "applied" } });
+          await client.close();
           client = await connectAs(deniedUser);
           const { profile } = await client.call<{ profile: { id: string } }>("users.self", {});
           const { runId } = await client.call<{ runId: string }>("chat.send", {
@@ -1256,7 +1317,7 @@ it
             idempotencyKey: randomUUID(),
             toolBindings: { knowledge_scribe: memoryImport },
           });
-          await provider.wait("ready:0:stream");
+          await provider.wait("memory:started");
           await instance.crashGateway();
           await client.close();
           client = undefined;
@@ -1269,7 +1330,12 @@ it
           });
           provider.restart();
           await instance.startGateway();
-          await provider.wait("resume:0:stream");
+          await provider.wait("memory:resumed");
+          expect(
+            provider.calls.find(
+              (call) => call.resumeInput && call.input.includes(MEMORY_IMPORT_NOTE),
+            )?.input,
+          ).toContain(marker(0, "stream"));
           await instance.crashGateway();
           const successor = saved();
           expect(successor?.lifecycleRunId).toEqual(expect.any(String));
@@ -1298,11 +1364,14 @@ it
           return;
         }
         const crash = scenario === "crashed task and dashboard runs";
-        const cycles = crash ? [0, 1, 2] : [0, 1];
-        const sessionKeyFor = (cycle: number) =>
-          crash
-            ? `agent:other:${cycle === 2 ? "dashboard" : "task"}:restart-${cycle}`
-            : key(cycle, "stream");
+        const crashKeys = [
+          "agent:other:task-fix-login-s1a2b3c4d",
+          "agent:other:task-update-docs-s5e6f7a8b",
+          "agent:other:dashboard:restart-2",
+          "agent:other:task:restart-3",
+        ];
+        const cycles = crash ? [0, 1, 2, 3] : [0, 1];
+        const sessionKeyFor = (cycle: number) => (crash ? crashKeys[cycle]! : key(cycle, "stream"));
         for (const cycle of cycles) {
           client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
           if (cycle === 0) {
@@ -1379,26 +1448,11 @@ it
           storePath: resolveOpenClawAgentSqlitePath({ agentId: "other", env: instance.env }),
         };
         const rows = await readSessionEntrySummariesInWorker(scope);
-        const saved = (cycle: number) =>
+        const savedEntries = cycles.map((cycle) =>
           crash
             ? readRestartSession(instance.state.agentDir("other"), sessionKeyFor(cycle))
-            : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry;
-        expect(saved(0)).toHaveProperty(
-          `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
-          deniedProfileId,
+            : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry,
         );
-        for (const cycle of cycles) {
-          if (crash) {
-            const savedMarker = asRecord(saved(cycle)?.resumeAfterRestart);
-            expect(savedMarker).toMatchObject({
-              sourceRunId: runIds.get(cycle),
-              admittedSource: { kind: "gateway" },
-            });
-            expect(savedMarker?.operatorSource).toBeUndefined();
-          } else {
-            expect(saved(cycle)?.resumeAfterRestart).toBeDefined();
-          }
-        }
         assert(deniedProfileId);
         setUserProfileRole(deniedProfileId, "reader", { env: instance.env });
         await closeOpenClawAgentDatabasesAsync();
@@ -1418,6 +1472,22 @@ it
             ).toEqual(cycles.slice(1)),
           { timeout: 15_000 },
         );
+        expect(savedEntries[0]).toHaveProperty(
+          `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
+          deniedProfileId,
+        );
+        for (const cycle of cycles) {
+          if (crash) {
+            const savedMarker = asRecord(savedEntries[cycle]?.resumeAfterRestart);
+            expect(savedMarker).toMatchObject({
+              sourceRunId: runIds.get(cycle),
+              admittedSource: { kind: "gateway" },
+            });
+            expect(savedMarker?.operatorSource).toBeUndefined();
+          } else {
+            expect(savedEntries[cycle]?.resumeAfterRestart).toBeDefined();
+          }
+        }
         for (const cycle of cycles.slice(1)) {
           provider.release(cycle);
         }
@@ -1514,6 +1584,11 @@ it.skipIf(process.platform === "win32")(
     });
     await runQaGatewayFixture(
       async () => {
+        openOpenClawAgentDatabase({ agentId: "other", env: instance.env });
+        await cleanupSessionStateForTest({
+          stateDir: instance.stateDir,
+          rootPath: instance.state.root,
+        });
         mark("launch");
         await instance.startGateway();
         mark("connect");
@@ -2142,9 +2217,18 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           assert(child?.pid, "Owned Gateway process unavailable");
           const closed = once(child, "close");
           const shutdownLogStart = (await readFile(logPath, "utf8")).length;
-          expect(
-            readRestartSession(instance.state.agentDir("other"), key(cycle, "stream"), sharedStore),
-          ).not.toHaveProperty("resumeAfterRestart");
+          const beforeShutdown = readRestartSession(
+            instance.state.agentDir("other"),
+            key(cycle, "stream"),
+            sharedStore,
+          );
+          expect(beforeShutdown?.resumeAfterRestart).toMatchObject({
+            admittedSource: { kind: "gateway" },
+          });
+          expect(asRecord(beforeShutdown?.resumeAfterRestart).sourceRunId).toBe(
+            beforeShutdown?.lifecycleRunId,
+          );
+          expect(beforeShutdown?.resumeAfterRestart).not.toHaveProperty("operatorSource");
           provider.restart();
           const started = Date.now();
           if (mode === "managed") {
@@ -2294,7 +2378,7 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           expect(
             readRestartSession(instance.state.agentDir("other"), key(cycle, "stream"), sharedStore)
               ?.resumeAfterRestart,
-          ).toBeDefined();
+          ).toHaveProperty("operatorSource");
           await client.stopAndWait();
           client = undefined;
           if (suspended) {
@@ -2487,9 +2571,16 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await client.stopAndWait();
         client = undefined;
         provider.restart();
+        model.config.models[0].contextWindow = 128_000;
+        await instance.state.writeConfig({
+          ...config,
+          ...restartResumeConfig(model, sharedStore),
+        });
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
-        await waitFinal(crashKey, MISSING_REQUESTER_NOTICE);
+        await waitProvider("resume:2:stream");
+        provider.release(2);
+        await waitFinal(crashKey, "RESUMED_2_stream");
         await send(crashKey, AFTER_CRASH);
         await waitFinal(crashKey, `HANDLED_${CRASH_QUEUED}`);
         await waitFinal(crashKey, `HANDLED_${AFTER_CRASH}`);
@@ -2502,7 +2593,7 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           crashQueuedIndex,
         );
         expect(provider.calls.filter((call) => call.cycle === 2 && call.resumeInput)).toHaveLength(
-          0,
+          1,
         );
         const crashHistory = await history(crashKey);
         expect(
@@ -2513,14 +2604,8 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
               JSON.stringify(message.content).includes(marker(2, "stream")),
           ),
         ).toHaveLength(1);
-        const crashNotices = crashHistory.messages.filter(
-          (message) => isRecord(message) && message.customType === "run-failed-before-reply",
-        );
-        expect(crashNotices).toHaveLength(1);
-        expect(JSON.stringify(crashNotices[0])).toContain(MISSING_REQUESTER_NOTICE);
-        expectCleanHistory(
-          crashHistory.messages.filter((message) => !crashNotices.includes(message)),
-        );
+        expect(JSON.stringify(crashHistory.messages)).not.toContain("run-failed-before-reply");
+        expectCleanHistory(crashHistory.messages);
         provider.prepare();
         await send(crashKey, `${marker(2, "stream")} GRACEFUL_AFTER_CRASH`);
         await waitProvider("ready:graceful-after-crash");
@@ -2544,6 +2629,9 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await waitProvider("resume:2:stream");
         provider.release(2);
         await waitFinal(crashKey, `HANDLED_${queued(2, 1)}`);
+        expect(provider.calls.filter((call) => call.cycle === 2 && call.resumeInput)).toHaveLength(
+          2,
+        );
         expect(
           provider.calls.filter(
             (call) => call.cycle === 2 && !call.resumeInput && call.current.includes(CRASH_QUEUED),

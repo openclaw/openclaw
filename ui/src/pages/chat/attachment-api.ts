@@ -1,4 +1,8 @@
-import { HEADERLESS_CSV_MIME_TYPE, isHeaderlessCsvMime } from "@openclaw/media-core/mime";
+import {
+  HEADERLESS_CSV_MIME_TYPE,
+  isHeaderlessCsvMime,
+  isNativeAudioMime,
+} from "@openclaw/media-core/constants";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
@@ -30,8 +34,16 @@ export function buildChatApiAttachments(attachments?: readonly ChatAttachment[])
         if (!parsed) {
           throw new Error(t("chat.sendErrors.outboxPayloadMissing"));
         }
+        const nativeAudio = attachment.recordedAudio && isNativeAudioMime(parsed.mimeType);
         return {
-          type: parsed.mimeType.startsWith("image/") ? "image" : "file",
+          type: nativeAudio
+            ? "native-audio"
+            : parsed.mimeType.startsWith("image/")
+              ? "image"
+              : "file",
+          ...(nativeAudio && attachment.recordingRevision !== undefined
+            ? { recordingRevision: attachment.recordingRevision }
+            : {}),
           mimeType: parsed.mimeType,
           fileName: attachment.fileName,
           ...(attachment.origin ? { origin: attachment.origin } : {}),

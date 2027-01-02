@@ -134,7 +134,7 @@ async function verifyBrowserSignatures(
 export type BrowserDeviceContext = Readonly<{
   clawId: string;
   generation: string;
-  role: "owner" | "member";
+  role: "owner" | "member" | "node";
   purpose: "enroll" | "channel" | "statement";
   payload: Bytes;
 }>;
@@ -169,7 +169,7 @@ export function browserDeviceSigningBytes(
     !clawId ||
     typeof generation !== "string" ||
     !generation ||
-    (role !== "owner" && role !== "member") ||
+    (role !== "owner" && role !== "member" && role !== "node") ||
     !["enroll", "channel", "statement"].includes(purpose) ||
     !(payload instanceof Uint8Array) ||
     !payload.length
@@ -177,7 +177,7 @@ export function browserDeviceSigningBytes(
     throw new Error("Invalid browser device signing context");
   }
   return utf8(
-    "openclaw/browser-device/v2\0" +
+    (role === "node" ? "openclaw/node-device/v2\0" : "openclaw/browser-device/v2\0") +
       canonicalize({
         v: 2,
         profile: "Ed25519+ML-DSA-87",

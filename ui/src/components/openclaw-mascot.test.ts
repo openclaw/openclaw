@@ -9,6 +9,8 @@ import "./openclaw-mascot.tsx";
 afterEach(() => {
   document.body.replaceChildren();
   delete document.documentElement.dataset.themeMascot;
+  delete document.documentElement.dataset.windowBlurred;
+  delete document.documentElement.dataset.nativeWindowActive;
   setCurrentThemeBranding(resolveThemeBranding({ mascot: "claw", critters: [] }));
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -78,12 +80,12 @@ it("pauses for reduced motion and hidden documents, and cancels playback on remo
   await waitForSolid(() => expect(requestFrame).toHaveBeenCalledOnce());
 
   motionQuery.matches = true;
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+  motionQuery.dispatchEvent(new Event("change"));
   await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledOnce());
   expect(requestFrame).toHaveBeenCalledOnce();
 
   motionQuery.matches = false;
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+  motionQuery.dispatchEvent(new Event("change"));
   await waitForSolid(() => expect(requestFrame).toHaveBeenCalledTimes(2));
 
   visibility.mockReturnValue("hidden");
@@ -98,7 +100,7 @@ it("pauses for reduced motion and hidden documents, and cancels playback on remo
   mascot.remove();
   await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledTimes(3));
   document.dispatchEvent(new Event("visibilitychange"));
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+  motionQuery.dispatchEvent(new Event("change"));
   expect(requestFrame).toHaveBeenCalledTimes(3);
   expect(warning.mock.calls.flat().join(" ")).not.toContain("STRICT_READ_UNTRACKED");
 });
@@ -165,7 +167,6 @@ it("draws while hidden and retains the same canvas when motion first starts and 
   expect(canvas).not.toBeNull();
   expect(mascot.style.getPropertyValue("--openclaw-mascot-size")).toBe("48px");
   expect(requestFrame).not.toHaveBeenCalled();
-  expect(draw).toHaveBeenCalled();
   expect(draw.mock.lastCall?.[3]).toBe(48);
   const setVisible = (isIntersecting: boolean) => {
     // SAFETY: The callback reads only the target and its intersection state.
@@ -181,5 +182,11 @@ it("draws while hidden and retains the same canvas when motion first starts and 
   expect(cancelFrame).toHaveBeenCalledOnce();
   setVisible(true);
   expect(requestFrame).toHaveBeenCalledTimes(2);
+  document.documentElement.dataset.windowBlurred = "";
+  await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledTimes(2));
+  document.documentElement.dataset.nativeWindowActive = "true";
+  await waitForSolid(() => expect(requestFrame).toHaveBeenCalledTimes(3));
+  document.documentElement.dataset.nativeWindowActive = "false";
+  await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledTimes(3));
   expect(mascot.querySelector("canvas")).toBe(canvas);
 });

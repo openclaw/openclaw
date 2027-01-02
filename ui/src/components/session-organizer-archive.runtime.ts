@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../api/types.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
+import { beginControlUiInteraction } from "../app/interaction-timing.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
@@ -119,7 +120,9 @@ async function collectArchiveTree(
     if (visited.has(row.key)) {
       continue;
     }
-    const persistent = !isSubagentSessionKey(row.key);
+    const persistent =
+      !isSubagentSessionKey(row.key) &&
+      (ancestors.length === 0 || row.createdSurface !== "side-chat");
     if (
       row.archived ||
       (persistent && ancestors.length > 0 && (row.sidebarRoot || row.category?.trim()))
@@ -338,7 +341,10 @@ export async function confirmSessionArchive(
           showConfirmChoiceDialog(
             notice
               ? {
-                  ...withBoundAutomationNotice(options, notice),
+                  ...withBoundAutomationNotice(options, {
+                    ...notice,
+                    message: t("sessionsView.archiveTreeEffects", { effects: notice.message }),
+                  }),
                   confirmLabel: options.confirmLabel,
                 }
               : options,
@@ -348,7 +354,17 @@ export async function confirmSessionArchive(
       if (!isCurrent() || choice === null) {
         return null;
       }
-      return choice === "confirm" ? { kind: "tree", rows: guardedRows } : { kind: "single" };
+      if (choice === "confirm") {
+        return { kind: "tree", rows: guardedRows };
+      }
+      const parent = guardedRows.find((row) => row.key === session.key);
+      if (
+        !parent ||
+        (parent.hasAutomation && !(await confirmRunningSessionsArchive([parent], scope)))
+      ) {
+        return null;
+      }
+      return isCurrent() ? { kind: "single" } : null;
     }
   }
   return (await confirmRunningSessionsArchive([session], scope)) && isCurrent()
@@ -373,11 +389,13 @@ type SessionArchiveConfirmScope = Pick<
 >;
 
 function archiveAutomationRequest(
-  sessions: readonly Pick<SessionActionRow, "key" | "agentId" | "label" | "hasAutomation">[],
+  sessions: readonly Pick<
+    SessionActionRow,
+    "key" | "agentId" | "sessionId" | "label" | "hasAutomation"
+  >[],
   scope: SessionArchiveConfirmScope,
 ) {
   return {
-    action: "archive" as const,
     sessions,
     gateway: scope.gateway,
     selectedAgentId: scope.selectedAgentId,
@@ -387,7 +405,7 @@ function archiveAutomationRequest(
 
 export async function confirmRunningSessionsArchive(
   sessions: readonly (SessionArchiveActivity &
-    Pick<SessionActionRow, "key" | "agentId" | "label" | "hasAutomation">)[],
+    Pick<SessionActionRow, "key" | "agentId" | "sessionId" | "label" | "hasAutomation">)[],
   scope: SessionArchiveConfirmScope,
 ): Promise<boolean> {
   const running = sessions.some(hasActiveArchiveWork);
@@ -481,6 +499,7 @@ export function archiveConfirmedSessionsWithUndo(
   if (pending.length === 0) {
     return;
   }
+  const archiveTiming = beginControlUiInteraction("session_edit");
   const accepted = pending.map(({ row }) => row);
   const single = accepted.length === 1 && !accepted[0]!.archiveGuard ? accepted[0] : undefined;
   holdArchiveForUndo({
@@ -499,6 +518,7 @@ export function archiveConfirmedSessionsWithUndo(
       }
     },
   });
+  archiveTiming?.finish("ok");
   return "completed";
 }
 

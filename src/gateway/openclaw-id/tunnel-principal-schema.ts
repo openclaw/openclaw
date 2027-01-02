@@ -37,9 +37,19 @@ export const generationLineageSchema = z.strictObject({
   generation: identity,
 });
 export const scheduleLineageSchema = z.union([listingLineageSchema, generationLineageSchema]);
-const authority = generationLineageSchema.extend({ grantId: identity });
-export const operatorRecoveryPrincipalSchema = z.union([
-  openClawIdRecoveryPrincipalSchema,
+const authority = z.union([
+  sourceFields.authority,
+  generationLineageSchema.extend({ grantId: identity }),
+]);
+export const operatorRecoveryPrincipalSchema = z.discriminatedUnion("kind", [
   owner.extend({ authority }),
+  z.strictObject({ kind: z.literal("node"), ...sourceFields }),
   member.extend({ authority }),
 ]);
+
+const grantAuthority = generationLineageSchema.extend({ grantId: identity });
+export const openClawIdGrantPrincipalSchema = z.discriminatedUnion("kind", [
+  owner.extend({ authority: grantAuthority }),
+  member.extend({ authority: grantAuthority }),
+]);
+export type OpenClawIdGrantPrincipal = z.infer<typeof openClawIdGrantPrincipalSchema>;

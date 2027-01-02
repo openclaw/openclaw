@@ -281,6 +281,11 @@ describe("resolveMSTeamsSendContext", () => {
       conversationId: "19:c@thread.tacv2",
       expectedSuffix: ";messageid=root-1",
     },
+    {
+      conversationType: "Channel",
+      conversationId: "19:case@thread.tacv2",
+      expectedSuffix: ";messageid=root-1",
+    },
   ] as const)(
     "sends explicit threaded $conversationType targets to the correct SDK conversation",
     async ({ conversationType, conversationId: targetId, expectedSuffix }) => {
@@ -289,12 +294,15 @@ describe("resolveMSTeamsSendContext", () => {
         conversation: { id: targetId, conversationType },
       });
 
-      await sendMessageMSTeams({
+      const result = await sendMessageMSTeams({
         cfg: createConfig({ replyStyle: "thread" }),
         to: `conversation:${targetId};messageid=root-1`,
         text: "parity proof",
       });
 
+      expect(result.receipt.parts[0]?.raw?.meta).toMatchObject({
+        msteamsPreparedRoute: { threadId: expectedSuffix ? "root-1" : undefined },
+      });
       expect(store.get).toHaveBeenCalledWith(targetId);
       expect(getActivities).toHaveBeenCalledExactlyOnceWith(`${targetId}${expectedSuffix}`);
       expect(createActivity).toHaveBeenCalledWith(
@@ -322,7 +330,14 @@ describe("resolveMSTeamsSendContext", () => {
       store.findPreferredDmByUserId.mockResolvedValue(null);
       store.list.mockResolvedValue(stored);
 
-      await sendMessageMSTeams({ cfg: createConfig(), to: `user:${userId}`, text: "hello" });
+      const result = await sendMessageMSTeams({
+        cfg: createConfig(),
+        to: `user:${userId}`,
+        text: "hello",
+      });
+      expect(result.receipt.parts[0]?.raw?.meta).toEqual({
+        msteamsPreparedRoute: { accountId: "default", conversationId: "a:opened-chat", userId },
+      });
 
       expect(fromServiceUrl).toHaveBeenCalledWith({ serviceUrl: openedVia });
       expect(createConversation).toHaveBeenCalledExactlyOnceWith({

@@ -46,6 +46,7 @@ function sanitize(messages: AgentMessage[], overrides: Partial<GenericReplayHist
       signedThinkingProvider: false,
       allowProviderOwnedThinkingReplay: false,
       isOpenAIResponsesApi: true,
+      route: {},
       ...overrides,
     },
     {
@@ -132,6 +133,25 @@ describe("generic replay sanitization", () => {
     });
   });
 
+  it.each([
+    { name: "partial status", marker: { status: "partial" } },
+    { name: "unavailable status", marker: { status: "unavailable" } },
+  ])("keeps $name when it normalizes usage", async ({ marker }) => {
+    const message = {
+      ...assistant({ content: [text("answer")] }),
+      usage: { input_tokens: 3, output_tokens: 2, cost: { total: 4, ...marker } },
+    } as unknown as AgentMessage;
+    const [sanitized] = await sanitize([message]).run;
+    expect(sanitized).toHaveProperty("usage.cost", {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 4,
+      ...marker,
+    });
+  });
+
   it.each([true, false])("honors explicit latest-thinking preservation=%s", async (preserve) => {
     const thinking = { type: "thinking" as const, thinking: "unsigned reasoning" };
     const source = assistant({ content: [thinking, text("answer")] });
@@ -188,7 +208,9 @@ describe("generic replay sanitization", () => {
         },
       ],
     });
-    const sanitized = await sanitize([source], { latestModelSwitchTimestamp: 10 }).run;
+    const sanitized = await sanitize([source], {
+      route: { provider: "openai", api: "openai-responses", id: "other" },
+    }).run;
     expect(sanitized[0]).toHaveProperty("content", [
       { ...text("answer"), textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
     ]);

@@ -13,6 +13,7 @@ import {
 import type { AgentSandboxConfig } from "../../../../src/config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import { captureEnv, setTestEnvValue } from "../../../../src/test-utils/env.js";
+import { cleanupSessionStateForTest } from "../../../../src/test-utils/session-state-cleanup.js";
 
 afterEach(clearRuntimeConfigSnapshot);
 
@@ -118,6 +119,7 @@ test("host:auto executes inside the resolved Docker sandbox", async () => {
       await removeSandboxContainer(runtimeId);
       await execDocker(["rm", "-f", runtimeId], { allowFailure: true });
     }
+    await cleanupSessionStateForTest({ stateDir: path.join(root, "state"), rootPath: root });
     env.restore();
     await fs.chmod(path.join(workspaceDir, ".openclaw"), 0o755);
     await fs.rm(root, { recursive: true, force: true });

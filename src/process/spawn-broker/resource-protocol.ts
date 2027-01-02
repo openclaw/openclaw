@@ -1,12 +1,11 @@
+import { readProcessClockNs } from "../../infra/process-clock.js";
 import type { NativeWorkerFailure } from "../../infra/worker-native-error.js";
 import type { NativeResourceAuthority } from "./resource-authority.js";
 
 export const SPAWN_BROKER_STARTUP_TIMEOUT_MS = 15_000;
 
-const monotonic = process.hrtime.bigint.bind(process.hrtime);
-
 export function spawnBrokerStartupNowMs(): number {
-  return Number(monotonic() / 1_000_000n);
+  return Number(readProcessClockNs() / 1_000_000n);
 }
 
 export type BrokerBootstrap = {

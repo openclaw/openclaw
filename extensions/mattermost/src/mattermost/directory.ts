@@ -65,7 +65,8 @@ export async function listMattermostDirectoryGroups(
         if (seenIds.has(ch.id)) {
           continue;
         }
-        if (q) {
+        const id = `channel:${ch.id}`;
+        if (q && q !== ch.id && q !== id) {
           const name = normalizeLowercaseStringOrEmpty(ch.name).normalize("NFC");
           const display = normalizeLowercaseStringOrEmpty(ch.display_name).normalize("NFC");
           if (!name.includes(q) && !display.includes(q)) {
@@ -78,7 +79,7 @@ export async function listMattermostDirectoryGroups(
             resolveMattermostTrustedChatKind({ channelType: ch.type }) === "group"
               ? ("group" as const)
               : ("channel" as const),
-          id: `channel:${ch.id}`,
+          id,
           name: ch.name ?? undefined,
           handle: ch.display_name ?? undefined,
         });

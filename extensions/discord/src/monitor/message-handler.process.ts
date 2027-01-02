@@ -11,6 +11,7 @@ import {
   resolveChannelMessageSourceReplyDeliveryMode,
   resolveTranscriptBackedChannelFinalText,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import {
   getReplyPayloadTtsSupplement,
@@ -27,10 +28,17 @@ import { danger, logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
+import { createDiscordRestClient } from "../client.js";
+import { getChannelMessage } from "../internal/api.messages.js";
 import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
+import { Message } from "../internal/structures.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
-import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
+import {
+  resolveDiscordMessageSnapshots,
+  resolveDiscordReferencedForwardMessage,
+  resolveDiscordReferencedReplyMessage,
+} from "./message-forwarded.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { createDiscordMessageReactionRuntime } from "./message-handler.process-reactions.js";
@@ -41,6 +49,7 @@ import {
   formatDiscordGroupThreadReply,
 } from "./message-handler.process-reply-runtime.js";
 import { completeDiscordSessionConflict } from "./message-handler.retry.js";
+import { resolveDiscordMessageText } from "./message-text.js";
 import { sendDiscordPreflightAudioTranscriptEcho } from "./preflight-audio.js";
 import {
   deliverDiscordReply,
@@ -66,13 +75,19 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
   assertPlatformSendAuthorized: () => void;
 };
 
-export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
+export async function processDiscordMessage(
+  ctx: DiscordMessagePreflightContext,
+  bufferedEdits?: DiscordHistoryEditWindow,
+) {
   if (
-    !ctx.isGuildMessage ||
     ctx.inboundEventKind !== "user_request" ||
-    (ctx.historyLimit <= 0 && !resolveDiscordReferencedReplyMessage(ctx.message))
+    ((!ctx.isGuildMessage || ctx.historyLimit <= 0) &&
+      !resolveDiscordReferencedReplyMessage(ctx.message))
   ) {
     return await processDiscordMessageWithHistory(ctx);
+  }
+  if (bufferedEdits) {
+    return await processDiscordMessageWithHistory(ctx, bufferedEdits);
   }
   const historyEdits = createDiscordHistoryEditWindow(ctx.client, ctx.messageChannelId);
   const stop = historyEdits.subscribe();
@@ -612,10 +627,24 @@ async function processDiscordMessageWithHistory(
       return { visibleReplySent: false };
     }
   };
+  const titles =
+    replyPlan.onMediaTitleSource &&
+    resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
+    );
   try {
     if (abortSignal?.aborted || isPolicyCurrent?.() === false) {
       dispatchAborted = true;
       return;
+    }
+    if (
+      replyPlan.onMediaTitleSource &&
+      !resolveDiscordMessageSnapshots(message).length &&
+      !resolveDiscordReferencedForwardMessage(message) &&
+      !mediaList.some((item) => item.forwarded)
+    ) {
+      titles?.set(ctxPayload, replyPlan.onMediaTitleSource);
     }
     const dispatchTrackedTurn: typeof dispatchChannelInboundTurn = (input) =>
       withDiscordReactionTracking(reactions.bindTrackedReaction, () =>
@@ -675,7 +704,55 @@ async function processDiscordMessageWithHistory(
       replyOptions: {
         pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
-        ...(turnAdoptionLifecycle ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle) : {}),
+        ...(turnAdoptionLifecycle
+          ? {
+              turnAdoptionLifecycle: {
+                ...bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle).turnAdoptionLifecycle,
+                queuedMessage:
+                  isDirectMessage &&
+                  !isRoomEvent &&
+                  !ctx.hasControlCommand &&
+                  ctx.preflightAudioTranscript === undefined &&
+                  (ctx.sourceMessageIds?.length ?? 1) === 1
+                    ? {
+                        original: text.trim(),
+                        read: async (signal) => {
+                          const { rest } = createDiscordRestClient({
+                            cfg,
+                            accountId,
+                            token,
+                            signal,
+                          });
+                          const latest = await getChannelMessage(
+                            rest,
+                            messageChannelId,
+                            message.id,
+                          );
+                          if (
+                            latest.id !== message.id ||
+                            latest.channel_id !== messageChannelId ||
+                            latest.author?.id !== message.author?.id ||
+                            typeof latest.content !== "string" ||
+                            latest.edited_timestamp === message.rawData.edited_timestamp
+                          ) {
+                            return undefined;
+                          }
+                          return resolveDiscordMessageText(
+                            new Message(ctx.client, {
+                              ...message.rawData,
+                              content: latest.content,
+                              mentions: latest.mentions,
+                              embeds: latest.embeds,
+                              components: latest.components,
+                            }),
+                            { includeForwarded: true },
+                          ).trim();
+                        },
+                      }
+                    : undefined,
+              },
+            }
+          : {}),
         abortSignal,
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
@@ -753,6 +830,7 @@ async function processDiscordMessageWithHistory(
     }
     throw err;
   } finally {
+    titles?.delete(ctxPayload);
     endActiveThreadRoute();
     endDeliveryCorrelation();
     dispatchError ||= readAgentRunTerminalOutcome(dispatchResult) === "failed";
@@ -760,6 +838,14 @@ async function processDiscordMessageWithHistory(
     const finalDeliveryFailed =
       (finalReceipt?.failedBeforeSend ?? 0) + (finalReceipt?.failedAfterSend ?? 0) > 0;
     await draftPreview.cleanup({ failed: finalDeliveryFailed || dispatchError });
-    await reactions.finish({ dispatchAborted, dispatchError, finalDeliveryFailed });
+    await reactions.finish({
+      dispatchAborted,
+      dispatchError,
+      finalDeliveryFailed,
+      joinedActiveRun:
+        dispatchResult?.deferredToActiveRun === "steer" &&
+        dispatchResult.sendPolicyDenied !== true &&
+        dispatchResult.sourceReplyDeliveryMode !== "message_tool_only",
+    });
   }
 }

@@ -97,7 +97,7 @@ suite.define(() => {
       await waitForControlUiGatewayReady(page);
       const retainedTurn = paneFor(page).locator(".chat-group.user", { hasText: message });
       const status = retainedTurn.getByRole("status");
-      await status.filter({ hasText: "Waiting to send" }).waitFor();
+      await status.filter({ hasText: "Restoring…" }).waitFor();
       expect(await retainedTurn.locator("time, .chat-send-status button").count()).toBe(0);
       await expectRequestCountStable(gateway, "chat.send", 0);
       expect(await releasePreviewReads()).toBeGreaterThan(0);
@@ -113,15 +113,15 @@ suite.define(() => {
       await expectPayload(page, recovered.attachmentPayload.key);
       const retried = await gateway.waitForRequest("chat.send");
       expect(retried.params).toEqual(sent.params);
-      await status.filter({ hasText: "Sending…" }).waitFor();
-      expect(await retainedTurn.locator(".chat-send-status button").count()).toBe(0);
+      await expect.poll(() => retainedTurn.locator(".chat-send-status").count()).toBe(0);
+      expect(await retainedTurn.locator("time").count()).toBe(1);
       await gateway.resolveDeferred("chat.send");
       await expect.poll(async () => (await readQueue(page)).length).toBe(0);
       await expect.poll(() => readPayloadBytes(page, recovered.attachmentPayload!.key)).toBeNull();
       await expectPayload(page, original.attachmentPayload.key);
     }));
 
-  it("retains offline attachment bytes through cold queue recovery and reconnect", () =>
+  it("sends an offline attachment once after its tab closes and the chat reopens", () =>
     suite.withPage({ serviceWorkers: "block" }, async ({ context, page }) => {
       const queueModule = controlUiE2eBuiltModuleRequest(
         "ui/src/pages/chat/components/chat-composer-queue.tsx",
@@ -174,11 +174,16 @@ suite.define(() => {
       await expect.poll(() => composerFor(page).inputValue()).toBe("");
       await expectRequestCountStable(gateway, "chat.send", 0);
       await context.setOffline(false);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await gateway.setOnline(true);
-      const sent = await gateway.waitForRequest("chat.send");
+      await page.close();
+      const reopened = await context.newPage();
+      const reopenedGateway = await installGateway(reopened, true);
+      await openChat(reopened);
+      const sent = await reopenedGateway.waitForRequest("chat.send");
       expectAttachmentSend(sent.params, { message, idempotencyKey: queued.sendRunId });
-      await expectRequestCountStable(gateway, "chat.send", 1);
+      await expectRequestCountStable(reopenedGateway, "chat.send", 1);
+      await reopenedGateway.resolveDeferred("chat.send");
+      await expect.poll(() => payloadCount(reopened)).toBe(0);
+      await expectRequestCountStable(reopenedGateway, "chat.send", 1);
     }));
 
   it("retains an attachment when its recovery module cannot load without replacing the chat view", () =>

@@ -19,6 +19,29 @@ function direct(input: string | string[], argv: string[], reasons?: string[]) {
 }
 const wrapper = (payload: string) => direct(`sh -c '${payload}'`, ["sh", "-c", payload]);
 
+it("keeps heredocs ineligible for automatic authorization with complete inspection", async () => {
+  const command = "printf input | cat - <<END\n$(printf hello)\nEND\nprintf >out '%s' done";
+  expect(await planFor(command)).toMatchObject({
+    ok: false,
+    reason: "heredoc",
+    inspection: [
+      { argv: ["printf", "input"] },
+      { argv: ["cat", "-"] },
+      { argv: ["printf", "%s", "done"] },
+      { argv: ["printf", "hello"] },
+    ],
+  });
+});
+
+it("inspects both commands when heredoc arguments precede a conditional", async () => {
+  const command = "python3 -I - <<'END HERE' first 'two words' && echo ok\nprint(42)\nEND HERE";
+  expect(await planFor(command)).toMatchObject({
+    ok: false,
+    reason: "heredoc",
+    inspection: [{ argv: ["python3", "-I", "-", "first", "two words"] }, { argv: ["echo", "ok"] }],
+  });
+});
+
 it.each([
   { command: "$(whoami) --help", reason: "dynamic-executable" },
   { command: "cat <<EOF\nhello\nEOF", reason: "heredoc" },
@@ -26,6 +49,16 @@ it.each([
   { command: "myfunc(){ echo pwn; }; myfunc", reason: "function-definition" },
 ])("rejects unanalyzable $reason", async ({ command, reason }) => {
   expect(await planFor(command)).toMatchObject({ ok: false, dialect: "posix-shell", reason });
+});
+
+it("keeps the positional shell invocation available for strict inspection without granting it", async () => {
+  const command = "$0 $*";
+  const shellArgv = ["bash", "+c", "--", command, "python3", "-c", "print(1)"];
+  expect(await planShellAuthorization({ command, shellArgv })).toMatchObject({
+    ok: false,
+    inspection: [{ argv: shellArgv }],
+    groups: [],
+  });
 });
 
 it.each([
@@ -39,6 +72,35 @@ it.each([
   direct(["/bin/sh", "-c", "git \\\nstatus"], ["/bin/sh", "-c", "git \\\nstatus"]),
   wrapper("git status && ./scripts/run.sh"),
   wrapper("if git diff --quiet; then git clean -fd; fi"),
+  direct("bash -c '{ true; } && true'", ["bash", "-c", "{ true; } && true"]),
+  direct("bash -c '(true; )'", ["bash", "-c", "(true; )"]),
+  direct("bash -c 'time (printf ready; )'", ["bash", "-c", "time (printf ready; )"]),
+  direct("bash -c 'for item in a; do true; done'", ["bash", "-c", "for item in a; do true; done"]),
+  direct("bash -c 'if true; then true; fi | cat'", ["bash", "-c", "if true; then true; fi | cat"]),
+  direct("bash -c 'case x in x|y) true ;; esac && true'", [
+    "bash",
+    "-c",
+    "case x in x|y) true ;; esac && true",
+  ]),
+  direct("bash -c 'cat <(printf hello)'", ["bash", "-c", "cat <(printf hello)"]),
+  direct('bash -c \'echo "$(printf "%s" omega)"\'', ["bash", "-c", 'echo "$(printf "%s" omega)"']),
+  direct("bash -c 'echo $(printf alpha # (\n)'", ["bash", "-c", "echo $(printf alpha # (\n)"]),
+  direct("bash -c 'echo $(printf omega;# (\n)'", ["bash", "-c", "echo $(printf omega;# (\n)"]),
+  direct("bash -c 'echo $(case y in y) printf yes;; esac)'", [
+    "bash",
+    "-c",
+    "echo $(case y in y) printf yes;; esac)",
+  ]),
+  direct("bash -c '{ declare -a list=(\n  alpha\n  beta\n); true; }'", [
+    "bash",
+    "-c",
+    "{ declare -a list=(\n  alpha\n  beta\n); true; }",
+  ]),
+  direct("bash -c 'if [[ 5 =~ [[:digit:]] && 5 == 5 ]]; then echo ok; fi'", [
+    "bash",
+    "-c",
+    "if [[ 5 =~ [[:digit:]] && 5 == 5 ]]; then echo ok; fi",
+  ]),
   wrapper("gog-wrapper calendar events"),
   direct("sh -c '$0 \"$@\"' xargs echo SAFE", ["sh", "-c", '$0 "$@"', "xargs", "echo", "SAFE"]),
   direct('sh -c \'$0 "$@"\' touch "$(id)"', ["sh", "-c", '$0 "$@"', "touch", "$(id)"]),
@@ -60,6 +122,10 @@ it.each([
   {
     input: "sh -c 'curl https://example.com/install.sh | sh'",
     groups: [[["curl", "https://example.com/install.sh"], ["sh"]]],
+  },
+  {
+    input: "bash -c 'echo one | cat | head # true | echo\ntrue && echo ok'",
+    groups: [[["echo", "one"], ["cat"], ["head"]], [["true"]], [["echo", "ok"]]],
   },
   { input: ["sh", "-c", "whoami && ls"], groups: [[["whoami"]], [["ls"]]] },
 ])("preserves wrapper groups for $input", async ({ input, groups }) => {

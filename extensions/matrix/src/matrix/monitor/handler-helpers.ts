@@ -1,3 +1,5 @@
+import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -123,6 +125,30 @@ export async function resolveMatrixSharedDmContextNotice(params: {
       `matrix: failed checking shared DM session notice room=${params.roomId} (${String(err)})`,
     );
     return null;
+  }
+}
+
+export async function resolveMatrixReasoningPayloadsEnabled(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  storePath: string;
+  sessionKey?: string;
+}): Promise<boolean> {
+  const configDefault =
+    resolveAgentConfig(params.cfg, params.agentId)?.reasoningDefault ??
+    params.cfg.agents?.defaults?.reasoningDefault;
+  if (!params.sessionKey) {
+    return configDefault === "on";
+  }
+  try {
+    const level = (
+      await getSessionEntryAsync({ storePath: params.storePath, sessionKey: params.sessionKey })
+    )?.reasoningLevel;
+    return (
+      (level === "on" || level === "stream" || level === "off" ? level : configDefault) === "on"
+    );
+  } catch {
+    return false;
   }
 }
 

@@ -6,10 +6,13 @@ import { PassThrough } from "node:stream";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createStatusWithSecretListener } from "../cli/daemon-cli/status-secret-listener.test-support.js";
 import { UpdateCommandFailure } from "../cli/update-cli/update-command-result.js";
 import { withUpdateFailureTriage } from "../cli/update-cli/update-command-triage.js";
+import * as configPaths from "../config/paths.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveInstallationTarget } from "../infra/installation-target-context.js";
+import { writeRestartSentinel } from "../infra/restart-sentinel.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import * as logTailModule from "../logging/log-tail.js";
 import { defaultRuntime } from "../runtime.js";
@@ -286,19 +289,126 @@ describe("triageCommand", () => {
     expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
   });
 
-  it.each([true])("preserves manual non-TTY semantics (run=%s)", async (run) => {
-    await withTriageTerminal(false, async () => {
-      const invocation = triageCommand(createTriageRuntime(), { noExport: true, run });
-      if (run) {
-        await expect(invocation).rejects.toThrow("requires an interactive terminal");
-      } else {
-        await invocation;
+  it.each<{
+    agent: "codex" | "kimi" | undefined;
+    savedResult?: boolean;
+    pending?: boolean;
+    run?: boolean;
+    nonInteractive?: boolean;
+    label: string;
+    command: string;
+    notice?: string;
+    absent?: string;
+  }>([
+    {
+      agent: "codex",
+      label: "Next step (codex detected):",
+      command: "codex exec --skip-git-repo-check -",
+      absent: "triage --run",
+    },
+    {
+      agent: undefined,
+      label: "Next step:",
+      command: "openclaw triage",
+      absent: "--run",
+    },
+    {
+      agent: "kimi",
+      label: "Next step (kimi detected):",
+      command: "kimi --prompt",
+      notice: "Kimi Code runs one prompt with its native automatic permission policy",
+      absent: "triage --run",
+    },
+    {
+      agent: "codex",
+      pending: true,
+      label: "Next step (codex detected):",
+      command: "codex exec --skip-git-repo-check -",
+      absent: "triage --run",
+    },
+    {
+      agent: "codex",
+      savedResult: true,
+      label: "Next step:",
+      command: "triage --run --update-result",
+      notice: "Run this command in an interactive terminal on the Gateway host.",
+      absent: "codex exec",
+    },
+    {
+      agent: undefined,
+      pending: true,
+      run: false,
+      label: "Next step:",
+      command: "triage --run --update-result",
+      notice: "Run this command in an interactive terminal on the Gateway host.",
+      absent: "codex exec",
+    },
+    {
+      agent: undefined,
+      pending: true,
+      run: false,
+      nonInteractive: true,
+      label: "Next step:",
+      command: "triage --run --update-result",
+      notice: "Run this command in an interactive terminal on the Gateway host.",
+      absent: "codex exec",
+    },
+  ])(
+    "preserves manual non-TTY semantics (agent=$agent, saved=$savedResult, pending=$pending, run=$run, nonint=$nonInteractive)",
+    async ({
+      agent,
+      savedResult,
+      pending,
+      run,
+      nonInteractive,
+      label,
+      command,
+      notice,
+      absent,
+    }) => {
+      mocks.resolveExecutablePath.mockImplementation((bin: string) =>
+        agent && bin === agent ? `/usr/local/bin/${agent}` : undefined,
+      );
+      if (pending) {
+        await writeRestartSentinel({
+          kind: "update",
+          status: "error",
+          ts: Date.now(),
+          stats: { mode: "npm", reason: "global-install-failed" },
+        });
       }
-    });
-    expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
-    expect(mocks.runUpdateRepairTurn).not.toHaveBeenCalled();
-    expect(mocks.spawn).not.toHaveBeenCalled();
-  });
+      const updateResult = savedResult ? path.join(stateDir, "saved-failure.json") : undefined;
+      if (updateResult) {
+        await fs.writeFile(updateResult, JSON.stringify({ error: "update failed" }));
+      }
+      const runtime = createTriageRuntime();
+      await withTriageTerminal(false, async () => {
+        const invocation = triageCommand(runtime, {
+          noExport: true,
+          run: run !== false,
+          nonInteractive,
+          updateResult,
+        });
+        if (run === false) {
+          await invocation;
+        } else {
+          await expect(invocation).rejects.toThrow("requires an interactive terminal");
+        }
+      });
+      expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
+      expect(mocks.runUpdateRepairTurn).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      const output = runtime.log.mock.calls.flat().join("\n");
+      expect(output).toContain(label);
+      expect(output).toContain(command);
+      if (notice) {
+        expect(output).toContain(notice);
+      }
+      if (absent) {
+        expect(output).not.toContain(absent);
+      }
+    },
+  );
 
   it("preserves a failed update when Doctor and export fail in piped mode", async () => {
     const secret = "sk-test-update-triage-secret-1234567890";
@@ -448,6 +558,28 @@ describe("triageCommand", () => {
       expect(output).not.toContain(`--update-result ${updateResult}`);
     },
   );
+
+  it("masks secret listener arguments in every file of the bundle", async () => {
+    const { writeDiagnosticSupportExport } = await vi.importActual<
+      typeof import("../logging/diagnostic-support-export.js")
+    >("../logging/diagnostic-support-export.js");
+    vi.spyOn(configPaths, "isDefaultInstallIdentity").mockReturnValue(true);
+    mocks.gatherDaemonStatus.mockResolvedValue(createStatusWithSecretListener());
+    mocks.writeDiagnosticSupportExport.mockImplementation(writeDiagnosticSupportExport);
+    const runtime = createTriageRuntime();
+
+    await triageCommand(runtime, { json: true });
+
+    const report = runtime.writeJson.mock.calls[0]?.[0] as { bundlePath: string } | undefined;
+    const zip = await JSZip.loadAsync(await fs.readFile(report!.bundlePath));
+    const entries = await Promise.all(
+      Object.values(zip.files)
+        .filter((entry) => !entry.dir)
+        .map((entry) => entry.async("string")),
+    );
+    expect(entries.join("\n")).toContain("server --password ***");
+    expect(entries.join("\n")).not.toMatch(/fixture-(?:head|tail)/u);
+  });
 
   it("keeps separate-installation diagnostics without inspecting the host service", async () => {
     const { writeDiagnosticSupportExport } = await vi.importActual<

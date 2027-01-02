@@ -50,8 +50,10 @@ function installSystemsGateway(
   page: Page,
   additionalWorkers = 20,
   methodResponses: Record<string, unknown> = {},
+  deferredMethods: string[] = [],
 ) {
   return installMockGateway(page, {
+    deferredMethods,
     sessions: Array.from({ length: 30 }, (_, index) =>
       createControlUiSessionRow(`agent:main:task-${index}`, `Task ${index + 1}`, 30 - index),
     ),
@@ -415,16 +417,22 @@ suite.define(() => {
       await suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
         async ({ page }) => {
-          const gateway = await installSystemsGateway(page, 0, {
-            "system.info": {
-              ...systemInfo,
-              disks: Array.from({ length: diskCount }, (_, index) => ({
-                path: `/volume-${index}`,
-                totalBytes: 1024 ** 4,
-                availableBytes: (diskCount - index) * 1024 ** 3,
-              })),
+          const gateway = await installSystemsGateway(
+            page,
+            0,
+            {
+              "system.info": {
+                ...systemInfo,
+                loadAverage: diskCount === 1 ? undefined : systemInfo.loadAverage,
+                disks: Array.from({ length: diskCount }, (_, index) => ({
+                  path: `/volume-${index}`,
+                  totalBytes: 1024 ** 4,
+                  availableBytes: (diskCount - index) * 1024 ** 3,
+                })),
+              },
             },
-          });
+            ["system.info"],
+          );
           await page.goto(suite.server.baseUrl + "new");
           await waitForControlUiRoute(page, { routeId: "new-session" });
           const inventoryRead = { includeDesktopSetup: true };
@@ -447,8 +455,17 @@ suite.define(() => {
             workspace
               .locator(".systems-fleet")
               .evaluate((element) => element.getBoundingClientRect().y);
+          const firstCardTop = () =>
+            workspace
+              .locator(".systems-card")
+              .first()
+              .evaluate((element) => element.getBoundingClientRect().y);
           const initialY = await position();
           const skeletonTop = await fleetTop();
+          const skeletonCardTop = await skeleton
+            .locator(".systems-cards")
+            .evaluate((element) => element.getBoundingClientRect().y);
+          expect(await skeleton.locator(".systems-card").count()).toBe(0);
           await expect
             .poll(() =>
               page.evaluate(() =>
@@ -465,8 +482,16 @@ suite.define(() => {
           await gateway.resolveDeferred("environments.list");
           await workspace.locator("button.systems-card").first().waitFor();
           expect(await skeleton.count()).toBe(0);
+          expect(await firstCardTop()).toBe(skeletonCardTop);
+          await gateway.waitForRequest("system.info");
+          await gateway.resolveDeferred("system.info");
+          await workspace.locator(".systems-card__percent").first().waitFor();
           await expect.poll(position).toBe(initialY);
           expect(await fleetTop(), "the fleet replaces its skeleton in place").toBe(skeletonTop);
+          expect(
+            await firstCardTop(),
+            "the first machine card stays in place after fleet overview loads",
+          ).toBe(skeletonCardTop);
           await page.evaluate(
             () =>
               new Promise((resolve) => {
@@ -559,6 +584,40 @@ suite.define(() => {
       },
     );
   });
+
+  it.each([390, 1440])(
+    "shows machine information without loading sessions at %ipx",
+    async (width) => {
+      await suite.withPage(
+        { viewport: { width, height: 844 }, hasTouch: width === 390 },
+        async ({ page }) => {
+          const gateway = await installSystemsGateway(page, 0);
+          await page.goto(suite.server.baseUrl + "systems");
+          const systems = page.locator("openclaw-systems-page");
+          const card = systems.getByRole("button", { name: /Gateway machine/ });
+          await card.waitFor();
+          expect(await systems.textContent()).not.toMatch(/sessions?\b/i);
+          await card.click();
+          await systems.getByRole("region", { name: "Connection" }).waitFor();
+          expect(await systems.textContent()).not.toMatch(/sessions?\b/i);
+          if (width === 390) {
+            await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
+            await page.getByRole("searchbox", { name: "Find a device…" }).waitFor();
+          }
+          expect(await gateway.getRequests("sessions.list")).toHaveLength(0);
+          if (width === 1440) {
+            await page.locator('[data-navigation-view="sessions"]').click();
+            await page
+              .locator('.sidebar-recent-session[data-session-key="agent:main:task-0"]')
+              .waitFor();
+            expect(await gateway.getRequests("sessions.list", { source: "sidebar" })).toHaveLength(
+              1,
+            );
+          }
+        },
+      );
+    },
+  );
 
   it("keeps search, filter and refresh reachable in the touch drawer", async () => {
     await suite.withPage(
@@ -865,6 +924,7 @@ suite.define(() => {
           "environments.list": {
             environments: [
               { id: "gateway", type: "local", label: "Gateway machine", status: "available" },
+              { id: "node:offline", type: "node", label: "Offline laptop", status: "unavailable" },
               ...nodes.map((label) => ({
                 id: "node:" + nodeId(label),
                 type: "node",
@@ -916,7 +976,7 @@ suite.define(() => {
           await content.evaluate((element) => element.scrollHeight > element.clientHeight),
         ).toBe(true);
         await reachable("openclaw-systems-page .systems-card");
-        await reachable("openclaw-systems-page .systems-lower > *");
+        await reachable("openclaw-systems-page .systems-offline-list");
         expect(await content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
         const proof = async (name: string) => {
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {

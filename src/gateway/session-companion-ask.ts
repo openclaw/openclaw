@@ -4,8 +4,11 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
 import { isTimeoutError } from "../agents/failover/error.js";
+import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
+import type { RequesterOrigin } from "../agents/requester-origin.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -100,6 +103,7 @@ export function createSessionCompanionAskRuntime(params: {
     ownerId: string;
     connId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
+    requesterOrigin?: RequesterOrigin;
     /** Viewers and invited participants get conversation-only answers; see companionAllowsTools. */
     readOnlyViewer: boolean;
     modelSupportsImages: (model: { provider: string; model: string }) => Promise<boolean>;
@@ -163,8 +167,8 @@ export function createSessionCompanionAskRuntime(params: {
       }
       const sessionId = entry.sessionId;
       sideFork = await racePromiseWithAbortSignal(sideForkModule, signal);
-      let thread = params.threads.get(threadKey);
-      if (!thread || thread.sessionId !== sessionId) {
+      let thread = selectBySessionId(params.threads.get(threadKey), sessionId);
+      if (!thread) {
         thread = { sessionId, exchanges: [], lastUsedAt: params.now() };
         params.threads.set(threadKey, thread);
       }
@@ -226,7 +230,11 @@ export function createSessionCompanionAskRuntime(params: {
           question: sideQuestion,
           tools: [],
           optionalTools: request.readOnlyViewer ? [] : listReadOnlyCoreToolIds(),
-          requester: { senderIsOwner: request.operatorAuthority?.grant.owner === true },
+          requester: {
+            senderIsOwner: request.operatorAuthority?.grant.owner === true,
+            messageProvider: request.requesterOrigin?.messageProvider ?? undefined,
+            requesterOrigin: request.requesterOrigin,
+          },
           cfg,
           agentId,
           agentDir: resolveAgentDir(cfg, agentId),
@@ -279,6 +287,9 @@ export function createSessionCompanionAskRuntime(params: {
         );
       }
       if (sideFork && error instanceof sideFork.SideQuestionUnavailableError) {
+        if (error.reason === "context-limit") {
+          throw new SessionCompanionAskError("context-unavailable", error.message);
+        }
         throw new SessionCompanionAskError(
           error.reason === "no-context"
             ? "context-unavailable"
@@ -293,6 +304,9 @@ export function createSessionCompanionAskRuntime(params: {
         );
       }
       companionLog.warn("session companion ask failed", { sessionKey, error });
+      if (!run.cancellation && isAgentHarnessPreflightError(error) && error.userMessage) {
+        throw new SessionCompanionAskError("unavailable", error.userMessage);
+      }
       throw new SessionCompanionAskError(
         "unavailable",
         run.cancellation === "explicit-reset"

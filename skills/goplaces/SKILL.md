@@ -1,7 +1,7 @@
 ---
 name: goplaces
 description: "Query Google Places for text search, place details, resolve, reviews, or scriptable JSON via goplaces."
-homepage: https://github.com/steipete/goplaces
+homepage: https://github.com/openclaw/goplaces
 metadata:
   {
     "openclaw":
@@ -14,9 +14,16 @@ metadata:
             {
               "id": "brew",
               "kind": "brew",
-              "formula": "steipete/tap/goplaces",
+              "formula": "openclaw/tap/goplaces",
               "bins": ["goplaces"],
               "label": "Install goplaces (brew)",
+            },
+            {
+              "id": "go",
+              "kind": "go",
+              "module": "github.com/steipete/goplaces/cmd/goplaces@latest",
+              "bins": ["goplaces"],
+              "label": "Install goplaces (go)",
             },
           ],
       },
@@ -29,7 +36,9 @@ Modern Google Places API (New) CLI. Human output by default, `--json` for script
 
 Install
 
-- Homebrew: `brew install steipete/tap/goplaces`
+- Homebrew: `brew install openclaw/tap/goplaces`
+- Go, if Homebrew cannot add `openclaw/tap` and this host's policy allows building from source: `go install github.com/steipete/goplaces/cmd/goplaces@latest`, with Go's bin directory on the Gateway's `PATH`
+- If Homebrew or Go is restricted on this host, ask its administrator to allow `openclaw/tap` or to install the `goplaces` binary.
 
 Config
 

@@ -2,6 +2,7 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
@@ -38,6 +39,7 @@ import {
   loadOrCreateDeviceIdentityAsync,
 } from "../../infra/device-identity-async.js";
 import type { DeviceIdentity } from "../../infra/device-identity.js";
+import { captureNodeInvokeTraceparent } from "../../infra/diagnostic-trace-propagation.js";
 import { prepareQuestionGatewayDispatch } from "../harness/host-private-capabilities.js";
 import { readPositiveIntegerParam } from "./common.js";
 import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
@@ -519,7 +521,14 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     callParams,
     approvalRuntimeToken,
   });
+  const traceparent = method === "node.invoke" ? captureNodeInvokeTraceparent() : undefined;
   const callOptions = {
+    ...(traceparent
+      ? {
+          traceRequest: (rpc: string) =>
+            rpc === "node.invoke" ? { traceparent, end() {} } : undefined,
+        }
+      : {}),
     ...(gateway.localPortOverride !== undefined
       ? {
           config: gateway.config,
@@ -534,6 +543,9 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     signal: extra?.signal,
     expectFinal: extra?.expectFinal,
     onHelloOk: extra?.onHelloOk,
+    ...(method === "chat.history"
+      ? { caps: [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION] }
+      : {}),
     ...(method === "computer.status" ? { caps: [GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS] } : {}),
     requiredCapabilities:
       (nodeInvoke?.command === "system.run" || nodeInvoke?.command === "system.run.prepare") &&

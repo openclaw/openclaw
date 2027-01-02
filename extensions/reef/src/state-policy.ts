@@ -4,35 +4,22 @@ import type { ReefReviewRecord } from "./state-format.js";
 
 export class ReefReviewCapacityError extends Error {
   constructor() {
-    super("Reef pending review capacity is exhausted");
+    super("Reef’s review list is full.");
     this.name = "ReefReviewCapacityError";
   }
 }
 
-export function completedReefReviewToEvict(
-  entries: Array<{ key: string; value: ReefReviewRecord; createdAt: number }>,
-  maxEntries: number,
-): string | undefined {
-  if (entries.length < maxEntries) {
-    return undefined;
-  }
-  const completed = entries
-    .filter((entry) => entry.value.approved !== undefined)
-    .toSorted((left, right) => left.createdAt - right.createdAt)[0];
-  if (!completed) {
-    throw new ReefReviewCapacityError();
-  }
-  return completed.key;
-}
-
 export function reefReviewDecision(
   current: ReefReviewRecord | undefined,
-): "none" | "pending" | { approved: boolean } {
+): "none" | "pending" | { approved: boolean; sendFailure?: ReefReviewRecord["sendFailure"] } {
   return !current
     ? "none"
     : current.approved === undefined
       ? "pending"
-      : { approved: current.approved };
+      : {
+          approved: current.approved,
+          ...(current.sendFailure ? { sendFailure: current.sendFailure } : {}),
+        };
 }
 
 export function assertReefIdentityMigrationComplete(durable: unknown, identity: unknown): void {

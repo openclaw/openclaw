@@ -1,6 +1,7 @@
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { USER_PROFILE_ID_MAX_LENGTH } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { bindSessionIndependentCheck } from "../config/sessions/session-source-authority.js";
 import { prepareUserProfileSelectionAuthority } from "../state/user-channel-identity-operations.js";
 import { readResidentUserProfileIdentity } from "../state/user-profile-list.js";
 import type { GatewayClient, RespondFn } from "./server-methods/types.js";
@@ -98,14 +99,16 @@ export async function createExpectedProfileBinding(
     } catch {}
     return resolvedProfileError(resolvedProfileId);
   };
+  const assertCurrent = () => {
+    assertRequestCurrent?.();
+    const error = currentError();
+    if (error) {
+      throw new ExpectedProfileMismatchError(error);
+    }
+  };
+  bindSessionIndependentCheck(assertCurrent, assertRequestCurrent);
   return {
-    assertCurrent: () => {
-      assertRequestCurrent?.();
-      const error = currentError();
-      if (error) {
-        throw new ExpectedProfileMismatchError(error);
-      }
-    },
+    assertCurrent,
     assertMatchesResolvedProfile: (profileId: string | undefined) => {
       const error = resolvedProfileError(profileId);
       if (error) {

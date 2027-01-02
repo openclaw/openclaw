@@ -9,7 +9,12 @@ export type GatewayRequestFunction = <T = Record<string, unknown>>(
   opts?: GatewayClientRequestOptions,
 ) => Promise<T>;
 
-export type CallGatewayBaseOptions = Pick<GatewayClientOptions, "caps" | "onEvent"> &
+export type GatewayCallBinding = { readonly kind: "gateway-call-binding" };
+
+export type CallGatewayBaseOptions = Pick<
+  GatewayClientOptions,
+  "caps" | "onEvent" | "traceRequest"
+> &
   GatewayCallDeviceAuthOptions & {
     url?: string;
     expectUrl?: string;
@@ -22,21 +27,22 @@ export type CallGatewayBaseOptions = Pick<GatewayClientOptions, "caps" | "onEven
     params?: unknown;
     expectFinal?: boolean;
     timeoutMs?: number | null;
+    startupDeadlineMs?: number;
     signal?: AbortSignal;
     assertConnectionCurrent?: () => void;
     prepareDispatchCurrent?: () => Promise<void>;
     assertDispatchCurrent?: () => void;
+    /** Internal target constraint; supported only by in-process Gateway dispatch. */
+    expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
+    /** Synchronous bookkeeping after the final guard, when dispatch may begin. */
+    onDispatch?: () => void;
     onAccepted?: GatewayClientRequestOptions["onAccepted"];
     onSignalAbort?: (request: GatewayRequestFunction) => Promise<void> | void;
-    onResponse?: (
-      request: GatewayRequestFunction,
-      signal: AbortSignal,
-      result: unknown,
-    ) => Promise<void>;
     clientDisplayName?: string;
     clientVersion?: string;
     platform?: string;
     requiredStoredDeviceAuthScopes?: OperatorScope[];
+    boundTo?: GatewayCallBinding;
     skipImplicitAuth?: boolean;
     onHelloOk?: GatewayClientOptions["onHelloOk"];
     instanceId?: string;
@@ -50,8 +56,17 @@ export type CallGatewayBaseOptions = Pick<GatewayClientOptions, "caps" | "onEven
     serviceTargetUrl?: string;
   };
 
-export type CallGatewayCliOptions = CallGatewayOptions;
+export type CallGatewayCliOptions<T = unknown> = CallGatewayOptions<T>;
 
-export type CallGatewayOptions = CallGatewayBaseOptions & {
+export type CallGatewayResponseOptions<T> = CallGatewayBaseOptions & {
+  onResponse?: (
+    request: GatewayRequestFunction,
+    signal: AbortSignal,
+    result: NoInfer<T>,
+    refreshTimeout?: () => void,
+  ) => Promise<void>;
+};
+
+export type CallGatewayOptions<T = unknown> = CallGatewayResponseOptions<T> & {
   scopes?: OperatorScope[];
 };

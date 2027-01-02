@@ -2,6 +2,7 @@ import Foundation
 import OpenClawKit
 import os
 import Security
+import Synchronization
 
 enum GatewayCredentialPersistenceError: Error, Equatable, LocalizedError {
     case invalidOwner
@@ -21,6 +22,8 @@ enum GatewayCredentialPersistenceError: Error, Equatable, LocalizedError {
 }
 
 enum GatewaySettingsStore {
+    static let credentialRevision = Atomic<UInt64>(0)
+
     private static let productionGatewayService = "ai.openclawfoundation.app.gateway"
     private static var gatewayService: String {
         #if DEBUG
@@ -659,6 +662,7 @@ enum GatewaySettingsStore {
     }
 
     static func deleteGatewayCredentials(instanceId: String, stableID: String) {
+        defer { self.credentialRevision.add(1, ordering: .relaxed) }
         let trimmed = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let stableID = GatewayStableIdentifier.exact(stableID), !trimmed.isEmpty else { return }
         _ = GenericPasswordKeychainStore.delete(
@@ -668,6 +672,7 @@ enum GatewaySettingsStore {
     }
 
     static func deleteAllGatewayCredentials(instanceId: String) {
+        defer { self.credentialRevision.add(1, ordering: .relaxed) }
         let trimmed = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         _ = self.deleteGatewayCredentialAccounts(
@@ -1085,6 +1090,7 @@ extension GatewaySettingsStore {
         suppressStoredDeviceAuth: Bool,
         instanceId: String) throws
     {
+        defer { self.credentialRevision.add(1, ordering: .relaxed) }
         let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
         let trimmedInstanceID = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !stableID.isEmpty, !trimmedInstanceID.isEmpty else {

@@ -1,14 +1,20 @@
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { describe, expect, it, vi } from "vitest";
 import {
   notifyDiscordActiveTurnThreadCreated,
   notifyDiscordActiveTurnThreadReplyDelivered,
 } from "../active-turn-thread-route.js";
+import { MessageType } from "../internal/discord.js";
+import { applyDiscordHistoryEdit } from "./history-edits.js";
+import { createDiscordMessageDispatcher } from "./message-dispatcher.js";
+import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
 import {
   BASE_CHANNEL_ROUTE,
   createDirectMessageContextOverrides,
+  createDiscordRestClientForTest,
   createDiscordDraftStream,
   createNoQueuedDispatchResult,
   deliverDiscordReply,
@@ -35,6 +41,10 @@ import {
   runBase,
   sendFinal,
 } from "./message-handler.process.test-helpers.js";
+import {
+  createDiscordHandlerParams,
+  createIngressLifecycle,
+} from "./message-handler.test-helpers.js";
 
 registerDiscordProcessTestLifecycle();
 const progressStreaming = { mode: "progress", progress: { toolProgress: true } } as const;
@@ -51,6 +61,51 @@ async function startPreparedTool(params: DispatchInboundParams | undefined) {
 function mockFinalReply(payload: FinalReplyPayload, waitForIdle = false) {
   mockDispatch((params) => sendFinal(params, payload, waitForIdle));
 }
+
+it.each(["own", "snapshot", "forwarded batch"])(
+  "offers the generated thread title callback only for sender media: %s",
+  async (source) => {
+    const ctx = await createAutomaticDraftContext({
+      channelConfig: { autoThread: true, autoThreadName: "generated" },
+      baseText: "",
+      messageText: "<media:audio>",
+      preparedMedia: [{ contentType: "audio/ogg", forwarded: source === "forwarded batch" }],
+    });
+    ctx.message = createDiscordMessage(
+      {
+        id: "1001",
+        channelId: ctx.messageChannelId,
+        content: "",
+        author: { id: "U1", username: "alice", bot: false },
+      },
+      ctx.client,
+    );
+    if (source === "snapshot") {
+      Object.assign(ctx.message.rawData, {
+        message_snapshots: [{ message: { content: "Forward" } }],
+      });
+    }
+    ctx.client.rest.get = vi.fn().mockResolvedValue(ctx.message.rawData);
+    ctx.client.rest.post = vi.fn().mockResolvedValue({ id: "thread-1" });
+    const titles = resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
+    );
+    let publish: ((source: string) => void) | undefined;
+    mockDispatch(async (params) => {
+      publish = params?.ctx && titles.get(params.ctx);
+    });
+    await runProcessDiscordMessage(ctx);
+    expect(firstDispatchParams().ctx?.SessionKey).toContain("thread-1");
+    expect(firstDispatchParams().replyOptions).not.toHaveProperty("onMediaTitleSource");
+    expect(titles.has(firstDispatchParams().ctx ?? {})).toBe(false);
+    if (source === "own") {
+      expect(publish).toBeTypeOf("function");
+    } else {
+      expect(publish).toBeUndefined();
+    }
+  },
+);
 
 describe("processDiscordMessage provider preview hook safety", () => {
   it.each(["reply_payload_sending", "message_sending"])(
@@ -130,6 +185,154 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       replyToId: "1001",
       mode: "first",
     });
+  });
+
+  it("reads the same edited DM only when its queued turn starts", async () => {
+    const ctx = await createAutomaticDraftContext({
+      ...createDirectMessageContextOverrides(),
+      inboundEventKind: "user_request",
+      messageText: "Reply with the word Thursday",
+      sourceMessageIds: ["1001"],
+      turnAdoptionLifecycle: createIngressLifecycle(),
+      preparedMedia: [{ contentType: "image/png", fileName: "unavailable.png" }],
+    });
+    ctx.message = createDiscordMessage(
+      {
+        id: "1001",
+        channelId: ctx.messageChannelId,
+        content: "Reply with the word Thursday",
+        author: { id: "U1", username: "alice", bot: false },
+      },
+      ctx.client,
+    );
+    const latest = {
+      ...ctx.message.rawData,
+      content: "Reply with the word Friday",
+      edited_timestamp: "2027-01-01T00:00:01.000Z",
+    };
+    const get = vi.fn().mockResolvedValue(latest);
+    await createDiscordRestClientForTest.withImplementation(
+      () => ({
+        token: "token",
+        rest: { get },
+        account: { accountId: "default", config: {} },
+      }),
+      async () => {
+        await runProcessDiscordMessage(ctx);
+        expect(get).not.toHaveBeenCalled();
+        expect(firstDispatchParams().ctx?.BodyForAgent).toContain(
+          "[discord attachment unavailable]",
+        );
+        const queued = getLastDispatchReplyOptions()?.turnAdoptionLifecycle?.queuedMessage;
+        expect(queued?.original).toBe("Reply with the word Thursday");
+        const signal = new AbortController().signal;
+        expect(await queued?.read(signal)).toBe("Reply with the word Friday");
+        expect(get).toHaveBeenCalledWith("/channels/c1/messages/1001");
+        expect(createDiscordRestClientForTest).toHaveBeenLastCalledWith(
+          expect.objectContaining({ signal }),
+        );
+        get.mockResolvedValue({ ...latest, author: { ...latest.author, id: "other-user" } });
+        expect(await queued?.read(signal)).toBeUndefined();
+        get.mockResolvedValue({ ...latest, channel_id: "other-channel" });
+        expect(await queued?.read(signal)).toBeUndefined();
+        get.mockResolvedValue({ ...latest, id: "1002" });
+        expect(await queued?.read(signal)).toBeUndefined();
+        await runProcessDiscordMessage({ ...ctx, sourceMessageIds: ["1000", "1001"] });
+        expect(getLastDispatchReplyOptions()?.turnAdoptionLifecycle?.queuedMessage).toBeUndefined();
+      },
+    );
+  });
+
+  it.each(["DM", "guild"])("refreshes queued %s quote edits", async (kind) => {
+    const ctx = await createAutomaticDraftContext({
+      ...(kind === "DM"
+        ? createDirectMessageContextOverrides()
+        : { channelConfig: { autoThread: true } }),
+      inboundEventKind: "user_request",
+      historyLimit: 20,
+      messageText: "Which day?",
+    });
+    const original = createDiscordMessage(
+      {
+        id: "900",
+        channelId: ctx.messageChannelId,
+        content: "Thursday",
+        author: { id: "U1", username: "alice", bot: false },
+        timestamp: "2026-01-01T00:00:00.000Z",
+      },
+      ctx.client,
+    );
+    ctx.message = createDiscordMessage(
+      {
+        id: "1001",
+        channelId: ctx.messageChannelId,
+        content: "Which day?",
+        author: { id: "U1", username: "alice", bot: false },
+        type: MessageType.Reply,
+        messageReference: { message_id: original.id, channel_id: ctx.messageChannelId },
+        referencedMessage: original,
+      },
+      ctx.client,
+    );
+    if (kind === "guild") {
+      ctx.client.rest.get = vi.fn().mockResolvedValue(ctx.message.rawData);
+      ctx.client.rest.post = vi.fn().mockResolvedValue({ id: "thread-1" });
+    }
+    const preflight = vi.spyOn(
+      await import("./message-handler.preflight.js"),
+      "preflightDiscordMessage",
+    );
+    preflight.mockResolvedValueOnce(ctx);
+    const handlerParams = createDiscordHandlerParams();
+    handlerParams.cfg.messages = { inbound: { byChannel: { discord: 5000 } } };
+    const dispatch = createDiscordMessageDispatcher(handlerParams);
+    const settled = createDeferred<void>();
+    const retention = new AbortController();
+    mockDispatch(async (params) => {
+      params?.replyOptions?.pendingGroupHistory?.retainQueuedRows?.(() => [], retention.signal);
+      return createNoQueuedDispatchResult();
+    });
+    try {
+      vi.useFakeTimers();
+      await dispatch(
+        {
+          channel_id: ctx.messageChannelId,
+          ...(kind === "guild" ? { guild_id: "guild-1" } : {}),
+          message: ctx.message,
+          author: ctx.message.author,
+        },
+        ctx.client,
+        {
+          turnAdoptionLifecycle: {
+            ...createIngressLifecycle(),
+            onAdopted: () => settled.resolve(),
+            onFailed: settled.reject,
+          },
+        },
+      );
+      applyDiscordHistoryEdit(ctx.client, {
+        ...original.rawData,
+        content: "Friday",
+        edited_timestamp: "2026-01-01T00:00:01.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await settled.promise;
+      await dispatch.deactivate();
+      const target = getLastDispatchReplyOptions()?.pendingGroupHistory?.replyTarget;
+      expect(target?.readNewerCaption()?.body).toBe("Friday");
+      if (kind === "guild") {
+        expect(firstDispatchParams().ctx?.SessionKey).toBe("agent:main:discord:channel:thread-1");
+      }
+      applyDiscordHistoryEdit(ctx.client, {
+        ...original.rawData,
+        content: "Saturday",
+        edited_timestamp: "2026-01-01T00:00:02.000Z",
+      });
+      expect(target?.readNewerCaption()?.body).toBe("Saturday");
+    } finally {
+      retention.abort();
+      preflight.mockRestore();
+    }
   });
 
   it("preserves compaction notices alongside the progress draft and final answer", async () => {

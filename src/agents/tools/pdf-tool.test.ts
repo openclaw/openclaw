@@ -249,7 +249,6 @@ it("selects later pages and reports partial extraction to both models", async ()
     expect.objectContaining({ pageNumbers: [21, 22], maxPages: 2, password: " secret " }),
   );
   const notice = "[Partial document: requested page selection limited to 2 pages.]";
-  expect(contextText()).toContain(notice);
   expect(contextText()).toContain(`${notice}\n`);
   expect(contextText()).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
   expect(result.content).toEqual(textContent(`${notice}\nfallback summary`));
@@ -276,6 +275,22 @@ it("keeps partial-document notices in PDF order", async () => {
     textContent(
       "PDF 1: [Partial document: text truncated.]\n" +
         "PDF 2: [Partial document: image rendering truncated.]\nfallback summary",
+    ),
+  );
+});
+
+it("tells the caller to ask for fewer pages when the output limit cut the answer", async () => {
+  const { extract, pdf } = await extraction();
+  extract.mockResolvedValue({
+    text: "Extracted content",
+    images: [],
+    metadata: { textTruncated: true, imagesTruncated: false },
+  });
+  completeMock.mockResolvedValue({ ...summary("Paragraph 80"), stopReason: "length" });
+  const result = await pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "transcribe" });
+  expect(result.content).toEqual(
+    textContent(
+      "[Partial document: text truncated.]\n[Partial answer: the model reached its output limit. Ask for fewer pages at a time in `pages`.]\nParagraph 80",
     ),
   );
 });

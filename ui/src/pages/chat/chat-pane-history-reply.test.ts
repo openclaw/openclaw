@@ -5,6 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createTestChatPane, nativeHistoryMessage } from "./chat-pane-history.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { flushDeferredRowPrune } from "./components/chat-transcript.test-support.ts";
 
 const sourceId = "source-message";
@@ -40,11 +41,7 @@ it.each([
   const request = vi.fn();
   const { pane, state } = fixture(request);
   state.chatMessages = [
-    {
-      role: "user",
-      content: "Follow-up",
-      __openclaw: { replyToId: sourceId, replyToMessage: result },
-    },
+    untimedMessage("user", "Follow-up", { replyToId: sourceId, replyToMessage: result }),
   ];
   expect(pane.replyMessageStatus(sourceId)).toBe(expected);
   expect(pane.readReplyMessage(sourceId)).toBe(result?.message);
@@ -76,9 +73,10 @@ it.each([true, false])(
     vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
     const revealMessage = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
     const navigation = pane.openReplyMessage(messageId);
+    expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(messageId);
+    await navigation;
     if (found) {
-      expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(sourceId);
-      await vi.waitFor(() => expect(revealMessage).toHaveBeenCalledWith(sourceId));
+      expect(revealMessage).toHaveBeenCalledWith(sourceId);
       for (const [index, offset] of [2, 4].entries()) {
         expect(request).toHaveBeenNthCalledWith(
           index + 1,
@@ -94,10 +92,9 @@ it.each([true, false])(
         );
       }
     } else {
-      await vi.waitFor(() => expect(state.lastError).toBe("Couldn’t open the original message."));
+      expect(state.lastError).toBe("Couldn’t open the original message.");
       expect(revealMessage).not.toHaveBeenCalled();
     }
-    await navigation;
     expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   },
 );

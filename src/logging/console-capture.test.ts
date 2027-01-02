@@ -685,6 +685,38 @@ describe("enableConsoleCapture", () => {
     }
   });
 
+  it.each([
+    { surviveFullDisk: false, outcome: "stops a command" },
+    { surviveFullDisk: true, outcome: "keeps a Gateway running" },
+  ])("$outcome when the disk behind its output is full", ({ surviveFullDisk }) => {
+    const streams = [process.stdout, process.stderr];
+    const listeners = streams.map((stream) => stream.listeners("error"));
+    streams.forEach((stream) => stream.removeAllListeners("error"));
+    try {
+      setLoggerOverride({ level: "info", file: tempLogPath() });
+      loggingState.streamErrorHandlersInstalled = false;
+      enableConsoleCapture({ surviveFullDisk });
+      for (const stream of streams) {
+        for (const code of ["ENOSPC", "EDQUOT"]) {
+          const write = () => stream.emit("error", Object.assign(new Error(code), { code }));
+          if (surviveFullDisk) {
+            expect(write).not.toThrow();
+          } else {
+            expect(write).toThrow(code);
+          }
+        }
+      }
+    } finally {
+      streams.forEach((stream, index) => {
+        stream.removeAllListeners("error");
+        for (const listener of listeners[index] ?? []) {
+          stream.on("error", listener as (error: Error) => void);
+        }
+      });
+      loggingState.streamErrorHandlersInstalled = true;
+    }
+  });
+
   it("rethrows non-EPIPE errors on stdout", () => {
     setLoggerOverride({ level: "info", file: tempLogPath() });
     enableConsoleCapture();

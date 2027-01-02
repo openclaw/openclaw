@@ -274,6 +274,34 @@ it("uses selected ChatGPT capabilities regardless of physical row order", async 
   expect(optionValues(pickerOptions(select))).toEqual(["__manual__", "openai/gpt-5.5"]);
 });
 
+it("shows million-token context windows as 1.0m in picker hints", async () => {
+  loadModelCatalog.mockResolvedValue([
+    {
+      provider: "openai",
+      id: "mib-model",
+      name: "MiB Model",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 1_048_576,
+      reasoning: false,
+      input: ["text"],
+    },
+    {
+      provider: "openai",
+      id: "std-model",
+      name: "Std Model",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 200_000,
+      reasoning: false,
+      input: ["text"],
+    },
+  ]);
+  const { select } = await promptDefaultPicker();
+  expect(requireOption(pickerOptions(select), "openai/mib-model").hint).toContain("ctx 1.0m");
+  expect(requireOption(pickerOptions(select), "openai/std-model").hint).toContain("ctx 200k");
+});
+
 it("shows AWS SDK models but hides unresolved non-OpenAI SecretRefs", async () => {
   providerAuthEvaluations.set("amazon-bedrock", {
     availability: true,
@@ -455,6 +483,105 @@ it("preserves static OpenAI route facts for future model auth checks", async () 
     baseUrl: "https://api.openai.com/v1",
   });
   expect(optionValues(pickerOptions(multiselect))).toEqual(["openai/gpt-future"]);
+});
+
+it.each([true, false])(
+  "keeps a direct reference without making it a new choice (load: %s)",
+  async (loadCatalog) => {
+    const beta = "xai/grok-5-beta";
+    loadModelCatalog.mockResolvedValue([catalogModel("xai", "grok-4.7", "Grok 4.7")]);
+    const { select, result } = await promptDefaultPicker({
+      config: agentConfig({ model: beta }),
+      loadCatalog,
+      allowKeep: true,
+    });
+    expect(result).toEqual({});
+    const values = optionValues(pickerOptions(select));
+    expect(values).toContain("__keep__");
+    expect(values).not.toContain(beta);
+  },
+);
+
+it.each([true, false])(
+  "preserves hidden refs through a no-catalog edit (policy: %s)",
+  async (restrictsPicker) => {
+    const beta = "xai/grok-5-beta";
+    const stable = "xai/grok-4.7";
+    const replacement = "custom/local";
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: { primary: "custom/primary", fallbacks: [beta, stable] },
+          modelPolicy: { allow: [beta, stable] },
+        },
+      },
+    };
+    loadModelCatalog.mockResolvedValue([]);
+    const selection = await promptModelAllowlist({
+      config,
+      restrictsPicker,
+      prompter: makePrompter({
+        text: async ({ initialValue }) => {
+          expect(initialValue).toBe(stable);
+          return replacement;
+        },
+      }),
+    });
+    const next = restrictsPicker
+      ? applyModelAllowlist(config, selection.models ?? [], selection)
+      : applyModelFallbacksFromSelection(config, selection.models ?? [], {
+          ...selection,
+          fallbacksOnly: true,
+        });
+    const defaults = next.agents?.defaults;
+    const refs = restrictsPicker ? defaults?.modelPolicy?.allow : defaults?.model;
+    expect(refs).toEqual(
+      restrictsPicker
+        ? expect.arrayContaining([beta, replacement])
+        : { primary: "custom/primary", fallbacks: [beta, replacement] },
+    );
+    expect(defaults?.modelPolicy?.allow).not.toContain(restrictsPicker ? stable : replacement);
+  },
+);
+
+it("does not seed account-only choices from an allowlist without discovery", async () => {
+  const stable = "xai/grok-4.7";
+  const beta = "xai/grok-5-beta";
+  const { multiselect } = await pickAllowlist({
+    config: agentConfig({ models: { [beta]: {}, [stable]: {} } }),
+    allowedKeys: [stable, beta],
+    loadCatalog: false,
+  });
+  expect(optionValues(pickerOptions(multiselect))).toEqual([stable]);
+});
+
+it("removes revoked discovery-only choices even when previously configured", async () => {
+  const stable = "grok-4.7";
+  const beta = "grok-5-beta";
+  const entries = [stable, beta].map((id) => catalogModel("xai", id, id));
+  providerAuthEvaluations.set("xai", { availability: true, routeResolution: null });
+  for (const listedModelIds of [[stable, beta], [stable]]) {
+    loadScopedModelCatalog.mockResolvedValue({
+      entries,
+      routeVariants: entries,
+      providerOutcomes: [
+        {
+          provider: "xai",
+          status: "ready",
+          listingValidUntil: Date.now() + 60_000,
+          listedModelIds,
+        },
+      ],
+    });
+    const { multiselect } = await pickAllowlist({
+      config: agentConfig({ models: { "xai/grok-5-beta": {}, "xai/grok-4.7": {} } }),
+      preferredProvider: "xai",
+      providerScopedCatalog: true,
+    });
+    expect(optionValues(pickerOptions(multiselect))).toEqual(
+      listedModelIds.map((id) => `xai/${id}`),
+    );
+  }
 });
 
 it("includes stale configured preferred provider models in the scoped cleanup", async () => {

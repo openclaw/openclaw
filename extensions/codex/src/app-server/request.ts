@@ -248,7 +248,7 @@ export async function readCodexAppServerUsage(
     | "authRequirement"
     | "assertCurrent"
   > & { timeoutMs: number; authProfileId?: string },
-): Promise<{ rateLimits: JsonValue; accountEmail?: string }> {
+): Promise<{ rateLimits: JsonValue; accountEmail?: string; updatedAt?: number }> {
   const deadline = performance.now() + options.timeoutMs;
   options.signal?.throwIfAborted();
   options.assertCurrent?.();

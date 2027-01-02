@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.types.js";
@@ -8,6 +8,7 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
+import { FailoverError } from "../../failover/error.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -188,6 +189,27 @@ describe("earlier-history rejection", () => {
     });
   const replaySafe = { replaySafe: true, hadPotentialSideEffects: false };
 
+  it.each([
+    { owner: "OpenClaw", ownsCompaction: false },
+    { owner: "the context engine", ownsCompaction: true },
+  ])("after a failed compaction by $owner", async ({ ownsCompaction }) => {
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), "run-owner", async (input) => {
+      Object.assign(input.contextEngine.info, { ownsCompaction });
+      input.contextEngine.compact = async () => ({
+        ok: false,
+        compacted: false,
+        reason: "summary service unavailable",
+      });
+      const result = await recoverEmbeddedRunOverflow({
+        ...input,
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        prepareCompactedTranscriptRetry: async () => {},
+      });
+      expect(input.state.rejectedPrompt !== undefined).toBe(!ownsCompaction);
+      expect(JSON.stringify(result).includes("Use /reset (or /new)")).toBe(ownsCompaction);
+    });
+  });
+
   it("compacts once to the minimum tail, tells the person, and retries; a second rejection stays terminal", async () => {
     await withRecovery(SessionManager.inMemory("/tmp/workspace"), "run-rejected", async (input) => {
       const recorders: unknown[] = [];
@@ -310,6 +332,36 @@ describe("engine-requested compaction", () => {
   });
 });
 
+describe("summary hand-off", () => {
+  it("passes the refused summary on and leaves engine requests open when nothing is written", async () => {
+    const runId = "run-summary-hand-off";
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), runId, async (input) => {
+      try {
+        const compact = vi
+          .fn<ContextEngine["compact"]>()
+          .mockResolvedValue({ ok: true, compacted: false, reason: "every model refused" });
+        input.contextEngine.compact = compact;
+        const boundarySummaryFailure = new FailoverError("limited", { reason: "rate_limit" });
+
+        await expect(
+          compactForEngineRequest({
+            ...input,
+            attempt: makeAttemptResult({ boundarySummaryFailure }),
+          }),
+        ).resolves.toBe(false);
+
+        expect(
+          readCompactionAccountingRecorder(compact.mock.calls[0]?.[0].runtimeContext)
+            ?.primaryFailure,
+        ).toBe(boundarySummaryFailure);
+        expect(isEngineCompactionDeclined(runId)).toBe(false);
+      } finally {
+        clearBoundaryMaintenance(runId);
+      }
+    });
+  });
+});
+
 describe("request body too large (#194854)", () => {
   const NGINX_413 =
     "413 <html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n" +
@@ -363,6 +415,11 @@ describe("request body too large (#194854)", () => {
   it.each([
     ["plain text", "413 request entity too large"],
     ["nginx HTML", NGINX_413],
+    ["byte limit", "413 Request too large: request body exceeds the limit of 1048576 bytes"],
+    ["standalone byte limit", "413 Request body exceeds the limit of 1048576 bytes"],
+    ["standalone maximum size", "413 Request exceeds the maximum size of 1048576 bytes"],
+    ["HTTP status", "HTTP 413 Request exceeds the maximum size of 1048576 bytes"],
+    ["HTTP status with colon", "HTTP 413: Request body exceeds the limit of 1048576 bytes"],
   ])(
     "drops the images for a %s 413 and continues once without flushing or compacting",
     async (_label, errorMessage) => {
@@ -526,6 +583,59 @@ describe("request body too large (#194854)", () => {
     },
   );
 
+  it.each([413, 400])("checks a structured %i before omitting tool images", async (status) => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-structured-size", async (input) => {
+      const promptError = Object.assign(
+        new Error("Request exceeds the maximum size of 1048576 bytes"),
+        { status, type: "invalid_request_error" },
+      );
+      const result = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError,
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(result.action).toBe(status === 413 ? "retry" : "none");
+      expect(JSON.stringify(sentToolResults(manager)).includes("HTTP 413")).toBe(status === 413);
+    });
+  });
+
+  it("uses image recovery for a thrown 413 with a Content-Length byte limit", async () => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-413-bytes", async (input) => {
+      const compact = vi.spyOn(input.contextEngine, "compact");
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError: new Error(
+          "413 Request too large: Content-Length exceeds the limit of 1048576 bytes",
+        ),
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(compact).not.toHaveBeenCalled();
+      expect(outcome).toEqual({ action: "retry" });
+      expect(JSON.stringify(sentToolResults(manager))).toContain("HTTP 413");
+    });
+  });
+
+  it("keeps the tool images when a 413 explicitly rejects image input", async () => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-413-format", async (input) => {
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError: new Error("413 Unsupported image input: image too large"),
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(outcome).toEqual({ action: "none" });
+      expect(sentToolResults(manager)).toEqual(savedToolResults(manager));
+    });
+  });
+
   it.each([
     ["prompt error", new Error("413 Request too large: daily rate limit reached"), null],
     [
@@ -658,3 +768,102 @@ describe("request body too large (#194854)", () => {
     });
   });
 });
+
+it.each([
+  ["gateway_credential_missing", "credential gateway couldn't find credentials"],
+  ["api_key_expired", "API key has expired"],
+])("points to the right place when a summary fails with %s", async (code, expected) => {
+  await withRecovery(
+    SessionManager.inMemory("/tmp/workspace"),
+    "run-summary-access",
+    async (input) => {
+      input.contextEngine.compact = vi.fn(async () => ({
+        ok: false,
+        compacted: false,
+        reason: "401 status code",
+        failure: { reason: "auth", provider: "summary-login", status: 401, code },
+      }));
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError: new Error(
+          "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.",
+        ),
+        attempt: makeAttemptResult({}),
+      });
+      assert(outcome.action === "surface");
+      expect(outcome.userText).toContain(expected);
+      expect(outcome.userText).not.toContain("sign in again");
+      expect(outcome.loginFailure).toMatchObject({ reason: "auth", code });
+    },
+  );
+});
+
+it.each([
+  ["direct", "agent:main:main", "with summary-login"],
+  [undefined, "agent:main:main", "with summary-login"],
+  ["group", "agent:main:main", "with your model provider"],
+  ["channel", "agent:main:main", "with your model provider"],
+  ["direct", "agent:main:discord:channel:123", "with your model provider"],
+] as const)("fits an expired summary key to a %s chat in %s", async (chatType, key, expected) => {
+  await withRecovery(
+    SessionManager.inMemory("/tmp/workspace"),
+    "run-summary-expired-key",
+    async (input) => {
+      input.contextEngine.compact = vi.fn(async () => ({
+        ok: false,
+        compacted: false,
+        reason: "401 status code",
+        failure: {
+          reason: "auth",
+          provider: "summary-login",
+          status: 401,
+          code: "api_key_expired",
+        },
+      }));
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        runParams: { ...input.runParams, chatType, sessionKey: key },
+        promptError: new Error(
+          "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.",
+        ),
+        attempt: makeAttemptResult({}),
+      });
+      assert(outcome.action === "surface");
+      expect(outcome.userText).toContain(expected);
+    },
+  );
+});
+
+it.each(["summary-login", undefined])(
+  "names only a known login when a summary cannot sign in: %s",
+  async (provider) => {
+    await withRecovery(
+      SessionManager.inMemory("/tmp/workspace"),
+      "run-summary-sign-in",
+      async (input) => {
+        input.contextEngine.compact = vi.fn(async () => ({
+          ok: false,
+          compacted: false,
+          reason:
+            "All models failed (2): 413 Request too large (TPM): Limit 8000, Requested 8098 | 401 Incorrect API key provided",
+          failure: { reason: "auth", provider, status: 401 },
+        }));
+        const outcome = await recoverEmbeddedRunOverflow({
+          ...input,
+          promptError: new Error(
+            "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.",
+          ),
+          attempt: makeAttemptResult({}),
+        });
+        const text = outcome.action === "surface" ? outcome.userText : "";
+        expect(outcome).toMatchObject({ loginFailure: { reason: "auth" } });
+        expect(outcome.action === "surface" && outcome.errorText).not.toMatch(
+          /Limit 8000|All models failed/u,
+        );
+        expect(text).toContain(provider ?? "Couldn't sign in to summarize this conversation.");
+        expect(text).toContain("Open Models in the OpenClaw app to sign in again");
+        expect(text).not.toMatch(/contextWindow|contextTokens|fixture-provider/u);
+      },
+    );
+  },
+);

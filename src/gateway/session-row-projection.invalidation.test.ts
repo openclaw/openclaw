@@ -67,9 +67,11 @@ import { createPreparedGatewayModelCatalog } from "./server-model-catalog-view.j
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import * as materialization from "./session-row-projection-materialize.js";
+import * as records from "./session-row-projection-record.js";
 import {
   createTestProjection,
   holdForeground,
+  seedRow,
 } from "./session-row-projection.read-fixture.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 
@@ -84,10 +86,11 @@ it("keeps session rows clean during lease-only worktree finalization", async () 
       const sessionKey = `agent:main:${id}`;
       const worktree = makeWorktreeRecord(state.workspaceDir, id, { ownerId: sessionKey });
       await insertRegistryWorktree(state.env, worktree);
-      replaceSessionEntrySync(
-        { agentId, sessionKey },
-        { sessionId: id, updatedAt: 1, worktree: { id, branch: id, repoRoot: worktree.repoRoot } },
-      );
+      seedRow(sessionKey, {
+        sessionId: id,
+        updatedAt: 1,
+        worktree: { id, branch: id, repoRoot: worktree.repoRoot },
+      });
     }
     const claim = { worktreeId: "first", token: "removal" };
     await claimWorktreeRemovalRow(state.env, {
@@ -137,20 +140,17 @@ it("indexes and filters the causal creator without publishing its isolation acto
     const causal = ensureProfileForEmail("causal@example.test");
     const legacy = ensureProfileForEmail("isolation@example.test");
     const key = "agent:main:dashboard:creator-projection";
-    replaceSessionEntrySync(
-      { agentId: "main", sessionKey: key },
-      {
-        sessionId: "creator-projection",
-        updatedAt: 1,
-        createdVia: "spawn",
-        createdActor: {
-          type: "human",
-          source: "profile",
-          id: legacy.id,
-          delegatedBy: { type: "human", source: "profile", id: causal.id },
-        },
+    seedRow(key, {
+      sessionId: "creator-projection",
+      updatedAt: 1,
+      createdVia: "spawn",
+      createdActor: {
+        type: "human",
+        source: "profile",
+        id: legacy.id,
+        delegatedBy: { type: "human", source: "profile", id: causal.id },
       },
-    );
+    });
     using _ = holdForeground();
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
     const result = await listProjectedSessions({ projection, opts: { creatorId: causal.id } });
@@ -167,18 +167,18 @@ it("indexes and filters the causal creator without publishing its isolation acto
 
 it("reuses resident rows across plugin reloads while adopting changed model normalization", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const baseConfig: OpenClawConfig = {
+    const cfg: OpenClawConfig = {
       agents: { entries: { main: {} }, defaults: { model: "example/list-alias" } },
       plugins: { entries: { "synthetic-hooks": { enabled: true } } },
     };
-    const cfg = baseConfig;
     setRuntimeConfigSnapshot(cfg);
     const keys = Array.from({ length: 4 }, (_, index) => `agent:main:plugin-reload-${index}`);
     for (const [index, sessionKey] of keys.entries()) {
-      replaceSessionEntrySync(
-        { agentId: "main", sessionKey },
-        { sessionId: `plugin-reload-${index}`, updatedAt: index + 1, visibility: "shared" },
-      );
+      seedRow(sessionKey, {
+        sessionId: `plugin-reload-${index}`,
+        updatedAt: index + 1,
+        visibility: "shared",
+      });
     }
     const instances: PluginInstance[] = [];
     const view = (model: string, sourceDigest = "original-code") => {
@@ -304,15 +304,12 @@ it("reuses descendants after parent progress while keeping inherited models curr
     };
     replaceSessionEntrySync(scope, { ...parent });
     for (const [index, sessionKey] of [...children, siblingKey].entries()) {
-      replaceSessionEntrySync(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: `child-${index}`,
-          updatedAt: index + 2,
-          visibility: "shared",
-          ...(sessionKey === children[0] ? { parentSessionKey: parentKey } : {}),
-        },
-      );
+      seedRow(sessionKey, {
+        sessionId: `child-${index}`,
+        updatedAt: index + 2,
+        visibility: "shared",
+        ...(sessionKey === children[0] ? { parentSessionKey: parentKey } : {}),
+      });
     }
     using _ = holdForeground();
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
@@ -613,10 +610,10 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = { agents: { entries: { main: {} } } };
       for (let index = 0; index < 4; index++) {
-        replaceSessionEntrySync(
-          { agentId: "main", sessionKey: `agent:main:republish-${index}` },
-          { sessionId: `republish-${index}`, updatedAt: index + 1 },
-        );
+        seedRow(`agent:main:republish-${index}`, {
+          sessionId: `republish-${index}`,
+          updatedAt: index + 1,
+        });
       }
       using release = holdForeground();
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
@@ -725,10 +722,8 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     const child = key("subagent:changing-child");
     const sibling = key("subagent:unchanged-child");
     const unrelated = key("unrelated");
-    const write = (sessionKey: string, entry: SessionEntry) =>
-      replaceSessionEntrySync({ agentId, sessionKey }, entry);
     for (const sessionKey of [firstParent, secondParent, unrelated]) {
-      write(sessionKey, { sessionId: sessionKey, updatedAt: 1 });
+      seedRow(sessionKey, { sessionId: sessionKey, updatedAt: 1 });
     }
     const entry = {
       sessionId: "changing-child",
@@ -737,8 +732,8 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
       updatedAt: 1,
       label: "Original",
     };
-    write(child, entry);
-    write(sibling, { ...entry, sessionId: "unchanged-child", label: "Sibling" });
+    seedRow(child, entry);
+    seedRow(sibling, { ...entry, sessionId: "unchanged-child", label: "Sibling" });
 
     using _ = holdForeground();
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
@@ -751,7 +746,7 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     const count = projection.materializedCount;
     expect(first.source.childLinks?.map((link) => link.key)).toEqual([child, sibling]);
 
-    write(child, { ...entry, label: "Renamed" });
+    seedRow(child, { ...entry, label: "Renamed" });
     await projection.ensureMaterialized();
     expect(projection.present(describe(child)).label).toBe("Renamed");
     expect(describe(child).materialized).not.toBe(original);
@@ -761,7 +756,7 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     expect(projection.materializedCount - count).toBe(1);
 
     const beforeTimestamp = projection.materializedCount;
-    write(child, { ...entry, updatedAt: 2 });
+    seedRow(child, { ...entry, updatedAt: 2 });
     await projection.ensureMaterialized();
     const updatedParent = describe(firstParent).materialized;
     const updatedLinks = updatedParent.source.childLinks!;
@@ -770,13 +765,13 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     expect(projection.materializedCount - beforeTimestamp).toBe(1);
 
     const updatedChild = describe(child).materialized;
-    write(child, { ...entry, updatedAt: 2 });
+    seedRow(child, { ...entry, updatedAt: 2 });
     await projection.ensureMaterialized();
     expect(describe(child).materialized).toBe(updatedChild);
     expect(describe(firstParent).materialized).toBe(updatedParent);
 
     const beforeMove = projection.materializedCount;
-    write(child, { ...entry, parentSessionKey: secondParent, spawnedBy: secondParent });
+    seedRow(child, { ...entry, parentSessionKey: secondParent, spawnedBy: secondParent });
     await projection.ensureMaterialized();
     expect(projection.present(describe(child)).parentSessionKey).toBe(secondParent);
     expect(describe(firstParent).materialized.source.childLinks?.map((link) => link.key)).toEqual([
@@ -787,5 +782,70 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     ]);
     expect(projection.materializedCount - beforeMove).toBe(1);
     expect(describe(unrelated).materialized).toBe(other);
+  });
+});
+
+it("refreshes a wide parent without rebuilding or comparing its unchanged children", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const agentId = "main";
+    const parent = "agent:main:dashboard:wide-parent";
+    const children = Array.from(
+      { length: 40 },
+      (_child, index) => `agent:main:subagent:wide-${String(index).padStart(2, "0")}`,
+    );
+    const writeParent = (updatedAt: number) =>
+      seedRow(parent, { sessionId: "wide-parent", updatedAt, label: `Parent ${updatedAt}` });
+    const writeChild = (index: number, updatedAt: number) =>
+      seedRow(children[index]!, {
+        sessionId: `wide-${index}`,
+        parentSessionKey: parent,
+        spawnedBy: parent,
+        updatedAt,
+      });
+    writeParent(1);
+    children.forEach((_child, index) => writeChild(index, 1));
+
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const describe = () => projection.describe({ agentId, key: parent })!;
+    const initial = describe().materialized.source.childLinks!;
+    expect(initial.map((link) => link.key)).toEqual(children);
+
+    // Children handed to a rebuild of the wide parent's list; a maintained list visits none.
+    const walked = vi.spyOn(records, "dependents");
+    const visited = vi.spyOn(records, "hasEntry");
+    const childrenWalked = () =>
+      walked.mock.calls.reduce(
+        (total, [row], index) =>
+          row.key === parent
+            ? total + [...(walked.mock.results[index]!.value as Iterable<string>)].length
+            : total,
+        0,
+      );
+    for (let updatedAt = 2; updatedAt <= 4; updatedAt++) {
+      writeParent(updatedAt);
+      await projection.ensureMaterialized();
+      expect(projection.present(describe()).label).toBe(`Parent ${updatedAt}`);
+      expect(describe().materialized.source.childLinks).toBe(initial);
+    }
+    expect(childrenWalked()).toBe(0);
+    expect(visited.mock.calls.length).toBeLessThan(children.length);
+
+    for (const index of [3, 7, 9]) {
+      writeChild(index, 50 + index);
+    }
+    writeParent(5);
+    await projection.ensureMaterialized();
+    const patched = describe().materialized.source.childLinks!;
+    expect(patched.map((link) => link.entry.updatedAt)).toEqual(
+      children.map((_child, index) => ([3, 7, 9].includes(index) ? 50 + index : 1)),
+    );
+    expect(patched.filter((link, index) => link !== initial[index])).toHaveLength(3);
+    // The published snapshot stays intact after its siblings change.
+    expect(initial.every((link) => link.entry.updatedAt === 1)).toBe(true);
+    expect(childrenWalked()).toBe(0);
   });
 });

@@ -77,7 +77,10 @@ describe("assistant mirror media identity", () => {
         message: legacyMirrorMessage(),
       };
       const first = await appendExactAssistantMessageToSessionTranscript(params);
-      expect(first.ok).toBe(true);
+      if (!first.ok || !first.anchor) {
+        throw new Error("expected an anchored first append");
+      }
+      const { displaySeq: _displaySeq, recordTimestampMs: _recordedAt, ...identity } = first.anchor;
       let current = true;
       const assertCurrent = () => {
         if (!current) {
@@ -90,7 +93,7 @@ describe("assistant mirror media identity", () => {
           : withSessionTranscriptWriteAssertion(scope, assertCurrent, () =>
               appendExactAssistantMessageToSessionTranscript(params),
             );
-      await expect(append()).resolves.toEqual(first);
+      await expect(append()).resolves.toEqual({ ...first, anchor: identity });
       const before = readRawEvents(scope.sessionId);
       const held = createDeferred();
       const release = createDeferred();

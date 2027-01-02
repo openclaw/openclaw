@@ -22,12 +22,15 @@ function request(
   method: "sessions.viewers.set" | "sessions.subscribe",
   params: Record<string, unknown>,
   context: Partial<GatewayRequestContext> = { subscribeSessionEvents },
-  connId: string | null = "control-ui-1",
+  connId:
+    | string
+    | { connId: string; includeSessionMessageBodies?: boolean }
+    | null = "control-ui-1",
 ) {
   const handler = expectDefined(sessionSubscriptionHandlers[method], method);
   return callAgentHandler(handler, method, params, {
     context: context as GatewayRequestContext,
-    client: connId === null ? null : ({ connId } as never),
+    client: connId === null ? null : ((typeof connId === "string" ? { connId } : connId) as never),
   });
 }
 
@@ -115,13 +118,47 @@ describe("sessions.subscribe", () => {
     expectReply(respond, true, { subscribed: true, list: { count: 1 } }, undefined, undefined);
   });
 
-  it("rejects invalid list params before registering events", async () => {
-    const respond = await request("sessions.subscribe", {
-      activityPulseBoundaries: [1, 1],
-    });
+  it("resolves an exact configured agent key before registering events", async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, "_ops-": {} } } };
+    const respond = await request(
+      "sessions.subscribe",
+      { agentId: "_ops-", includeMessageBodies: false },
+      { subscribeSessionEvents, getRuntimeConfig: () => cfg },
+      "conn-ops",
+    );
 
+    expect(subscribeSessionEvents).toHaveBeenCalledWith("conn-ops");
+    expect(sessionsListHandler).toHaveBeenCalledWith(
+      expect.objectContaining({ params: { agentId: "_ops" } }),
+    );
+    expectReply(respond, true, { subscribed: true, list: { count: 1 } }, undefined, undefined);
+  });
+
+  it("rejects malformed input before registering events or changing subscriber state", async () => {
+    expectError(
+      await request("sessions.subscribe", { activityPulseBoundaries: [1, 1] }),
+      "INVALID_REQUEST",
+    );
     expect(subscribeSessionEvents).not.toHaveBeenCalled();
     expect(sessionsListHandler).not.toHaveBeenCalled();
-    expectError(respond, "INVALID_REQUEST");
+
+    const fresh = { connId: "fresh-conn" };
+    const already = { connId: "existing-conn", includeSessionMessageBodies: true };
+    for (const client of [fresh, already]) {
+      const respond = await request(
+        "sessions.subscribe",
+        { agentId: "Ops中文", includeMessageBodies: false },
+        {
+          subscribeSessionEvents,
+          getRuntimeConfig: () => ({ agents: { entries: { work: {} } } }),
+        },
+        client,
+      );
+      expectError(respond, "INVALID_REQUEST");
+      expect(subscribeSessionEvents).not.toHaveBeenCalled();
+      expect(sessionsListHandler).not.toHaveBeenCalled();
+    }
+    expect(fresh).toEqual({ connId: "fresh-conn" });
+    expect(already).toEqual({ connId: "existing-conn", includeSessionMessageBodies: true });
   });
 });

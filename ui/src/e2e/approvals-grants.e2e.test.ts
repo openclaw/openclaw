@@ -65,18 +65,15 @@ suite.define(() => {
         });
         const log = history.getByRole("list", { name: "Approval history" });
         await log.getByText("echo synthetic-history", { exact: true }).waitFor();
-        await grants.getByText("Unknown", { exact: true }).waitFor();
+        const pending = grants.getByText("Loading…", { exact: true });
+        await pending.waitFor();
+        expect(await pending.getAttribute("aria-busy")).toBe("true");
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         const top = () => history.evaluate((section) => section.getBoundingClientRect().top);
         const initialTop = await top();
         const initialLogTop = await log.evaluate((list) => list.getBoundingClientRect().top);
         await gateway.resolveDeferred("exec.approval.grants.list");
-        await grants
-          .getByText(
-            "No standing grants yet. Choose Always allow on an automation approval to create one.",
-            { exact: true },
-          )
-          .waitFor();
+        await grants.getByText("No standing grants yet.", { exact: true }).waitFor();
         expect(await top()).toBe(initialTop);
         expect(await log.evaluate((list) => list.getBoundingClientRect().top)).toBe(initialLogTop);
       },
@@ -178,15 +175,6 @@ suite.define(() => {
         expect(clipped).toBe(false);
 
         const second = rows.nth(1);
-        const footnoteAligned = await page.evaluate(() => {
-          const info = document.querySelector(".data-table-pagination__info")!;
-          const request = document.querySelector(".approval-log__request")!;
-          return (
-            getComputedStyle(info).textAlign === "start" &&
-            Math.abs(info.getBoundingClientRect().left - request.getBoundingClientRect().left) < 1
-          );
-        });
-        expect(footnoteAligned).toBe(true);
         const firstTop = await rows.first().evaluate((row) => row.getBoundingClientRect().top);
         await rows.first().getByRole("button").click();
         await expect

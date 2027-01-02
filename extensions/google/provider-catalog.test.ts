@@ -83,7 +83,7 @@ it("lists catalogued Gemini models under their catalog names whatever their id s
   );
 
   expect(provider.models).toEqual([
-    expectedGemini("gemini-4-hydrogen", "Gemini Hydrogen", { minimal: null }),
+    expectedGemini("gemini-4-hydrogen", "Gemini Hydrogen", { minimal: null, xhigh: "xhigh" }),
     expectedGemini("gemini-helium", "Gemini Helium", {
       minimal: "minimal",
       low: "low",
@@ -95,21 +95,27 @@ it("lists catalogued Gemini models under their catalog names whatever their id s
   expect(provider.models[1]?.cost).toMatchObject({ input: 1.5, output: 7.5, cacheRead: 0.075 });
 });
 
-it("keeps catalog thinking support when models.list omits the thinking field", async () => {
+it.each([
+  { id: "gemini-4-neon", minimal: null, xhigh: "xhigh" },
+  { id: "gemini-4-hydrogen", minimal: null, xhigh: "xhigh" },
+  { id: "gemini-helium", minimal: "minimal", xhigh: "xhigh" },
+  { id: "gemini-4-carbon", minimal: null, xhigh: null },
+])("keeps $id thinking levels when models.list omits thinking", async ({ id, minimal, xhigh }) => {
   const provider = await discover(
-    inventory({ models: [liveRow("gemini-helium", "Gemini Helium", { thinking: undefined })] }),
+    inventory({ models: [liveRow(id, id, { thinking: undefined })] }),
   );
-  const helium = provider.models[0];
+  const model = provider.models[0];
 
-  expect(helium?.reasoning).toBe(true);
+  expect(model?.reasoning).toBe(true);
+  expect(model?.thinkingLevelMap).toMatchObject({ minimal, xhigh });
   expect(
     resolveGoogleThinkingProfile({
       provider: "google",
-      modelId: "gemini-helium",
-      reasoning: helium?.reasoning,
-      thinkingLevelMap: helium?.thinkingLevelMap,
+      modelId: id,
+      reasoning: model?.reasoning,
+      thinkingLevelMap: model?.thinkingLevelMap,
     })?.levels.map((level) => level.id),
-  ).toEqual(["off", "minimal", "low", "medium", "adaptive", "high", "xhigh"]);
+  ).toEqual(["off", "minimal", "low", "medium", "high", ...(xhigh ? ["xhigh"] : [])]);
 });
 
 it("builds the authenticated text catalog from Google models.list metadata", async () => {

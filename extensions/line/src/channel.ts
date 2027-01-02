@@ -23,8 +23,16 @@ import { lineChannelPluginCommon } from "./channel-shared.js";
 import { lineConfigAdapter } from "./config-adapter.js";
 import { lineDoctor } from "./doctor.js";
 import { lineGatewayAdapter } from "./gateway.js";
-import { resolveExactLineGroupConfigKey, resolveLineGroupLookupIds } from "./group-keys.js";
-import { inferLineTargetChatType, normalizeLineMessagingTarget } from "./messaging-target.js";
+import {
+  resolveExactLineGroupConfigKey,
+  resolveLineGroupConfigEntry,
+  resolveLineGroupLookupIds,
+} from "./group-keys.js";
+import {
+  inferLineTargetChatType,
+  normalizeLineMessagingTarget,
+  restoreLineGroupIdCase,
+} from "./messaging-target.js";
 import { lineMessageAdapter, lineOutboundAdapter } from "./outbound.js";
 import { lineMessageActions } from "./rich-messages.js";
 import { lineSetupContract } from "./setup-core.js";
@@ -82,6 +90,15 @@ export const linePlugin: LineChannelPlugin = createChatChannelPlugin({
           tree,
           path: matchedKey ? [matchedKey] : [],
         });
+      },
+      resolveSystemPrompt: ({ cfg, accountId, chatType, groupId }) => {
+        if (chatType !== "group" || !groupId) {
+          return undefined;
+        }
+        const { config } = resolveLineAccount({ cfg, accountId: accountId ?? undefined });
+        return resolveLineGroupConfigEntry(config.groups, {
+          groupId: restoreLineGroupIdCase(groupId),
+        })?.systemPrompt;
       },
     },
     allowlist: buildDmGroupAccountAllowlistAdapter({

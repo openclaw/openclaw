@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import {
@@ -164,12 +165,16 @@ function select(body: string) {
   return matchPluginCommandInvocation(createPluginCommandRuntime(), body, { channel: "discord" });
 }
 
-function commandInvocation(fixture: Fixture, body = "/review-panel") {
-  return createPluginCommandInvocation(fixture.params(body), [
-    "sessions_spawn",
-    "agents_wait",
-    "read",
-  ]);
+function commandInvocation(
+  fixture: Fixture,
+  body = "/review-panel",
+  requesterOrigin?: Parameters<typeof createPluginCommandInvocation>[2],
+) {
+  return createPluginCommandInvocation(
+    fixture.params(body),
+    ["sessions_spawn", "agents_wait", "read"],
+    requesterOrigin,
+  );
 }
 
 afterEach(() => {
@@ -430,6 +435,28 @@ describe("command-scoped native subagent boundary", () => {
     });
   });
 
+  it.each([
+    { sender: "limited", spawns: false },
+    { sender: "other", spawns: true },
+  ])("uses the tool rules of the person who sent the command ($sender)", async (row) => {
+    await withCommandPlugin(async (fixture) => {
+      fixture.cfg.tools = { toolsBySender: { "id:limited": { deny: ["sessions_spawn"] } } };
+      fixture.handler.mockImplementation(async (ctx) => ({
+        text: ctx.runtimeContext?.subagents ? "can spawn" : "cannot spawn",
+      }));
+      const sessionKey = fixture.params().sessionKey;
+      const invocation = commandInvocation(fixture, undefined, {
+        sessionKey,
+        messageProvider: "discord",
+        senderId: row.sender,
+      });
+      expect(await invocation.run()).toEqual({
+        shouldContinue: false,
+        reply: { text: row.spawns ? "can spawn" : "cannot spawn" },
+      });
+    });
+  });
+
   it("honors a before_tool_call veto of sessions_spawn after real command preparation", async () => {
     await withCommandPlugin(async (fixture) => {
       const beforeSpawn = vi.fn((event: { toolName: string }) =>
@@ -536,23 +563,19 @@ describe("command-scoped native subagent boundary", () => {
 
   it("rejects registry changes during real command preparation before entering the handler", async () => {
     await withCommandPlugin(async (fixture) => {
-      const prepared = createDeferredCore();
-      const release = createDeferredCore();
+      const preparedGate = createEnteredGate();
       const invocation = commandInvocation(fixture);
-      invocation.state.assertCurrentBindingRoute = async () => {
-        prepared.resolve();
-        await release.promise;
-      };
+      invocation.state.assertCurrentBindingRoute = preparedGate.wait;
       const pending = invocation.run();
       try {
         expect(
           await Promise.race([
-            prepared.promise.then(() => "prepared"),
+            preparedGate.entered.then(() => "prepared"),
             pending.then(() => "finished"),
           ]),
         ).toBe("prepared");
         setActivePluginRegistry(createEmptyPluginRegistry());
-        release.resolve();
+        preparedGate.release();
         expect(await pending).toEqual({
           shouldContinue: false,
           reply: { text: "⚠️ Command failed. Please try again later." },
@@ -561,7 +584,7 @@ describe("command-scoped native subagent boundary", () => {
         expect(invocation.recorder.getAdmissionReceipt()).toBeUndefined();
         expect(await fixture.userInputs()).toEqual([]);
       } finally {
-        release.resolve();
+        preparedGate.release();
         await pending;
       }
     });

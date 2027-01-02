@@ -2,7 +2,6 @@ import type { Expression, ExpressionBuilder, NotNull } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
   prepareSqliteQueryTakeFirstSync,
@@ -42,6 +41,7 @@ import {
   prepareColdTranscriptPayload,
   readTranscriptPayload,
 } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionDetachmentCursor = { archived_at: number; session_key: string };
 
@@ -51,7 +51,7 @@ export function selectArchivedSessionDetachmentCandidates(
   limit: number,
   cursor?: SessionDetachmentCursor,
 ) {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   return executeSqliteQuerySync(
     database.db,
     db
@@ -103,11 +103,21 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
   return Boolean(
     executeSqliteQueryTakeFirstSync(
       database.db,
-      getNodeSqliteKysely<DB>(database.db)
+      getTranscriptKysely<DB>(database.db)
         .selectFrom("session_windows")
         .select("session_id")
         .where("updated_at", "<", beforeMs)
         .where("transcript_updated_at", "<", beforeMs)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_cold_archives as cold")
+                .select("cold.session_id")
+                .whereRef("cold.session_id", "=", "session_windows.session_id"),
+            ),
+          ),
+        )
         .limit(1),
     ),
   );
@@ -115,23 +125,32 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
 
 export function isColdStoreIdle(
   options: SessionColdBatchInput["databaseOptions"],
-  input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation">,
+  input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation"> &
+    Pick<SessionColdBatchInput, "cleanupIdleFingerprint">,
+  assertCurrent: () => void,
 ) {
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
         database.db,
-        () =>
-          !isPostgresSqlConnection(database.db) &&
-          !hasOldWindow(database, input.beforeMs) &&
-          !executeSqliteQueryTakeFirstSync(
-            database.db,
-            getNodeSqliteKysely<DB>(database.db)
-              .selectFrom("session_transcript_cold_archives")
-              .select("session_id")
-              .limit(1),
-          ) &&
-          (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0),
+        () => {
+          const cleanupIdle =
+            input.cleanupIdleFingerprint !== undefined &&
+            input.cleanupIdleFingerprint === readSessionColdCleanupFingerprint(database);
+          return (
+            !isPostgresSqlConnection(database.db) &&
+            !executeSqliteQueryTakeFirstSync(
+              database.db,
+              getTranscriptKysely<DB>(database.db)
+                .selectFrom("session_transcript_cold_archives")
+                .select("session_id")
+                .$if(cleanupIdle, (query) => query.where("storage", "!=", "file"))
+                .limit(1),
+            ) &&
+            (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0) &&
+            selectColdWindows(database, input, 1, [], assertCurrent).length === 0
+          );
+        },
         { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
       ),
     options,
@@ -141,12 +160,12 @@ export function isColdStoreIdle(
 
 function selectColdWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
-  input: SessionColdBatchInput,
+  input: { beforeMs: number; liveSessionKeys?: string[] },
   slots: number,
   excluded: string[],
   assertCurrent?: () => void,
 ) {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   if (slots <= 0 || !hasOldWindow(database, input.beforeMs)) {
     return [];
   }
@@ -284,7 +303,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
       runSqliteReadSnapshotSync(
         database.db,
         () => {
-          const db = getNodeSqliteKysely<DB>(database.db);
+          const db = getTranscriptKysely<DB>(database.db);
           const admissions = collectSessionAdmissionReferences({
             database,
             admissionIdentities: [...input.admissionIdentities, ...input.liveSessionKeys],
@@ -414,7 +433,7 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
 function readSessionColdCleanupFingerprint(database: Pick<OpenClawAgentDatabase, "db">): string {
   const row = executeSqliteQuerySync(
     database.db,
-    getNodeSqliteKysely<DB>(database.db)
+    getTranscriptKysely<DB>(database.db)
       .selectFrom("session_transcript_cold_archives")
       .where("storage", "=", "file")
       .select(({ fn }) => [
@@ -430,7 +449,7 @@ function selectSessionColdCleanupSessions(
   limit: number,
   cursor?: SessionColdCleanupCursor,
 ): SessionColdCleanupSelection {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
   const marks = !postgres && tableExists(database.db, SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE);
   const now = Date.now();
@@ -679,7 +698,7 @@ function readSessionColdMaxSeq(
   return (
     executeSqliteQueryTakeFirstSync(
       database.db,
-      getNodeSqliteKysely<DB>(database.db)
+      getTranscriptKysely<DB>(database.db)
         .selectFrom("transcript_events")
         .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
         .where("session_id", "=", sessionId),
@@ -699,7 +718,7 @@ export function readSessionAdmissionProtectionKeys(
   }
   const selectedIds = [...selected];
   const postgres = isPostgresSqlConnection(database.db);
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   for (const row of iterateSqliteQuerySync(
     database.db,
     db

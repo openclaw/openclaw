@@ -82,7 +82,7 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
     .addOption(
       new Option(
         "--dangerously-allow-worker-messages-as-user <agent-id>",
-        "Dangerous. Let this agent start workers with their own permissions and message them as you",
+        "Dangerous. Let this agent start workers and message any chat you can write to as you",
       ).hideHelp(),
     )
     .option(
@@ -105,7 +105,11 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
     .addOption(new Option(WINDOWS_TASK_SUPERVISOR_FLAG).hideHelp())
     .addOption(new Option(`${WINDOWS_TASK_SUPERVISOR_CHILD_FLAG} <restart-code>`).hideHelp())
     .addOption(new Option("--update-canary").hideHelp())
-    .option("--force", "Kill any existing listener on the target port before starting", false)
+    .option(
+      "--force",
+      "Kill another program on the target port first. In an interactive terminal, this includes a Gateway with a different state directory. To replace a running Gateway, use gateway restart with its profile, state directory, and config file",
+      false,
+    )
     .option("--verbose", "Verbose logging to stdout/stderr", false)
     .option(
       "--cli-backend-logs",

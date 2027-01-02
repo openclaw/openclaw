@@ -17,6 +17,10 @@ import { withAdminIngress } from "../../channels/message-access/operator-authori
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshotRefreshHandler } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  addChannelAllowFromStoreEntry,
+  readChannelAllowFromStore,
+} from "../../pairing/pairing-store.js";
 import { buildLegacyDmAccountAllowlistAdapter } from "../../plugin-sdk/allowlist-config-edit.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -260,4 +264,70 @@ it("finishes accepted MCP removal and OAuth cleanup after the original admin is 
       cleanup.mockRestore();
     }
   });
+});
+
+it.each([
+  {
+    name: "a mistyped name",
+    command: "/allowlist remove dm 2001",
+    reply: "⚠️ 2001 isn't on the allowlist, so nothing changed.",
+    configured: ["100"],
+    paired: ["200"],
+  },
+  {
+    name: "a mistyped name in the pairing store",
+    command: "/allowlist remove dm --store 2001",
+    reply: "⚠️ 2001 isn't in the pairing store, so nothing changed.",
+    configured: ["100"],
+    paired: ["200"],
+  },
+  {
+    name: "a paired person",
+    command: "/allowlist remove dm 200",
+    reply: "✅ DM allowlist removed: pairing store.",
+    configured: ["100"],
+    paired: [],
+  },
+  {
+    name: "a configured person from the pairing store",
+    command: "/allowlist remove dm --store 100",
+    reply: "⚠️ 100 isn't in the pairing store, so nothing changed.",
+    configured: ["100"],
+    paired: ["200"],
+  },
+  {
+    name: "a paired person from the config",
+    command: "/allowlist remove dm --config 200",
+    reply: "⚠️ 200 isn't on the allowlist in the config, so nothing changed.",
+    configured: ["100"],
+    paired: ["200"],
+  },
+  {
+    name: "an already paired person",
+    command: "/allowlist add dm --store 200",
+    reply: "✅ Already allowlisted.",
+    configured: ["100"],
+    paired: ["200"],
+  },
+])("reports what /allowlist really changed for $name", async (testCase) => {
+  await withTestChannelRegistry({ ...discord, pairing: { idLabel: "discordUserId" } }, () =>
+    withAdminIngress(async (fixture) => {
+      const { cfg, state } = fixture;
+      cfg.commands = { ...cfg.commands, text: true, config: true };
+      const team = cfg.channels!.discord!.accounts!.team!;
+      const params = await adminParams(testCase.command, fixture);
+      team.allowFrom = ["100"];
+      await state.writeConfig(cfg);
+      await addChannelAllowFromStoreEntry({ channel: "discord", accountId: "team", entry: "200" });
+
+      const result = await handleAllowlistCommand(params, true);
+
+      expect(result?.reply?.text).toBe(testCase.reply);
+      expect(await readChannelAllowFromStore("discord", process.env, "team")).toEqual(
+        testCase.paired,
+      );
+      const persisted = JSON.parse(await readFile(state.configPath, "utf8")) as OpenClawConfig;
+      expect(persisted.channels?.discord?.accounts?.team?.allowFrom).toEqual(testCase.configured);
+    }),
+  );
 });

@@ -1,12 +1,12 @@
 import type { SessionSystemPromptReport } from "../config/sessions/session-system-prompt-report.js";
 
-export type ContextEntry = {
-  key: string;
+export type ContextEntry<Key = string> = {
+  key: Key;
   name: string;
   path?: string;
   tokens: number | null;
 };
-export type ContextGroup = {
+export type ContextGroup<Key = string> = {
   key: string;
   kind:
     | "agent-workspace"
@@ -22,13 +22,13 @@ export type ContextGroup = {
   name?: string;
   path?: string;
   tokens: number | null;
-  entries: ContextEntry[];
+  entries: ContextEntry<Key>[];
 };
-export type ContextCategory = {
+export type ContextCategory<Key = string> = {
   id: "messages" | "files" | "skills" | "tools" | "system";
   tokens: number | null;
-  entries: ContextEntry[];
-  groups?: ContextGroup[];
+  entries: ContextEntry<Key>[];
+  groups?: ContextGroup<Key>[];
 };
 
 const estimate = (chars: number) => Math.round(chars / 4);
@@ -84,7 +84,7 @@ function toolGroups(
 
 export function buildContextBudgetCategories(
   report: SessionSystemPromptReport,
-  used: number,
+  used: number | undefined,
 ): ContextCategory[] {
   const groups = new Map<string, ContextGroup>();
   for (const file of report.injectedWorkspaceFiles) {
@@ -127,7 +127,7 @@ export function buildContextBudgetCategories(
   return [
     {
       id: "messages",
-      tokens: fileChars === null || fixed > used ? null : used - fixed,
+      tokens: used === undefined || fileChars === null || fixed > used ? null : used - fixed,
       entries: [],
     },
     {
