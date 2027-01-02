@@ -239,6 +239,25 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(JSON.stringify(config)).not.toContain("clientSecretFile");
   });
 
+  it.each([
+    [{ agentFilter: ["ops", "main"] }, "agents: ops, main"],
+    [{ sessionFilter: ["qqbot:group"] }, "sessions: qqbot:group"],
+    [{ agentFilter: ["ops"], sessionFilter: ["group"] }, "agents: ops; sessions: group"],
+  ])("explains why approvals limited by %j are off", (filters, limits) => {
+    const reason = `Approvals for channels.qqbot were limited to ${limits}. QQBot 2.0 can't keep that limit, so they're off. Anyone you add can approve for all agents and sessions. `;
+    const execApprovals = { approvers: ["M9"], ...filters };
+    for (const allowFrom of [["M9"], []]) {
+      const { changes, qqbot } = migrateChannel({ allowFrom, execApprovals });
+      expect(qqbot.allowFrom).toEqual(locked);
+      expect(changes.filter((change) => change.startsWith(reason))).toHaveLength(1);
+      const off = migrateChannel({
+        allowFrom,
+        execApprovals: { ...execApprovals, enabled: false },
+      });
+      expect(off.changes.join()).not.toContain("were limited to");
+    }
+  });
+
   it("intersects normalized approvers with each account's chat access", () => {
     const { config, qqbot } = migrateChannel({
       allowFrom: ["chat-admin", "qqbot:shared-admin"],
