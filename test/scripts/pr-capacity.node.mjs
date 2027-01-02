@@ -4938,16 +4938,24 @@ describe("protected contributor capacity", () => {
     });
   }
 
-  for (const merge of [false, true]) {
+  for (const merge of [false, "gate", "unrelated"]) {
     it(`admits from both required main head statuses with merge results=${merge}`, async () => {
       const h = harness(inventory(21, 1));
       const handoff = h.state.get(1);
       if (merge) {
         handoff.mergeResults.runs.push(
-          workflowCheck(handoff, { merge: true, name: "openclaw/ci-gate" }),
+          workflowCheck(handoff, {
+            merge: true,
+            name: merge === "gate" ? "openclaw/ci-gate" : "independent-merge-check",
+          }),
         );
       }
       assert.equal((await h.read()).status, "admit");
+      if (merge === "unrelated") {
+        handoff.runs[0].conclusion = "failure";
+        assert.equal((await h.read()).status, "restrict");
+        handoff.runs[0].conclusion = "success";
+      }
       const status = handoff.statuses.find(
         (item) => item.context === "openclaw/schema-floor-review",
       );
@@ -5206,6 +5214,7 @@ describe("protected contributor capacity", () => {
     "merge-status",
     "security-status",
     "required-head-status",
+    "schema-status",
   ]) {
     it(`restarts protected priority after required ${kind} recovery without a new review`, async () => {
       const h = harness(inventory(31, 11));
@@ -5224,6 +5233,13 @@ describe("protected contributor capacity", () => {
         status.created_at = status.updated_at = original;
       });
       let check = s.runs[0];
+      if (kind === "schema-status") {
+        s.statuses.sort(
+          (a, b) =>
+            Number(b.context === "openclaw/schema-floor-review") -
+            Number(a.context === "openclaw/schema-floor-review"),
+        );
+      }
       let statuses = s.statuses;
       if (kind === "required-head-status") {
         s.pr.base.ref = "release";
@@ -5292,29 +5308,60 @@ describe("protected contributor capacity", () => {
         run.updated_at = original;
         statuses.pop();
       }
-      if (kind === "security-status" || kind === "required-head-status") {
+      const combinedRefresh =
+        kind === "schema-status"
+          ? {
+              ...statuses.find((status) => status.context === "openclaw/ci-gate"),
+              id: 7999,
+              created_at: resumed,
+            }
+          : undefined;
+      if (combinedRefresh) {
+        statuses.push(combinedRefresh);
+      }
+      if (["security-status", "required-head-status", "schema-status"].includes(kind)) {
+        const initialization =
+          kind === "schema-status"
+            ? "Security review has not completed"
+            : "CI and security review have not completed";
         const refresh = {
           ...statuses[0],
           id: 8001,
           state: "pending",
-          description: "PR #11: CI and security review have not completed",
+          description: `PR #11: ${initialization}`,
           created_at: stopped,
         };
         statuses.push({
           ...refresh,
           id: 8000,
-          description: "PR #11: Review scheduled; CI and security review have not completed",
+          description:
+            kind === "schema-status"
+              ? `PR #11: ${initialization}`
+              : "PR #11: Review scheduled; CI and security review have not completed",
         });
         assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         statuses.push(refresh);
         assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         statuses.push({ ...statuses[0], id: 8002, created_at: resumed });
-        assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        const refreshed = await h.read();
+        assert.deepEqual(
+          refreshed.protectedNumbers,
+          [11, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+          JSON.stringify(refreshed),
+        );
         for (const invalidRefresh of [
           { creator: { id: author.id } },
           { description: "PR #999: CI and security review have not completed" },
           { description: "PR #11: Waiting for CI; review updates automatically" },
           { state: "failure" },
+          ...(kind === "schema-status"
+            ? [
+                {
+                  state: "success",
+                  description: "PR #11: Another maintainer approved the schema change",
+                },
+              ]
+            : []),
           { created_at: "invalid" },
           { created_at: new Date(NOW + 1000).toISOString() },
         ]) {
@@ -5363,6 +5410,9 @@ describe("protected contributor capacity", () => {
         });
         assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
         statuses.push({ ...statuses[0], id: 9003, created_at: "2026-12-23T00:00:00Z" });
+        if (combinedRefresh) {
+          combinedRefresh.created_at = "2026-12-23T00:00:00Z";
+        }
         assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
       }
       h.state.get(1).pr.state = "closed";

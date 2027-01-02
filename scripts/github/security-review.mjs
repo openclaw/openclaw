@@ -343,6 +343,7 @@ async function ciState(review, includeFloor) {
     let passed;
     let checkSuiteId;
     let floorJobs = includeFloor ? undefined : [];
+    let floorConclusion = run.conclusion;
     try {
       let gateJobs;
       let attemptRun = run;
@@ -444,6 +445,7 @@ async function ciState(review, includeFloor) {
             gateJobs = matching;
           } else {
             floorJobs = matching;
+            floorConclusion = attemptRun.conclusion;
           }
         }
         if (gateJobs !== undefined && floorJobs !== undefined) {
@@ -513,7 +515,7 @@ async function ciState(review, includeFloor) {
     }
     return {
       state: passed ? "success" : "failure",
-      conclusion: current.conclusion,
+      conclusion: floorConclusion,
       url: current.html_url,
       floorJobs,
     };

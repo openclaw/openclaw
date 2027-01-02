@@ -2817,19 +2817,49 @@ describe("combined security review entry point", () => {
     },
   );
 
-  it.each([
-    { gateAttempt: 1, floorAttempt: 1 },
-    { gateAttempt: 1, floorAttempt: 2 },
-    { gateAttempt: 2, floorAttempt: 1 },
-    { gateAttempt: 3, floorAttempt: 1 },
-  ])(
-    "retains independent gate attempt $gateAttempt and schema attempt $floorAttempt",
-    ({ gateAttempt, floorAttempt }) => {
+  it.each(
+    [
+      { gateAttempt: 1, floorAttempt: 1 },
+      { gateAttempt: 1, floorAttempt: 2 },
+      { gateAttempt: 2, floorAttempt: 1 },
+      { gateAttempt: 3, floorAttempt: 1 },
+      { gateAttempt: 2, floorAttempt: 1, skipped: true, latest: "cancelled" },
+      { gateAttempt: 2, floorAttempt: 1, skipped: true, latest: "failure" },
+      {
+        gateAttempt: 2,
+        floorAttempt: 1,
+        skipped: true,
+        original: "cancelled",
+        expected: "failure",
+      },
+      {
+        gateAttempt: 2,
+        floorAttempt: 1,
+        skipped: true,
+        original: "timed_out",
+        expected: "failure",
+      },
+    ].map((item) =>
+      Object.assign(
+        {
+          skipped: false,
+          latest: "success",
+          original: "success",
+          expected: "success",
+        },
+        item,
+      ),
+    ),
+  )(
+    "retains gate $gateAttempt and schema $floorAttempt: skipped=$skipped, latest=$latest, original=$original",
+    ({ gateAttempt, floorAttempt, skipped, latest, original, expected }) => {
       const routes: Record<string, unknown> = {};
+      const schemaJob = skipped ? { ...floorJob, conclusion: "skipped", steps: [] } : passedJob;
+      const comments = skipped ? [floorNotice, floorApproval] : [];
       for (const attempt of [1, 2, 3]) {
         const selected = [
           { ...gate, id: 1051, run_attempt: attempt },
-          { ...passedJob, id: 1061, run_attempt: attempt },
+          { ...schemaJob, id: 1061, run_attempt: attempt },
         ].filter((job) =>
           job.name === gate.name ? attempt === gateAttempt : attempt === floorAttempt,
         );
@@ -2838,6 +2868,7 @@ describe("combined security review entry point", () => {
           id: 100 + attempt,
           name: "seal_release_child_evidence",
           run_attempt: attempt,
+          conclusion: attempt === 3 ? latest : original,
         });
         routes[`GET ${actions}/runs/10/attempts/${attempt}/jobs`] = {
           total_count: selected.length,
@@ -2845,18 +2876,23 @@ describe("combined security review entry point", () => {
         };
         routes[`GET ${actions}/runs/10/attempts/${attempt}`] = {
           ...run,
-          conclusion: "success",
+          conclusion: attempt === 3 ? latest : original,
           run_attempt: attempt,
         };
       }
       const floorCheck = {
         ...check,
         id: 61,
-        name: passedJob.name,
-        url: passedJob.check_run_url,
+        name: schemaJob.name,
+        url: schemaJob.check_run_url,
+        conclusion: schemaJob.conclusion,
       };
       routes["GET /repos/openclaw/openclaw/check-runs/61"] = floorCheck;
-      expectFloor({ ci: { run_attempt: 3 }, routes }, "success", "success");
+      expectFloor(
+        { ci: { run_attempt: 3, conclusion: latest }, routes, comments },
+        expected,
+        expected,
+      );
       for (const invalid of [
         { head_sha: "c".repeat(40) },
         { check_suite: { id: 999 } },
@@ -2867,12 +2903,17 @@ describe("combined security review entry point", () => {
       ]) {
         const checkPath = "GET /repos/openclaw/openclaw/check-runs/61";
         const result = floorReview({
-          ci: { run_attempt: 3 },
+          ci: { run_attempt: 3, conclusion: latest },
+          comments,
           routes: { ...routes, [checkPath]: { ...floorCheck, ...invalid } },
         });
         expect(result.result.combined).not.toContain("success");
       }
-      expectFloor({ ci: { run_attempt: 3 }, routes }, "success", "success");
+      expectFloor(
+        { ci: { run_attempt: 3, conclusion: latest }, routes, comments },
+        expected,
+        expected,
+      );
     },
   );
 

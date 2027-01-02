@@ -645,21 +645,25 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
     typeof left === "string" &&
     typeof right === "string" &&
     left.toLowerCase() === right.toLowerCase();
+  const headContractFor = (context) =>
+    Object.values(securityReviewContracts).find(
+      (contract) => contract.commentMarker && sameStatusContext(contract.context, context),
+    );
   const statusSince = (results, context) => {
+    const headContract = headContractFor(context);
+    const combined = sameStatusContext(context, gate.name);
     const history = results.filter((status) => sameStatusContext(status.context, context));
     if (history.some((status) => !Number.isSafeInteger(status.id) || status.id <= 0)) {
       return 0;
     }
     let since = 0;
+    let decision;
     for (const result of history.toSorted((a, b) => b.id - a.id)) {
       const at = time(result.created_at);
       if (
         !at ||
         at > now ||
-        ((sameStatusContext(context, gate.name) ||
-          Object.values(securityReviewContracts).some(
-            (contract) => contract.commentMarker && sameStatusContext(contract.context, context),
-          )) &&
+        ((combined || headContract) &&
           (result.creator?.id !== GITHUB_ACTIONS_BOT ||
             !result.description?.startsWith(`PR #${snapshot.pr.number}:`)))
       ) {
@@ -667,17 +671,29 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
       }
       if (
         since &&
-        sameStatusContext(context, gate.name) &&
         result.state === "pending" &&
-        [
-          `PR #${snapshot.pr.number}: CI and security review have not completed`,
-          `PR #${snapshot.pr.number}: Review scheduled; CI and security review have not completed`,
-        ].includes(result.description)
+        ((combined &&
+          [
+            `PR #${snapshot.pr.number}: CI and security review have not completed`,
+            `PR #${snapshot.pr.number}: Review scheduled; CI and security review have not completed`,
+          ].includes(result.description)) ||
+          (headContract &&
+            result.description === `PR #${snapshot.pr.number}: Security review has not completed`))
       ) {
         continue;
       }
       if (result.state !== "success") {
         break;
+      }
+      if (headContract) {
+        const currentDecision = securityReviewDecision(
+          headContract,
+          result.description.slice(`PR #${snapshot.pr.number}: `.length),
+        );
+        if (!currentDecision || (decision && decision !== currentDecision)) {
+          break;
+        }
+        decision = currentDecision;
       }
       since = since ? Math.min(since, at) : at;
     }
@@ -751,11 +767,13 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
   }
   const useMerge = merge.runs.length > 0 || merge.statuses.length > 0;
   for (const requirement of snapshot.requiredChecks) {
-    const headContract = Object.values(securityReviewContracts).find(
-      (contract) =>
-        contract.commentMarker && sameStatusContext(contract.context, requirement.context),
-    );
-    const useRequiredMerge = useMerge && !headContract;
+    const headContract = headContractFor(requirement.context);
+    const useRequiredMerge =
+      useMerge &&
+      !headContract &&
+      (!sameStatusContext(requirement.context, gate.name) ||
+        merge.runs.some((check) => sameStatusContext(check.name, requirement.context)) ||
+        merge.statuses.some((status) => sameStatusContext(status.context, requirement.context)));
     const checks = useRequiredMerge
       ? merge.runs.filter(
           (check) => check.name === requirement.context && check.head_sha === merge.sha,
