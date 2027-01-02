@@ -24,7 +24,7 @@ import { resolveFixturePath } from "./fixture-path.mts";
 import { createMeasurementOutput, measurementFailed } from "./sandbox-podman-measure.mjs";
 
 const program = "sandbox-template-git-refresh-measure";
-const usage = `Usage: bun --no-install scripts/perf/sandbox-template-git-refresh-measure.mjs
+const usageText = `Usage: bun --no-install scripts/perf/sandbox-template-git-refresh-measure.mjs
   --fixture <synthetic repository> --root <empty scratch dir> --output <new results dir>
   [--lock-change] [--database-gib <whole GiB>]
 
@@ -43,7 +43,7 @@ const emit = (row) => writeSample(encode(row) + "\n");
 const tracked = "src/group-100/file-10000.txt";
 const dependency = "synthetic retained dependency\n";
 
-function options() {
+function parseOptions() {
   const { values } = parseArgs({
     options: {
       fixture: { type: "string" },
@@ -55,11 +55,11 @@ function options() {
     },
   });
   if (values.help) {
-    console.log(usage);
+    console.log(usageText);
     return null;
   }
   assert(process.platform === "linux", "Git refresh measurement needs Linux with Btrfs");
-  assert(values.fixture && values.root && values.output, usage);
+  assert(values.fixture && values.root && values.output, usageText);
   const resolve = (value) =>
     resolveFixturePath(isAbsolute(value) ? value : process.cwd() + sep + value);
   const fixture = resolve(values.fixture),
@@ -225,11 +225,11 @@ function nativeTools(home, metrics) {
     );
   const read = async (dir, ...args) => (await git(dir, args)).stdout.toString().trim();
   const info = async (...argv) => (await command(argv)).stdout.toString().trim();
-  async function measure(arm, phase, run) {
+  async function measure(arm, phase, operation) {
     const beforeUser = user,
       beforeSystem = system,
       started = performance.now();
-    const result = await run();
+    const result = await operation();
     const row = {
       arm,
       phase,
@@ -525,7 +525,7 @@ async function run({ fixture, root, output, lockChange, gib }) {
 }
 
 try {
-  const args = options();
+  const args = parseOptions();
   if (args) {
     for (const [signal, status] of [
       ["SIGINT", 130],
