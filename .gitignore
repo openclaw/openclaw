@@ -200,6 +200,7 @@ ui/src/ui/__screenshots__
 ui/src/ui/views/__screenshots__
 ui/.vitest-attachments
 ui/.vitest/
+ui/src/components/.vitest/ocf551/
 
 # Generated docs baseline artifacts (locally generated, only drift detectors tracked)
 docs/.generated/*.json
