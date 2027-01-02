@@ -888,6 +888,49 @@ describe("PR failure reporting", () => {
     },
   );
 
+  it.each([true, false])(
+    "uses only the tested merge base for attribution without admitting push evidence (selected=%s)",
+    async (selected) => {
+      const mergeSha = "d".repeat(40);
+      const pushed = { ...mainRun, id: 201, event: "push", head_sha: baseSha };
+      const stale = { ...mainRun, conclusion: "success" };
+      const api = mockApi(
+        {
+          "/actions/runs/100": prRun,
+          "/actions/runs/100/attempts/1/jobs": { total_count: 1, jobs: [typeJob] },
+          [`/git/commits/${mergeSha}`]: {
+            sha: mergeSha,
+            parents: [{ sha: baseSha }, { sha: headSha }],
+          },
+          "/actions/runs/200/attempts/1/jobs": {
+            total_count: 1,
+            jobs: [{ ...typeJob, id: 20, run_id: 200, conclusion: "success" }],
+          },
+          "/actions/runs/201/attempts/1/jobs": {
+            total_count: 1,
+            jobs: [
+              { ...typeJob, id: 21, run_id: 201, conclusion: selected ? "failure" : "skipped" },
+            ],
+          },
+          "/actions/jobs/10/logs": typeReport(),
+          "/actions/jobs/21/logs": typeReport(),
+        },
+        (url) =>
+          Response.json({
+            workflow_runs: url.searchParams.get("head_sha") === baseSha ? [pushed] : [stale],
+          }),
+      );
+      const result = await runReport({ mergeSha });
+      expect(result).toMatchObject({ knownMainRed: false, failureJobId: "10" });
+      expect(result.failures[0]).toMatchObject(
+        selected
+          ? { class: "pre-existing", mainRunId: 201, mainJobId: 21 }
+          : { class: "unknown", reason: expect.stringContaining("No comparable exact-base") },
+      );
+      expect(api.mock.calls.some(([url]) => url.includes("/runs/200/"))).toBe(false);
+    },
+  );
+
   it("uses complete successful prerequisite results without enumerating jobs", async () => {
     const api = fixture([reportJob(1, "checks-ui")]);
     const result = await runReport({

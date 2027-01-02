@@ -115,12 +115,12 @@ async function compareSelectedScope(api, job, mainJob) {
   return current !== null && previous !== null ? current === previous : null;
 }
 
-function scheduledRun(run, repository) {
+function mainRun(run, repository, event) {
   return (
     Number.isSafeInteger(run?.id) &&
     Number.isSafeInteger(run.run_attempt) &&
     run.run_attempt > 0 &&
-    run.event === "schedule" &&
+    run.event === event &&
     run.path === ".github/workflows/ci.yml" &&
     run.head_branch === "main" &&
     SHA.test(run.head_sha) &&
@@ -138,7 +138,7 @@ async function latestMainRuns(api, repository) {
     throw new Error("Missing scheduled CI inventory");
   }
   const runs = result.workflow_runs.toSorted((a, b) => b.run_number - a.run_number);
-  if (runs.some((run) => !scheduledRun(run, repository))) {
+  if (runs.some((run) => !mainRun(run, repository, "schedule"))) {
     throw new Error("Untrusted scheduled CI inventory");
   }
   return runs;
@@ -220,12 +220,61 @@ export function createMainCiEvidence(options) {
   };
 }
 
+// Only the informational report may compare push jobs. Gate evidence stays scheduled-only.
+async function exactBaseRuns(api, { repository, mergeSha, headSha }) {
+  if (!SHA.test(mergeSha)) {
+    return [];
+  }
+  const commit = await api(`/git/commits/${mergeSha}`);
+  const base = commit.parents?.[0]?.sha;
+  if (
+    commit.sha !== mergeSha ||
+    commit.parents?.length !== 2 ||
+    commit.parents[1]?.sha !== headSha ||
+    !SHA.test(base)
+  ) {
+    return [];
+  }
+  const { workflow_runs: runs } = await api(
+    `/actions/workflows/ci.yml/runs?head_sha=${base}&branch=main&status=completed&per_page=100`,
+  );
+  const latest = new Map();
+  for (const run of runs.toSorted((a, b) => b.run_number - a.run_number)) {
+    if (
+      run.head_sha === base &&
+      ["push", "schedule"].includes(run.event) &&
+      mainRun(run, repository, run.event) &&
+      !latest.has(run.event)
+    ) {
+      latest.set(run.event, run);
+    }
+  }
+  return [...latest.values()];
+}
+
 export function createMainFailureClassifier(options, mainEvidence = createMainCiEvidence(options)) {
   const { api } = mainEvidence;
   let evidence;
-  const baseline = async () => {
+  const baseline = async (name) => {
     let run;
     try {
+      if (options.mergeSha !== undefined) {
+        evidence ??= exactBaseRuns(api, options);
+        for (const candidate of await evidence) {
+          const jobs = await mainEvidence.jobs(candidate);
+          if (
+            jobs.some(
+              (job) =>
+                job.name === name &&
+                job.status === "completed" &&
+                ["success", "failure", "timed_out"].includes(job.conclusion),
+            )
+          ) {
+            return { run: candidate, jobs };
+          }
+        }
+        return { reason: "No comparable exact-base main CI job" };
+      }
       [run] = await mainEvidence.runs();
       if (!run) {
         return { reason: "No completed scheduled main CI run" };
@@ -238,8 +287,7 @@ export function createMainFailureClassifier(options, mainEvidence = createMainCi
   const mainSignatures = new Map();
   return {
     async classifyJob(job) {
-      evidence ??= baseline();
-      const main = await evidence;
+      const main = await baseline(job.name);
       const result = {
         job: job.name,
         conclusion: job.conclusion,
