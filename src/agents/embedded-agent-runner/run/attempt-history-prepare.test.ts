@@ -21,6 +21,7 @@ import { boundContextEngineAssembly } from "../../../context-engine/bounded-cont
 import { LegacyContextEngine } from "../../../context-engine/legacy.js";
 import * as engineRegistry from "../../../context-engine/registry.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import {
   freezeJsonSnapshot,
   isDeeplyFrozenPlainData,
@@ -44,6 +45,7 @@ import { SettingsManager } from "../../sessions/settings-manager.js";
 import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
+import * as capabilities from "../context-engine-capabilities.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
@@ -118,6 +120,7 @@ vi.mock("../replay-history.js", async (importOriginal) => {
 });
 
 function createFixture() {
+  const controller = new AbortController();
   const messages: AgentMessage[] = [{ role: "user", content: "Continue", timestamp: 1 }];
   const agent = { state: { messages } };
   const entry: SessionEntry = {
@@ -134,6 +137,7 @@ function createFixture() {
     },
   };
   const input = {
+    runAbortController: controller,
     attempt: {
       model: { api: "test", id: "test-model" },
       modelId: "test-model",
@@ -169,7 +173,6 @@ function createFixture() {
       prepStages: createStageTimingTracker(() => 0),
     },
   } as Parameters<typeof prepareEmbeddedAttemptHistory>[0];
-  const controller = new AbortController();
   const assertActive = () => controller.signal.throwIfAborted();
   mocks.readEntry.mockResolvedValue(entry);
   const summaries = [
@@ -1329,6 +1332,58 @@ async function checkRetryHistory(requested: boolean) {
   expect(runtimeContext).not.toHaveProperty("rewriteTranscriptEntries");
 }
 it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);
+
+it("stops before the first prompt reader when the runner cancels a scheduled handoff", async () => {
+  const { input, controller, assertActive } = retryFixture();
+  input.attempt.runId = "scheduled";
+  input.attempt.prompt = "Import finished";
+  input.attempt.abortSignal = new AbortController().signal;
+  const assemble = vi.fn<ContextEngine["assemble"]>();
+  input.activeContextEngine = createContextEngine({ assemble });
+  const reason = new Error("runner closed");
+  const preparation = withScheduledNoticePrompt(
+    input.attempt.runId,
+    async (_, signal) => {
+      controller.abort(reason);
+      signal?.throwIfAborted();
+    },
+    () => prepareEmbeddedAttemptHistory(input, assertActive),
+  );
+  await expect(preparation).rejects.toBe(reason);
+  expect(assemble).not.toHaveBeenCalled();
+});
+
+it("cancels a pending history summary when the runner stops before the caller", async () => {
+  const { input, controller, assertActive } = retryFixture();
+  input.attempt.abortSignal = new AbortController().signal;
+  const started = createDeferred<AbortSignal | undefined>();
+  const pending = createDeferred<never>();
+  using host = vi.spyOn(capabilities, "resolveContextEngineCapabilities");
+  host.mockReturnValue({
+    llm: {
+      complete({ signal }) {
+        started.resolve(signal);
+        return pending.promise;
+      },
+    },
+  });
+  input.activeContextEngine = createContextEngine({
+    async assemble({ runtimeContext, messages }) {
+      assert(runtimeContext?.llm);
+      await runtimeContext.llm.complete({ messages: [{ role: "user", content: "Summarize" }] });
+      return { messages, estimatedTokens: 0 };
+    },
+  });
+  const preparation = prepareEmbeddedAttemptHistory(input, assertActive);
+  const signal = await awaitGateBeforeSettlement(started.promise, preparation, "summary missing");
+  const reason = new Error("outer scope closed");
+  controller.abort(reason);
+  const providerReason = signal?.reason;
+  pending.reject(reason);
+  await expect(preparation).rejects.toBe(reason);
+  expect(input.attempt.abortSignal.aborted).toBe(false);
+  expect(providerReason).toBe(reason);
+});
 
 it.each([
   { limit: 1, windowed: true },

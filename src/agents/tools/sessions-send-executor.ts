@@ -569,6 +569,7 @@ export async function executeSessionsSend(
           sourcePermissionPolicy: opts?.sessionPermissionPolicy,
           sourceExecOverrides: opts?.execOverrides,
           expectTask: opts?.expectTargetTask,
+          oneWay: timeoutSeconds === 0,
           source,
           target: targetEndpoint(),
           addressedJob,

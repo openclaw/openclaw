@@ -68,11 +68,11 @@ function configWithModelAlias(alias: string, agentId?: string): OpenClawConfig {
   };
 }
 
-function createAliasIndex(): ModelAliasIndex {
-  const alias = { alias: "fable", ref: modelRef };
+function createAliasIndex(name = "fable"): ModelAliasIndex {
+  const alias = { alias: name, ref: modelRef };
   return {
-    byAlias: new Map([["fable", alias]]),
-    byKey: new Map([["anthropic/claude-opus-4-6", ["fable"]]]),
+    byAlias: new Map([[name, alias]]),
+    byKey: new Map([["anthropic/claude-opus-4-6", [name]]]),
   };
 }
 
@@ -91,6 +91,7 @@ async function resolveModelDirective(params: {
   suppressed?: boolean;
   sessionEntry?: ReturnType<typeof createSessionEntry>;
   cfg?: OpenClawConfig;
+  indexedAlias?: string;
   surface?: string;
   agentCfg?: Parameters<typeof resolveReplyDirectives>[0]["agentCfg"];
   opts?: Parameters<typeof resolveReplyDirectives>[0]["opts"];
@@ -174,7 +175,7 @@ async function resolveModelDirective(params: {
           commandAuthorized: authorized,
           defaultProvider: "anthropic",
           defaultModel: "claude-opus-4-6",
-          aliasIndex: createAliasIndex(),
+          aliasIndex: createAliasIndex(params.indexedAlias),
           ...modelRef,
           preparedModelCatalog: preparedDirectiveCatalog,
         }),
@@ -298,6 +299,12 @@ describe("reply directive resolution", () => {
       cfg: configWithModelAlias("localfast", "main"),
       cleaned: "",
       expected: { rawModelDirective: "localfast" },
+    },
+    {
+      body: "/model 数学",
+      indexedAlias: "数学",
+      cleaned: "",
+      expected: { rawModelDirective: "数学", modelDirectiveSource: "model" },
     },
     {
       body: "/default",
