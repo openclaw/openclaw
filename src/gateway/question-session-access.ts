@@ -664,16 +664,19 @@ export function prepareQuestionRequester(
       : undefined;
   const supervisor =
     asker?.status === "ready" ? readHandoverSupervisor(asker.target.entry) : undefined;
-  const route =
-    (source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester) ||
-    (agentId && supervisor ? { agentId, sessionKey: supervisor } : undefined);
-  if (!route) {
+  const routes = [
+    agentId && supervisor ? { agentId, sessionKey: supervisor } : undefined,
+    source?.operationalRunInstance?.instanceId === run.instanceId
+      ? source.questionRequester
+      : undefined,
+  ].filter((route) => route !== undefined);
+  if (!routes.length) {
     return undefined;
   }
   if (observation.keepInRunSession) {
     return () => null;
   }
-  return (viewer) => {
+  const present = (viewer: GatewayClient, route: (typeof routes)[number]) => {
     try {
       const projection = getSessionRowProjection(context);
       const state = projection?.sharingTargetState({
@@ -724,6 +727,8 @@ export function prepareQuestionRequester(
       return null;
     }
   };
+  return (viewer) =>
+    routes.reduce<string | null>((key, route) => key ?? present(viewer, route), null);
 }
 
 export function questionBroadcastOptions(params: {
