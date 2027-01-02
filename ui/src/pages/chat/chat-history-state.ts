@@ -459,6 +459,19 @@ export function getAcceptedChatHistorySession(state: ChatState) {
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
 }
 
+export function getNewerChatHistorySession(
+  state: ChatState,
+  row: ReturnType<typeof getAcceptedChatHistorySession>,
+) {
+  const accepted = getAcceptedChatHistorySession(state);
+  if (!accepted || !row) {
+    return accepted;
+  }
+  const readAt = ({ snapshotAt, updatedAt }: typeof accepted) =>
+    Math.max(snapshotAt ?? 0, updatedAt ?? 0);
+  return readAt(accepted) > readAt(row) ? accepted : undefined;
+}
+
 export function getAcceptedChatRetryTarget(host: ChatState) {
   const session = getAcceptedChatHistorySession(host);
   if (

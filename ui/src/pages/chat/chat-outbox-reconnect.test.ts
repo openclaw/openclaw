@@ -47,6 +47,7 @@ import {
   removeQueuedMessage,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { recordingRunAtClick } from "./chat-recording-run.ts";
 import {
   flushChatQueueForEvent,
   resumeStoredChatOutboxes,
@@ -157,6 +158,35 @@ function syntheticRecording(recordingTarget?: ChatAttachment["recordingTarget"])
   ];
   return { attachments, content };
 }
+
+it("takes a peer recording run from the newer of chat history and the session list", async () => {
+  const history = historyAt("anchor", "original", true)({ sessionKey: "agent:main" });
+  const host = makeAnchoredHost({
+    "chat.history": () => ({
+      ...history,
+      sessionId: "original",
+      sessionInfo: {
+        ...history.sessionInfo,
+        updatedAt: 1,
+        snapshotAt: 20,
+        activeRunIds: ["peer"],
+        status: "running",
+      },
+    }),
+  });
+  await loadChatHistory(host, { deferBranches: true });
+  expect(host.chatRunId).toBeFalsy();
+  const idle = {
+    ...idleChatHistory(host.sessionKey).sessionInfo,
+    sessionId: "original",
+    updatedAt: 10,
+    activeRunIds: [],
+  };
+  host.sessionsResult = sessionsResult([idle]);
+  expect(recordingRunAtClick(host)).toBe("peer");
+  host.sessionsResult = sessionsResult([{ ...idle, updatedAt: 30 }]);
+  expect(recordingRunAtClick(host)).toBeUndefined();
+});
 
 it.each([
   { sessionId: "original", activeRunIds: ["peer"], send: true },

@@ -1,4 +1,4 @@
-import { getAcceptedChatHistorySession } from "./chat-history-state.ts";
+import { getNewerChatHistorySession } from "./chat-history-state.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 
@@ -7,10 +7,7 @@ export function recordingRunAtClick(host: ChatHost) {
     return host.chatRunId;
   }
   const row = chatProviderReviewRow(host);
-  const session =
-    row?.sessionId && row.sessionId === host.currentSessionId
-      ? row
-      : getAcceptedChatHistorySession(host);
-  const ids = session?.activeRunIds;
+  const current = row?.sessionId && row.sessionId === host.currentSessionId ? row : undefined;
+  const ids = (getNewerChatHistorySession(host, current) ?? current)?.activeRunIds;
   return ids?.length === 1 ? ids[0] : undefined;
 }
