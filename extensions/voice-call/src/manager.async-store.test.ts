@@ -459,7 +459,7 @@ it.each(["lost", "late-id", "write-fault", "restored"])(
       onTestFinished(() => restored.stop());
       await restored.initialize(provider, webhook);
       await restored.processEvent(ended);
-      expect(restored.getPendingRecoveries()).toMatchObject([{ callId }]);
+      expect(await restored.getPendingRecoveries()).toMatchObject([{ callId }]);
       expect((await store.read(callId))?.endedAt).toBeUndefined();
       expect(lookup).not.toHaveBeenCalled();
       return;
@@ -471,7 +471,7 @@ it.each(["lost", "late-id", "write-fault", "restored"])(
       expect((await store.read(callId))?.providerCallId).toBeUndefined();
     }
     if (scenario !== "lost") {
-      expect(store.manager.getPendingRecoveries()).toMatchObject([
+      expect(await store.manager.getPendingRecoveries()).toMatchObject([
         { callId, providerCallId: "leg" },
       ]);
       expect(await store.manager.getCallFromMemoryOrStore("leg")).toMatchObject({
@@ -483,7 +483,7 @@ it.each(["lost", "late-id", "write-fault", "restored"])(
     expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
     expect(dial).toHaveBeenCalledOnce();
     await store.manager.processEvent(ended);
-    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
     expect(await store.read(callId)).toMatchObject({
       providerCallId: "leg",
       endReason: "completed",
@@ -517,7 +517,7 @@ it("keeps committed requester snapshots usable when pruning fails before and aft
     providerCallId: "late-leg",
     timestamp: Date.now(),
   });
-  expect(store.manager.getPendingRecoveries()).toEqual([
+  expect(await store.manager.getPendingRecoveries()).toEqual([
     { provider: store.provider.name, callId: "pending", providerCallId: "late-leg" },
   ]);
   await expect(
@@ -528,7 +528,7 @@ it("keeps committed requester snapshots usable when pruning fails before and aft
   expect((await store.read("pending"))?.endedAt).toBeUndefined();
   expect(await store.manager.confirmEnded("pending")).toBe(false);
   expect(await store.manager.confirmEnded("pending", "late-leg")).toBe(true);
-  expect(store.manager.getPendingRecoveries()).toEqual([]);
+  expect(await store.manager.getPendingRecoveries()).toEqual([]);
 });
 
 it.each(["prune", "receipt"] as const)(
@@ -562,7 +562,7 @@ it.each(["prune", "receipt"] as const)(
     expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
     expect((await store.read("held"))?.endReason).toBe("completed");
     expect(updates).toHaveBeenCalledTimes(1);
-    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
     expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
   },
 );
@@ -590,7 +590,7 @@ it.each(["confirmation", "webhook"] as const)(
     await expect(store.manager.processEvent(event)).rejects.toThrow(
       "Synthetic lost event acknowledgement",
     );
-    expect(store.manager.getPendingRecoveries()).toHaveLength(1);
+    expect(await store.manager.getPendingRecoveries()).toHaveLength(1);
     expect(updates).not.toHaveBeenCalled();
     if (retry === "confirmation") {
       expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
@@ -602,12 +602,12 @@ it.each(["confirmation", "webhook"] as const)(
     expect(updates).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ state: "busy", endedAt: event.timestamp }),
     );
-    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
     expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
   },
 );
 
-it.each(["webhook", "confirmation"] as const)(
+it.each(["webhook", "confirmation", "status", "local"] as const)(
   "reconciles a committed late ID before %s",
   async (retry) => {
     const store = await createDelayedStore({
@@ -635,15 +635,32 @@ it.each(["webhook", "confirmation"] as const)(
       "Synthetic lost event acknowledgement",
     );
     expect(await store.read("held")).toMatchObject({ providerCallId: "real-leg" });
+    if (retry === "status" || retry === "local") {
+      if (retry === "status") {
+        expect(await store.manager.getPendingRecoveries()).toMatchObject([
+          { callId: "held", providerCallId: "real-leg" },
+        ]);
+      }
+      expect(await store.manager.getCallFromMemoryOrStore("held")).toMatchObject({
+        providerCallId: "real-leg",
+      });
+      expect(await store.manager.getCallFromMemoryOrStore("real-leg")).toMatchObject({
+        callId: "held",
+      });
+      expect(await store.manager.confirmEnded("held")).toBe(false);
+      expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+    }
     if (retry === "webhook") {
       await store.manager.processEvent({ ...event, id: "retry" });
-      expect(store.manager.getPendingRecoveries()).toMatchObject([{ providerCallId: "real-leg" }]);
+      expect(await store.manager.getPendingRecoveries()).toMatchObject([
+        { providerCallId: "real-leg" },
+      ]);
       expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
       expect(await store.manager.confirmEnded("held")).toBe(false);
     }
     expect(await store.manager.confirmEnded("held", "real-leg")).toBe(true);
     expect(await store.manager.confirmEnded("held", "real-leg")).toBe(false);
-    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
   },
 );
 
@@ -706,11 +723,11 @@ it.each([
     expect(lookup).not.toHaveBeenCalled();
     expect(store.provider.hangupCalls).toHaveLength(0);
     expect((await store.read("held"))?.endedAt).toBeUndefined();
-    expect(store.manager.getPendingRecoveries()).toEqual([
+    expect(await store.manager.getPendingRecoveries()).toEqual([
       { provider, callId: "held", providerCallId: "sid" },
     ]);
     expect(await store.manager.confirmEnded("held", "sid")).toBe(true);
-    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
   },
 );
 it.each([
@@ -748,12 +765,12 @@ it.each([
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
   expect(await store.manager.confirmEnded("held")).toBe(false);
   expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
-  expect(store.manager.getPendingRecoveries()).toStrictEqual([
+  expect(await store.manager.getPendingRecoveries()).toStrictEqual([
     { callId: "held", provider: store.provider.name, providerCallId: "leg" },
   ]);
   expect((await store.read("held"))?.endedAt).toBeUndefined();
   expect(await store.manager.confirmEnded("held", "leg")).toBe(true);
-  expect(store.manager.getPendingRecoveries()).toEqual([]);
+  expect(await store.manager.getPendingRecoveries()).toEqual([]);
   expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
   expect((await store.read("held"))?.endReason).toBe("failed");
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
@@ -778,7 +795,7 @@ it.each(["busy", "no-answer", "failed"])(
       ),
     );
     expect((await store.read("held"))?.endReason).toBe(status);
-    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
   },
 );
 
@@ -806,7 +823,7 @@ it("holds an unbound dial past local deadlines until an operator confirms it end
   });
   await store.initialize();
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
-  expect(store.manager.getPendingRecoveries()).toStrictEqual([
+  expect(await store.manager.getPendingRecoveries()).toStrictEqual([
     { callId: "unsubmitted", provider: store.provider.name, providerCallId: undefined },
   ]);
   expect(await store.manager.confirmEnded("unsubmitted")).toBe(true);

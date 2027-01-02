@@ -33,6 +33,7 @@ import {
   canOpenCallRecordStore,
   findCallInStore,
   getCallHistoryFromStore,
+  MAX_CALL_RECORD_EVENTS,
   loadActiveCallsFromStore,
   persistCallRecord,
 } from "./manager/store.js";
@@ -798,7 +799,40 @@ export class CallManager {
     });
   }
 
-  getPendingRecoveries() {
+  async getPendingRecoveries() {
+    await this.refreshHeldCarrierIds();
+    return this.pendingRecoveries();
+  }
+
+  private async refreshHeldCarrierIds() {
+    if (![...this.pendingCallAdmissions.values()].some((call) => call && !call.providerCallId)) {
+      return;
+    }
+    await this.runOperation(() =>
+      this.mutationQueue.enqueue("state", async () => {
+        const missing = [...this.pendingCallAdmissions.values()].filter(
+          (call): call is CallRecord => Boolean(call && !call.providerCallId),
+        );
+        if (!missing.length) {
+          return;
+        }
+        const history = await getCallHistoryFromStore(
+          this.storePath,
+          MAX_CALL_RECORD_EVENTS,
+          this.stateRuntime,
+        );
+        const latest = new Map(history.map((call) => [call.callId, call]));
+        for (const held of missing) {
+          const saved = latest.get(held.callId);
+          if (saved?.providerCallId && this.pendingCallAdmissions.get(held.callId) === held) {
+            reconcileHeldIdentity(held, saved);
+          }
+        }
+      }),
+    );
+  }
+
+  private pendingRecoveries() {
     return Array.from(this.pendingCallAdmissions.values())
       .filter((call) => call !== null)
       .map(({ callId, provider, providerCallId }) => ({
@@ -817,6 +851,7 @@ export class CallManager {
     if (active) {
       return active;
     }
+    await this.refreshHeldCarrierIds();
     const held = this.pendingCallAdmissions.get(callId);
     if (held) {
       return held;

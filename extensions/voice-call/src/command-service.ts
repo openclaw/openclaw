@@ -222,7 +222,7 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
     async status(callId?: string) {
       const rt = await ensureRuntime();
       if (!callId) {
-        const pendingRecovery = rt.manager.getPendingRecoveries();
+        const pendingRecovery = await rt.manager.getPendingRecoveries();
         return {
           found: true,
           calls: rt.manager.getActiveCalls().map(toVoiceCallStatus),
@@ -233,7 +233,9 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       if (!call) {
         return { found: false };
       }
-      const held = rt.manager.getPendingRecoveries().find((leg) => leg.callId === call.callId);
+      const held = (await rt.manager.getPendingRecoveries()).find(
+        (leg) => leg.callId === call.callId,
+      );
       return {
         found: true,
         call: held
