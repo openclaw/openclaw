@@ -6,6 +6,7 @@ export type IMessagePrivateApiStatus = {
   cliCapabilities?: {
     sendRichSupportsAttachment?: boolean;
     pollSendSupportsNoComment?: boolean;
+    pollSendReturnsPollGuid?: boolean;
   };
   statusMessage?: string;
   error?: string;

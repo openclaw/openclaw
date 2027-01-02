@@ -94,7 +94,7 @@ All actions are enabled by default; use `channels.imessage.actions` to turn indi
   <Accordion title="Approval polls and reactions">
     With `approvals.exec.enabled` or `approvals.plugin.enabled` set to `true`, approval requests appear in iMessage. You can answer in three ways:
 
-    - **Poll:** a Messages poll with one option per allowed decision. This needs poll support in the bridge, a recent `imsg` with `poll send --no-comment`, and `channels.imessage.actions.polls` not set to `false`.
+    - **Poll:** a Messages poll with one option per allowed decision. This needs poll support in the bridge, an `imsg` 0.15.6 or newer bridge (older bridges can report the wrong message ID for a poll), and `channels.imessage.actions.polls` not set to `false`.
     - **Tapback:** when no poll is sent, `👍` (Like) means `allow-once` and `👎` (Dislike) means `deny`.
     - **Text:** `/approve <id> <decision>`, including `allow-always` when the request permits it.
 
@@ -106,7 +106,8 @@ All actions are enabled by default; use `channels.imessage.actions` to turn indi
     - Polls and tapbacks ignore `reactionNotifications`, `dmPolicy`, and `groupAllowFrom`. Only the approver list counts.
     </Warning>
 
-    - Your own tapback from another Apple device counts when your handle is an approver.
+    - Your own tapback or poll vote from another Apple device counts as the account it was sent from, including in a direct chat with someone else. That account must be an approver. If OpenClaw cannot confirm which of your accounts sent it, the approval stays pending. Settle it on the Gateway with `openclaw approvals resolve <id> allow-once` (or `deny`). Recovering your own tapback from history after live delivery missed it needs `imsg` 0.14.0 or newer.
+    - The `react` and `poll-vote` actions refuse approval prompts, so an agent that shares your Apple account cannot approve its own request with them.
     - Group chats get approval prompts only when approvers are configured.
     - Requests forwarded with `approvals.exec.mode: "targets"` (or the target half of `"both"`) arrive as text, not as a poll.
     - A Gateway restart ends pending approvals. Request a new one.

@@ -20,6 +20,7 @@ import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coe
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import { hasExclusiveIMessageLocalDatabase, resolveIMessageAccount } from "./accounts.js";
 import { IMESSAGE_ACTION_NAMES, IMESSAGE_ACTIONS } from "./actions-contract.js";
+import { assertNotIMessageApprovalPrompt } from "./approval-prompt-guard.js";
 import { chatContextFromIMessageTarget } from "./chat-context.js";
 import { DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS } from "./constants.js";
 import { resolveAuthorizedIMessageActionReference } from "./message-action-reference.js";
@@ -441,6 +442,7 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       }
       const partIndex = readNonNegativeIntegerParam(params, "partIndex");
       const reference = await messageReference();
+      await assertNotIMessageApprovalPrompt(action, reference.messageId);
       const reactionsToSend = remove && !reaction ? TAPBACK_KINDS : reaction ? [reaction] : [];
       for (const kind of reactionsToSend) {
         await runtime.sendReaction({
@@ -695,6 +697,7 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
         );
       }
       const pollReference = await messageReference({ messageId: pollRef });
+      await assertNotIMessageApprovalPrompt(action, pollReference.messageId);
       const result = await runtime.sendPollVote({
         chatGuid: pollReference.chatGuid,
         pollGuid: pollReference.messageId,

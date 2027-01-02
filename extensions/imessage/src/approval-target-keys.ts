@@ -87,17 +87,22 @@ export function buildIMessageApprovalConversationKeyForInbound(
     ...(chatIdToKeyValue(message.chat_id ?? undefined)
       ? { chatId: message.chat_id as number }
       : {}),
-    ...(message.is_group ? {} : { handle: actorHandle }),
+    ...(message.is_group
+      ? {}
+      : {
+          handle:
+            (message.is_from_me === true &&
+              normalizeIMessageHandle(message.chat_identifier ?? "")) ||
+            actorHandle,
+        }),
   };
 }
 
 export function resolveIMessageApprovalControlActor(message: IMessagePayload): string {
   const sender = normalizeIMessageHandle(message.sender ?? "");
   const destination = normalizeIMessageHandle(message.destination_caller_id ?? "");
-  const receivedSenderIsLocalFallback =
-    message.is_from_me !== true && Boolean(sender) && sender === destination;
-  return (
-    (receivedSenderIsLocalFallback ? "" : sender) ||
-    (message.is_from_me === true ? destination : "")
-  );
+  if (message.is_from_me === true) {
+    return destination;
+  }
+  return sender === destination ? "" : sender;
 }

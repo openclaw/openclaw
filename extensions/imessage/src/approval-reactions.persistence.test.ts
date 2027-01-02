@@ -7,6 +7,7 @@ import { loadFreshIMessageReplyCacheForTest } from "./test-support/runtime.js";
 let iMessageApprovalPollTargets: typeof import("./approval-polls.js").iMessageApprovalPollTargets;
 let maybeResolveIMessageApprovalPollVote: typeof import("./approval-polls.js").maybeResolveIMessageApprovalPollVote;
 let listTargets: typeof import("./approval-reaction-poll-targets.js").listPendingIMessageApprovalReactionPollTargets;
+let handleReaction: typeof import("./approval-reactions.js").handleIMessageApprovalReaction;
 let registerTarget: typeof import("./approval-reactions.js").registerIMessageApprovalReactionTarget;
 let lookupTarget: typeof import("./approval-reactions.js").resolveIMessageApprovalReactionTargetWithPersistence;
 let unregisterTarget: typeof import("./approval-reactions.js").unregisterIMessageApprovalReactionTarget;
@@ -22,6 +23,7 @@ async function loadTargets(preservePersistentState = false) {
   ({ listPendingIMessageApprovalReactionPollTargets: listTargets } =
     await import("./approval-reaction-poll-targets.js"));
   ({
+    handleIMessageApprovalReaction: handleReaction,
     registerIMessageApprovalReactionTarget: registerTarget,
     resolveIMessageApprovalReactionTargetWithPersistence: lookupTarget,
     unregisterIMessageApprovalReactionTarget: unregisterTarget,
@@ -113,6 +115,10 @@ it("joins both system-agent target indexes before completion and restores them a
 
     expect(await listAccountTargets()).toMatchObject([identity]);
     expect(await resolveTarget()).toEqual(resolution);
+    const { assertNotIMessageApprovalPrompt } = await import("./approval-prompt-guard.js");
+    await expect(assertNotIMessageApprovalPrompt("react", identity.messageId)).rejects.toThrow(
+      /cannot target an approval prompt/,
+    );
     const deleted = vi.fn();
     const deletion = unregisterTarget(identity).then(deleted);
     expect(await listAccountTargets()).toEqual([]);
@@ -151,6 +157,10 @@ it("resolves a persisted system-agent poll after memory reset without resolving 
   ).resolves.toBe(true);
   await loadTargets(true);
 
+  const { assertNotIMessageApprovalPrompt } = await import("./approval-prompt-guard.js");
+  await expect(assertNotIMessageApprovalPrompt("poll-vote", pollGuid)).rejects.toThrow(
+    /cannot target an approval prompt/,
+  );
   const vote = () =>
     maybeResolveIMessageApprovalPollVote({
       cfg,
@@ -176,6 +186,141 @@ it("resolves a persisted system-agent poll after memory reset without resolving 
   await expect(vote()).resolves.toBe(true);
   expect(gatewayMocks.resolve).toHaveBeenCalledTimes(1);
 });
+
+it("does not settle approvals from polls without a message GUID", async () => {
+  const approver = "+15551230000";
+  const conversation = { chatGuid: "iMessage;-;+15555550123" };
+  const poll = {
+    accountId: "default",
+    conversation,
+    approvalId: "exec-no-guid",
+    approvalKind: "exec" as const,
+    optionDecisions: [["allow", "allow-once"]] as const,
+    expiresAtMs: Date.now() + 60_000,
+  };
+  await expect(iMessageApprovalPollTargets.register(poll)).resolves.toBe(false);
+  await expect(
+    iMessageApprovalPollTargets.register({ ...poll, pollGuid: "approval-poll" }),
+  ).resolves.toBe(true);
+
+  await expect(
+    maybeResolveIMessageApprovalPollVote({
+      cfg: { channels: { imessage: { allowFrom: [approver] } } },
+      accountId: "default",
+      message: pollVote(
+        "other-poll",
+        [{ option_id: "allow", participant: approver, event_type: "selected" }],
+        { sender: approver, chat_guid: conversation.chatGuid, is_group: true },
+      ),
+    }),
+  ).resolves.toBe(true);
+  expect(gatewayMocks.resolve).not.toHaveBeenCalled();
+});
+
+it("guards the update row when a participant adds a choice to an approval poll", async () => {
+  await iMessageApprovalPollTargets.register({
+    accountId: "default",
+    conversation: { chatGuid: "iMessage;-;+15555550123" },
+    pollGuid: "approval-poll",
+    approvalId: "exec-choice",
+    approvalKind: "exec",
+    optionDecisions: [["allow", "allow-once"]],
+    expiresAtMs: Date.now() + 60_000,
+  });
+  const { assertNotIMessageApprovalPrompt } = await import("./approval-prompt-guard.js");
+  for (const [guid, original_guid] of [
+    ["approval-update", "p:0/approval-poll"],
+    ["ordinary-update", "ordinary-poll"],
+  ]) {
+    await expect(
+      maybeResolveIMessageApprovalPollVote({
+        cfg: {},
+        accountId: "default",
+        message: { guid, sender: "+15555550123", poll: { kind: "created", original_guid } },
+      }),
+    ).resolves.toBe(false);
+  }
+
+  await expect(assertNotIMessageApprovalPrompt("poll-vote", "approval-update")).rejects.toThrow(
+    /cannot target an approval prompt/,
+  );
+  await expect(
+    assertNotIMessageApprovalPrompt("poll-vote", "ordinary-update"),
+  ).resolves.toBeUndefined();
+});
+
+it.each([
+  { control: "tapback", senderShape: "peer", sender: "+15555550123" },
+  { control: "tapback", senderShape: "local account", sender: "+15551230000" },
+  { control: "poll vote", senderShape: "peer", sender: "+15555550123" },
+  { control: "poll vote", senderShape: "local account", sender: "+15551230000" },
+])(
+  "attributes an own-device DM $control to the local account when sender is the $senderShape",
+  async ({ control, sender }) => {
+    const local = "+15551230000";
+    const peer = "+15555550123";
+    const accountId = "default";
+    const messageId = "own-device-approval";
+    const target = {
+      accountId,
+      conversation: { handle: peer },
+      approvalId: "exec-dm",
+      approvalKind: "exec" as const,
+    };
+    const row = {
+      sender,
+      is_from_me: true,
+      is_group: false,
+      destination_caller_id: local,
+      chat_identifier: peer,
+    };
+    if (control === "tapback") {
+      await registerTarget({ ...target, messageId, allowedDecisions: ["allow-once", "deny"] });
+    } else {
+      await iMessageApprovalPollTargets.register({
+        ...target,
+        pollGuid: messageId,
+        optionDecisions: [["allow", "allow-once"]],
+        expiresAtMs: Date.now() + 60_000,
+      });
+    }
+    const act = async (approver: string, controlRow: Partial<typeof row> = row) => {
+      const cfg = { channels: { imessage: { allowFrom: [approver] } } };
+      if (control === "tapback") {
+        await handleReaction({
+          cfg,
+          accountId,
+          message: {
+            ...controlRow,
+            is_reaction: true,
+            is_reaction_add: true,
+            reaction_emoji: "👍",
+            reacted_to_guid: messageId,
+          },
+          bodyText: "",
+        });
+        return;
+      }
+      await maybeResolveIMessageApprovalPollVote({
+        cfg,
+        accountId,
+        message: pollVote(
+          messageId,
+          [{ option_id: "allow", participant: sender, event_type: "selected" }],
+          controlRow,
+        ),
+      });
+    };
+
+    await act(peer);
+    await act(peer, { ...row, sender: peer, destination_caller_id: undefined });
+    expect(gatewayMocks.resolve).not.toHaveBeenCalled();
+    await act(local);
+    expect(gatewayMocks.resolve).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ approvalId: "exec-dm", decision: "allow-once", senderId: local }),
+    );
+  },
+);
 
 it("persists new poll targets after a transient store-open failure", async () => {
   const state = requireState();

@@ -1,3 +1,4 @@
+import { resolveApprovalReactionDecision } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asDateTimestampMs, asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -58,6 +59,34 @@ async function listRecentChatIds(client: IMessageRpcClient): Promise<number[]> {
   return (result.chats ?? [])
     .map((chat) => normalizeChatId(chat.id))
     .filter((chatId): chatId is number => chatId !== null);
+}
+
+async function readOwnReactionAccount(
+  client: IMessageRpcClient,
+  reactionId: number | null,
+  targetGuid: string,
+): Promise<string | undefined> {
+  if (reactionId === null) {
+    return undefined;
+  }
+  try {
+    const result = await client.request<{ messages?: IMessagePayload[] }>(
+      "messages.after",
+      { since_rowid: reactionId - 1, limit: 1, include_reactions: true },
+      { timeoutMs: 10_000 },
+    );
+    const row = result.messages?.[0];
+    const isSameReaction =
+      row?.id === reactionId &&
+      row.is_from_me === true &&
+      row.is_reaction === true &&
+      row.is_reaction_add !== false &&
+      normalizeIMessageGuid(row.reacted_to_guid ?? "") === normalizeIMessageGuid(targetGuid);
+    return isSameReaction ? (row.destination_caller_id ?? undefined) : undefined;
+  } catch (err) {
+    logVerbose(`imessage: approval reaction lookup failed id=${reactionId}: ${String(err)}`);
+    return undefined;
+  }
 }
 
 export async function pollPendingIMessageApprovalReactions(params: {
@@ -165,14 +194,28 @@ export async function pollPendingIMessageApprovalReactions(params: {
         if (params.signal?.aborted) {
           return;
         }
+        const isApprovalReaction = resolveApprovalReactionDecision({
+          reactionKey: reaction.emoji ?? "",
+          allowedDecisions: target.allowedDecisions,
+        });
+        if (!isApprovalReaction) {
+          continue;
+        }
+        const reactionId = normalizeChatId(reaction.id);
+        const isOwnReaction = reaction.is_from_me === true;
+        const ownAccount = isOwnReaction
+          ? await readOwnReactionAccount(params.client, reactionId, targetGuid)
+          : undefined;
+        if (params.signal?.aborted) {
+          return;
+        }
         const reactionPayload = ((): IMessagePayload | null => {
           const emoji = reaction.emoji?.trim();
-          const sender = reaction.sender?.trim();
+          const sender = (isOwnReaction ? ownAccount : reaction.sender)?.trim();
           const reactionTargetGuid = message.guid?.trim();
           if (!emoji || !sender || !reactionTargetGuid) {
             return null;
           }
-          const reactionId = normalizeChatId(reaction.id);
           return {
             ...(reactionId !== null ? { id: reactionId } : {}),
             guid: `reaction:${reactionTargetGuid}:${sender}:${emoji}:${reaction.created_at ?? ""}`,
@@ -183,7 +226,7 @@ export async function pollPendingIMessageApprovalReactions(params: {
             participants: message.participants,
             is_group: message.is_group,
             sender,
-            destination_caller_id: message.destination_caller_id,
+            ...(ownAccount ? { destination_caller_id: ownAccount } : {}),
             is_from_me: reaction.is_from_me,
             text: `${reaction.type ?? "reaction"} "${message.text ?? ""}"`,
             created_at: reaction.created_at,

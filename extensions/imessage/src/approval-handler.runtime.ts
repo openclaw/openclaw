@@ -290,7 +290,8 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
           return (
             status?.available === true &&
             status?.selectors?.pollPayloadMessage === true &&
-            status.cliCapabilities?.pollSendSupportsNoComment === true
+            status.cliCapabilities?.pollSendSupportsNoComment === true &&
+            status.cliCapabilities.pollSendReturnsPollGuid === true
           );
         } catch {
           return false;

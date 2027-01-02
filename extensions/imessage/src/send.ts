@@ -431,6 +431,23 @@ async function sendMessageIMessageForAccount(
     const confirmedService = isMessage
       ? resolveIMessageDirectChatService(resultService(result.service) ?? service, providerChatGuid)
       : undefined;
+    if (isMessage && message && guid && opts.approvalPrompt) {
+      const handle = target.kind === "handle" ? normalizeIMessageHandle(target.to) : undefined;
+      const conversation: IMessageApprovalConversationKey = {
+        ...(target.kind === "chat_guid" ? { chatGuid: target.chatGuid } : {}),
+        ...(target.kind === "chat_identifier" ? { chatIdentifier: target.chatIdentifier } : {}),
+        ...(target.kind === "chat_id" ? { chatId: target.chatId } : {}),
+        ...(handle ? { handle } : {}),
+      };
+      await registerIMessageApprovalReactionTarget({
+        accountId: account.accountId,
+        conversation,
+        messageId: guid,
+        approvalId: opts.approvalPrompt.approvalId,
+        approvalKind: opts.approvalPrompt.approvalKind,
+        allowedDecisions: opts.approvalPrompt.allowedDecisions,
+      });
+    }
     if (resolvedId && normalizeIMessageMessageId(resolvedId)) {
       const chatContext = isMessage
         ? {
@@ -456,23 +473,6 @@ async function sendMessageIMessageForAccount(
         ...chatContext,
         timestamp: Date.now(),
         isFromMe: true,
-      });
-    }
-    if (isMessage && message && guid && opts.approvalPrompt) {
-      const handle = target.kind === "handle" ? normalizeIMessageHandle(target.to) : undefined;
-      const conversation: IMessageApprovalConversationKey = {
-        ...(target.kind === "chat_guid" ? { chatGuid: target.chatGuid } : {}),
-        ...(target.kind === "chat_identifier" ? { chatIdentifier: target.chatIdentifier } : {}),
-        ...(target.kind === "chat_id" ? { chatId: target.chatId } : {}),
-        ...(handle ? { handle } : {}),
-      };
-      await registerIMessageApprovalReactionTarget({
-        accountId: account.accountId,
-        conversation,
-        messageId: guid,
-        approvalId: opts.approvalPrompt.approvalId,
-        approvalKind: opts.approvalPrompt.approvalKind,
-        allowedDecisions: opts.approvalPrompt.allowedDecisions,
       });
     }
     if (messageId !== "unknown") {

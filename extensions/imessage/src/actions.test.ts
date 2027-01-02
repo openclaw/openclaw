@@ -56,6 +56,8 @@ vi.mock("./monitor-reply-cache.js", async () => ({
   rememberIMessageReplyCache: rememberIMessageReplyCacheMock,
 }));
 const { imessageMessageActions } = await import("./actions.js");
+const { iMessageApprovalPollTargets } = await import("./approval-polls.js");
+const { registerIMessageApprovalReactionTarget } = await import("./approval-reactions.js");
 
 const chatGuid = "iMessage;+;chat0000";
 const message = { chatGuid, messageId: "message-guid" };
@@ -236,6 +238,45 @@ describe("imessage message actions", () => {
     probeMock.getCachedIMessagePrivateApiStatus.mockReturnValue(voteStatus);
     await expect(run("poll-vote", { chatGuid, ...params })).rejects.toThrow(error);
     expect(runtimeMock.sendPollVote).not.toHaveBeenCalled();
+  });
+
+  it("keeps agent reactions and votes off approval prompts", async () => {
+    probeMock.getCachedIMessagePrivateApiStatus.mockReturnValue(voteStatus);
+    runtimeMock.sendPollVote.mockResolvedValue({ messageId: "vote-guid" });
+    const approval = {
+      accountId: "other-account",
+      conversation: { handle: "+15555550123" },
+      approvalId: "exec-guard",
+      approvalKind: "exec" as const,
+    };
+    await registerIMessageApprovalReactionTarget({
+      ...approval,
+      messageId: "PROMPT-GUID",
+      allowedDecisions: ["allow-once", "deny"],
+    });
+    await iMessageApprovalPollTargets.register({
+      ...approval,
+      pollGuid: "POLL-GUID",
+      optionDecisions: [["allow-option", "allow-once"]],
+      expiresAtMs: Date.now() + 60_000,
+    });
+    const refused = /cannot target an approval prompt/;
+
+    for (const messageId of ["PROMPT-GUID", "p:0/prompt-guid", "x/PROMPT-GUID", "POLL-GUID"]) {
+      await expect(run("react", { chatGuid, messageId, emoji: "👍" })).rejects.toThrow(refused);
+    }
+    for (const pollId of ["POLL-GUID", "x/POLL-GUID", "p:0/p:0/poll-guid"]) {
+      await expect(run("poll-vote", { chatGuid, pollId, pollOptionIndex: 1 })).rejects.toThrow(
+        refused,
+      );
+    }
+    expect(runtimeMock.sendReaction).not.toHaveBeenCalled();
+    expect(runtimeMock.sendPollVote).not.toHaveBeenCalled();
+
+    await run("react", { ...message, emoji: "👍" });
+    await run("poll-vote", { chatGuid, pollId: "other-poll", pollOptionId: "other-option" });
+    expect(runtimeMock.sendReaction).toHaveBeenCalledOnce();
+    expect(runtimeMock.sendPollVote).toHaveBeenCalledOnce();
   });
 
   it.each([

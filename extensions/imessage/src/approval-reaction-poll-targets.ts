@@ -210,13 +210,9 @@ export async function deleteIMessageApprovalReactionPollTargets(
   await Promise.all(deletions);
 }
 
-export async function listPendingIMessageApprovalReactionPollTargets(params: {
-  accountId: string;
-}): Promise<PendingIMessageApprovalReactionPollTarget[]> {
-  const accountId = params.accountId.trim();
-  if (!accountId) {
-    return [];
-  }
+async function loadPendingReactionPollTargets(): Promise<
+  PendingIMessageApprovalReactionPollTarget[]
+> {
   const nowMs = Date.now();
   const store = getPendingReactionPollTargetStore();
   if (store) {
@@ -234,8 +230,24 @@ export async function listPendingIMessageApprovalReactionPollTargets(params: {
     }
   }
   prunePendingReactionPollTargets(nowMs);
+  return [...pendingReactionPollTargets.values()];
+}
+
+export async function isPendingIMessageApprovalReactionPrompt(messageId: string): Promise<boolean> {
+  const guid = normalizeIMessageGuid(messageId).toLowerCase();
+  const targets = await loadPendingReactionPollTargets();
+  return targets.some((target) => normalizeIMessageGuid(target.messageId).toLowerCase() === guid);
+}
+
+export async function listPendingIMessageApprovalReactionPollTargets(params: {
+  accountId: string;
+}): Promise<PendingIMessageApprovalReactionPollTarget[]> {
+  const accountId = params.accountId.trim();
+  if (!accountId) {
+    return [];
+  }
   const targetByApprovalAndMessage = new Map<string, PendingIMessageApprovalReactionPollTarget>();
-  for (const target of pendingReactionPollTargets.values()) {
+  for (const target of await loadPendingReactionPollTargets()) {
     if (target.accountId !== accountId) {
       continue;
     }

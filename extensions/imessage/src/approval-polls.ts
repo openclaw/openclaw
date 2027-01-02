@@ -154,6 +154,7 @@ async function registerIMessageApprovalPollTarget(params: {
   if (
     !accountId ||
     !approvalId ||
+    !params.pollGuid?.trim() ||
     params.optionDecisions.length === 0 ||
     ttlMs === undefined ||
     ttlMs <= 0
@@ -164,22 +165,29 @@ async function registerIMessageApprovalPollTarget(params: {
     accountId,
     conversation: params.conversation,
     pollGuid: params.pollGuid,
-    optionIds: params.optionDecisions.map(([optionId]) => optionId),
   });
   if (keys.length === 0) {
     return false;
   }
+  const tombstoneKeys = enumeratePollTargetKeys({
+    accountId,
+    conversation: params.conversation,
+    pollGuid: params.pollGuid,
+    optionIds: params.optionDecisions.map(([optionId]) => optionId),
+  });
   const target: IMessageApprovalPollTarget = {
     approvalId,
     approvalKind: params.approvalKind,
     optionDecisions: params.optionDecisions,
   };
-  await Promise.all(
-    keys.flatMap((key) => [
+  await Promise.all([
+    ...[buildPollPromptKey(params.pollGuid), ...keys].map((key) =>
       pollTargets.register(key, target, { ttlMs }),
+    ),
+    ...tombstoneKeys.map((key) =>
       pollTombstones.register(key, { approvalId }, { ttlMs: TOMBSTONE_TTL_MS }),
-    ]),
-  );
+    ),
+  ]);
   return true;
 }
 
@@ -196,8 +204,9 @@ async function unregisterIMessageApprovalPollTarget(params: {
     pollGuid: params.pollGuid,
     optionIds: params.optionDecisions?.map(([optionId]) => optionId),
   });
-  await Promise.all(
-    keys.flatMap((key) => [
+  await Promise.all([
+    ...(params.pollGuid?.trim() ? [pollTargets.delete(buildPollPromptKey(params.pollGuid))] : []),
+    ...keys.flatMap((key) => [
       pollTargets.delete(key),
       pollTombstones.register(
         key,
@@ -205,7 +214,27 @@ async function unregisterIMessageApprovalPollTarget(params: {
         { ttlMs: TOMBSTONE_TTL_MS },
       ),
     ]),
-  );
+  ]);
+}
+
+function buildPollPromptKey(pollGuid: string): string {
+  return `prompt:guid:${normalizeIMessageGuid(pollGuid).toLowerCase()}`;
+}
+
+export async function isPendingIMessageApprovalPoll(pollGuid: string): Promise<boolean> {
+  return Boolean(await pollTargets.lookup(buildPollPromptKey(pollGuid)));
+}
+
+async function protectApprovalPollUpdate(message: IMessagePayload): Promise<void> {
+  const sourceGuid = message.poll?.original_guid?.trim();
+  const updateGuid = message.guid?.trim();
+  if (!sourceGuid || !updateGuid) {
+    return;
+  }
+  const target = await pollTargets.lookup(buildPollPromptKey(sourceGuid));
+  if (target) {
+    await pollTargets.register(buildPollPromptKey(updateGuid), target);
+  }
 }
 
 async function registerIMessageApprovalPollTombstone(params: {
@@ -365,6 +394,9 @@ export async function maybeResolveIMessageApprovalPollVote(params: {
 }): Promise<boolean> {
   const event = readPollVoteEvent(params.message);
   if (!event) {
+    if (params.message.poll?.kind === "created") {
+      await protectApprovalPollUpdate(params.message);
+    }
     return false;
   }
   const lookupKey = {
@@ -373,7 +405,7 @@ export async function maybeResolveIMessageApprovalPollVote(params: {
     pollGuid: event.pollGuid,
     optionIds: event.votes.map((vote) => vote.optionId),
   };
-  const target = await lookupPollRecord(pollTargets, lookupKey);
+  const target = await lookupPollRecord(pollTargets, { ...lookupKey, optionIds: [] });
   if (!target) {
     return Boolean(await lookupPollRecord(pollTombstones, lookupKey));
   }

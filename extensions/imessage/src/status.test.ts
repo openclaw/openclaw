@@ -255,7 +255,11 @@ describe("probeIMessage", () => {
         v2Ready: false,
         selectors: {},
         rpcMethods: [],
-        cliCapabilities: { sendRichSupportsAttachment: false, pollSendSupportsNoComment: false },
+        cliCapabilities: {
+          sendRichSupportsAttachment: false,
+          pollSendSupportsNoComment: false,
+          pollSendReturnsPollGuid: false,
+        },
         error:
           'imsg CLI does not support the "status" subcommand. Update imsg on the Messages Mac: brew update && brew upgrade imsg',
       },
@@ -335,6 +339,24 @@ describe("probeIMessage", () => {
       cliCapabilities: { pollSendSupportsNoComment: false },
     });
   });
+
+  it.each([
+    [undefined, false],
+    ["0.16.0", true],
+  ])(
+    "trusts poll GUIDs only when the bridge reports helper version %s",
+    async (version, trusted) => {
+      mockCommandSequence(
+        privateStatusResult({ helper_version: version }),
+        { stdout: "send-rich --file" },
+        { stdout: "poll send --no-comment" },
+      );
+
+      await expect(probeIMessagePrivateApi(`imsg-helper-${version}`, 1000)).resolves.toMatchObject({
+        cliCapabilities: { pollSendReturnsPollGuid: trusted },
+      });
+    },
+  );
 
   it("fails fast for default local imsg probes on non-mac hosts", async () => {
     const { create } = mockRpcClient();
