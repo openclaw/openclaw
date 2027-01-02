@@ -907,7 +907,14 @@ it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", 
   expect(runtimeMount).toBeDefined();
   const runtimeRoot = runtimeMount.slice(0, -":/runtime".length);
   expect(runtime!.filter((arg) => arg === "-v")).toHaveLength(1);
-  expect(runtime!.some((arg) => arg.startsWith("OPENCLAW_"))).toBe(false);
+  expect(runtime!.filter((arg) => arg.startsWith("OPENCLAW_"))).toEqual([
+    "OPENCLAW_NO_AUTO_UPDATE=1",
+  ]);
+  expect(runtime!.filter((_, i) => runtime![i - 1] === "-e").toSorted()).toEqual([
+    "HOME=/tmp",
+    "OPENCLAW_NO_AUTO_UPDATE=1",
+  ]);
+  expect(runtime!.some((arg) => arg.startsWith("--env"))).toBe(false);
   expect(suite).toContain(`${runtimeRoot}:/app/.agents/skills/telegram-e2e-userbot/runtime:ro`);
   expect(existsSync(runtimeRoot)).toBe(false);
   const npmPrefixMount = install!.find((arg) => arg.endsWith(":/npm-global"));
