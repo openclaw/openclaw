@@ -49,6 +49,32 @@ export function defineRealtimeConfigProjectionTests(
     includeSecrets: boolean,
   ) => Promise<TalkConfigProjectionResponse>,
 ) {
+  it("delegates an unset OpenAI Talk model to the Gateway", async () => {
+    const response = await requestConfig(
+      {
+        talk: {
+          realtime: {
+            mode: "realtime",
+            provider: "openai",
+          },
+        },
+      },
+      false,
+    );
+
+    const realtime = expectRecordFields(response.config?.talk?.realtime, {
+      provider: "openai",
+    });
+
+    expect(realtime).not.toHaveProperty("model");
+    expect(response.config?.clientHints).toEqual({
+      realtime: {
+        modelSource: "gateway",
+        gatewayRelaySupported: false,
+      },
+    });
+  });
+
   it.each([
     ["opaque", false, true],
     ["opaque", true, true],

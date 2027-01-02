@@ -127,7 +127,7 @@ export function projectRealtimeVoicePublicProjection(ctx: {
 } {
   const model = normalizeOptionalString(ctx.config.model) ?? ctx.providerConfig.model;
   const modelId = typeof model === "string" ? model : undefined;
-  if (!isOpenAIGptLiveModel(modelId)) {
+  if (modelId && !isOpenAIGptLiveModel(modelId)) {
     return { config: ctx.config };
   }
   if (isSupportedOpenAIGptLiveModel(modelId)) {
