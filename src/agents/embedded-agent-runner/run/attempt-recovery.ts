@@ -48,7 +48,7 @@ import { isEmbeddedRunReplaySafe } from "../transcript-conflict.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { createUsageAccumulator } from "../usage-accumulator.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
-import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
+import { didModelStaySilent, isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import { buildEmbeddedRunBlockedResult } from "./blocked-run-result.js";
 import { resolveCodexAppServerRecoveryRetry } from "./codex-app-server-recovery.js";
 import { resolveCompactionLiveModelSelection } from "./compaction-live-model-selection.js";
@@ -767,7 +767,11 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      idleTimedOut,
+      idleTimedOut:
+        idleTimedOut ||
+        (recoveryReason === "timeout" &&
+          attempt.providerRetryMaxWindowMs === undefined &&
+          didModelStaySilent(attempt)),
       providerAnswered,
       failoverEligible:
         !(modelWentSilent && commandStillRunning) &&

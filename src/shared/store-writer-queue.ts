@@ -295,6 +295,7 @@ export async function runQueuedStoreWrite<T>(params: {
   timing?: StoreWriterTiming;
   keys?: readonly string[];
   resolveKeys?: () => Promise<readonly string[] | undefined>;
+  onKeysResolved?: (keys: readonly string[] | undefined) => void;
   signal?: AbortSignal;
 }): Promise<T> {
   if (!params.storePath || typeof params.storePath !== "string") {
@@ -312,6 +313,7 @@ export async function runQueuedStoreWrite<T>(params: {
     (async () => {
       const resolved = await resolveKeys();
       keys = resolved?.length ? new Set([...(keys ?? []), ...resolved]) : undefined;
+      params.onKeysResolved?.(keys && [...keys]);
       return keys;
     });
   if (params.reentrant === true && isActiveStoreWriter(params.queues, params.storePath, keys)) {
