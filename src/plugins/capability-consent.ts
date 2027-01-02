@@ -373,7 +373,14 @@ export function createManagedPluginArtifactConsentHandler(params: {
                 mcpServers: [],
               }))) &&
           resolvePluginInstallRecordIntegrity(previousRecord) !== undefined;
-        acceptanceCurrent = !hasWidening && priorAcceptanceCurrent;
+        const compatibleSource =
+          (previousRecord?.source !== "marketplace" && params.source !== "marketplace") ||
+          (previousRecord?.source === "marketplace" &&
+            sourceRecord?.source === "marketplace" &&
+            Boolean(sourceRecord.gitCommit) &&
+            sourceRecord.marketplaceSource === previousRecord.marketplaceSource &&
+            sourceRecord.marketplacePlugin === previousRecord.marketplacePlugin);
+        acceptanceCurrent = !hasWidening && priorAcceptanceCurrent && compatibleSource;
       }
       const acknowledgment = requireCapabilityConsent
         ? await onCapabilityConsent?.(review)

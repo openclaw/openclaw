@@ -701,6 +701,7 @@ async function runInstalledPluginUpdate(
           marketplaceName: marketplaceResult.marketplaceName ?? record.marketplaceName,
           marketplaceSource: record.marketplaceSource,
           marketplacePlugin: record.marketplacePlugin,
+          gitCommit: marketplaceResult.gitCommit,
         };
       }
       next = recordPluginInstall(

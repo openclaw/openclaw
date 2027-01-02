@@ -11,6 +11,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveArchiveKind } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { pathExists, root as fsRoot } from "../infra/fs-safe.js";
+import { readGitHead } from "../infra/git-root.js";
 import { acquireGitSource } from "../infra/git-source.js";
 import { resolveOsHomeRelativePath } from "../infra/home-dir.js";
 import type { TimedInstallModeOptions } from "../infra/install-mode-options.js";
@@ -74,6 +75,7 @@ type LoadedMarketplace = {
   sourceLabel: string;
   origin: MarketplaceManifestOrigin;
   remoteRef?: string;
+  remoteSource?: string;
   cleanup?: () => Promise<void>;
 };
 
@@ -90,6 +92,7 @@ type MarketplaceInstallResult =
       marketplaceName?: string;
       marketplacePlugin: string;
       marketplaceSource: string;
+      gitCommit?: string;
     } & Extract<InstallPluginResult, { ok: true }>)
   | Extract<InstallPluginResult, { ok: false }>;
 
@@ -471,6 +474,7 @@ async function loadMarketplace(params: {
     rootDir: string;
     origin: MarketplaceManifestOrigin;
     remoteRef?: string;
+    remoteSource?: string;
     cleanup?: () => Promise<void>;
   }): Promise<{ ok: true; marketplace: LoadedMarketplace } | { ok: false; error: string }> => {
     let raw: string;
@@ -512,6 +516,7 @@ async function loadMarketplace(params: {
         sourceLabel: paramsLocal.sourceLabel,
         origin: paramsLocal.origin,
         ...(paramsLocal.remoteRef ? { remoteRef: paramsLocal.remoteRef } : {}),
+        remoteSource: paramsLocal.remoteSource,
         cleanup: paramsLocal.cleanup,
       },
     };
@@ -583,6 +588,7 @@ async function loadMarketplace(params: {
   return await loadMarketplaceFromManifestFile({
     manifestPath,
     sourceLabel: cloned.label,
+    remoteSource: source,
     rootDir: cloned.rootDir,
     origin: "remote",
     ...(cloned.ref ? { remoteRef: cloned.ref } : {}),
@@ -991,6 +997,23 @@ export async function installPluginFromMarketplace(
     }
     installCleanup = resolved.cleanup;
 
+    const { remoteSource, rootDir } = loaded.marketplace;
+    const head =
+      remoteSource === params.marketplace
+        ? readGitHead(rootDir, { maxDepth: 1 })?.value
+        : undefined;
+    const gitCommit = head && isImmutableGitCommitRef(head) ? head : undefined;
+    const sourceRecord = {
+      source: "marketplace" as const,
+      spec: `${entry.name}@${params.marketplace}`,
+      marketplaceSource: params.marketplace,
+      marketplacePlugin: entry.name,
+      ...(gitCommit ? { gitCommit } : {}),
+    };
+    const withSource = (
+      handler?: PluginInstallArtifactConsentHandler,
+    ): PluginInstallArtifactConsentHandler | undefined =>
+      handler ? (artifact) => handler({ ...artifact, sourceRecord }) : undefined;
     const { installPluginFromPath } = await import("./install.js");
     const result = await installPluginFromPath(
       copyPluginInstallTransactionRequest(params, {
@@ -1004,8 +1027,8 @@ export async function installPluginFromMarketplace(
         workTimeoutMs: params.workTimeoutMs,
         dryRun: params.dryRun,
         expectedPluginId: params.expectedPluginId,
-        onPluginArtifactAccept: params.onPluginArtifactAccept,
-        onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
+        onPluginArtifactAccept: withSource(params.onPluginArtifactAccept),
+        onBeforePluginArtifactCommit: withSource(params.onBeforePluginArtifactCommit),
         beforePersistentApply: params.beforePersistentApply,
         installPolicyRequest: marketplaceInstallPolicyRequest({
           marketplaceOrigin: loaded.marketplace.origin,
@@ -1024,6 +1047,7 @@ export async function installPluginFromMarketplace(
       marketplaceName: loaded.marketplace.manifest.name,
       marketplacePlugin: entry.name,
       marketplaceSource: params.marketplace,
+      ...(gitCommit ? { gitCommit } : {}),
     };
   } finally {
     await installCleanup?.();

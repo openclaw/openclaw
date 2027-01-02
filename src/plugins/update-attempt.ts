@@ -193,7 +193,12 @@ export async function buildPluginUpdateVersionOutcome(
 ): Promise<PluginUpdateOutcome> {
   const currentLabel = params.currentVersion ?? "unknown";
   const { record, result, currentVersion, nextVersion } = params;
-  const nextCommit = record.source === "git" && "git" in result ? result.git.commit : undefined;
+  const nextCommit =
+    record.source === "git" && "git" in result
+      ? result.git.commit
+      : record.source === "marketplace" && "gitCommit" in result
+        ? result.gitCommit
+        : undefined;
   const unchanged =
     record.gitCommit && nextCommit
       ? record.gitCommit === nextCommit
