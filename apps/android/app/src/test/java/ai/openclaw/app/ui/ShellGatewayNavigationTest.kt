@@ -19,17 +19,15 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -99,12 +97,11 @@ class ShellGatewayNavigationTest {
       composeRule.onNodeWithContentDescription("Search settings").performClick()
       composeRule.waitForIdle()
       composeRule.onNode(hasSetTextAction()).performTextReplacement("Providers")
-      val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
+      val searchResults = hasTestTag("search-results")
       val providersResult =
         composeRule.onNode(
           hasText("Providers & models") and hasClickAction() and hasAnyAncestor(searchResults),
         )
-      providersResult.performScrollTo()
       providersResult.performClick()
       composeRule.waitForIdle()
       composeRule.onNodeWithContentDescription("Refresh providers").assertIsDisplayed()
@@ -134,7 +131,7 @@ class ShellGatewayNavigationTest {
       composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.waitForIdle()
-      composeRule.onNodeWithContentDescription("Search").assertIsDisplayed()
+      composeRule.onNodeWithText("Recent sessions").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Refresh providers").assertDoesNotExist()
     } finally {
       composeRule.runOnIdle { mounted.value = false }

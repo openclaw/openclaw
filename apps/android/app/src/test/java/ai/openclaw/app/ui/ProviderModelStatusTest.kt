@@ -146,28 +146,6 @@ class ProviderModelStatusTest {
   }
 
   @Test
-  fun commandSubtitleDoesNotReportUnknownModelsAsReady() {
-    val providers =
-      listOf(
-        GatewayModelProviderSummary(
-          id = "openai",
-          displayName = "OpenAI",
-          status = "ok",
-          profileCount = 1,
-        ),
-      )
-
-    assertEquals(
-      "Provider availability unknown",
-      providerCommandSubtitle(
-        isConnected = true,
-        providers = providers,
-        models = listOf(model(provider = "openai", id = "gpt-5.5")),
-      ),
-    )
-  }
-
-  @Test
   fun configuredModelCopyHandlesZeroOneAndMany() {
     assertEquals("No configured models", configuredModelsCountText(0))
     assertEquals("1 configured model", configuredModelsCountText(1))

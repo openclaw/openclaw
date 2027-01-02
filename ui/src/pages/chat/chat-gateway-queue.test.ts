@@ -230,9 +230,13 @@ it("ties a message queued offline to the conversation it was written in", async 
   host.chatMessage = "Written offline";
   await handleSendChat(host);
   expect(host.chatQueue).toEqual([
-    expect.objectContaining({ text: "Written offline", sessionId, offlineTarget: "captured" }),
+    expect.objectContaining({
+      text: "Written offline",
+      sessionId,
+      offlineTarget: "captured",
+      queueMode: "followup",
+    }),
   ]);
-  expect(host.chatQueue[0]).not.toHaveProperty("queueMode");
 });
 
 it.each(["/reset", "/stop"])("refuses an edit to the command %s", (command) => {

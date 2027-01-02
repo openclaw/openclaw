@@ -233,7 +233,6 @@ struct SwiftUIRenderSmokeTests {
                 style: .standard,
                 markdownVariant: .standard,
                 displayOptions: [],
-                showsAssistantAvatar: true,
                 contextWindowTokens: nil,
                 userMessageExpanded: false,
                 onToggleUserMessageExpanded: {},
@@ -290,7 +289,6 @@ struct SwiftUIRenderSmokeTests {
             style: .standard,
             markdownVariant: .standard,
             displayOptions: [],
-            showsAssistantAvatar: true,
             contextWindowTokens: nil,
             userMessageExpanded: false,
             onToggleUserMessageExpanded: {},
@@ -345,8 +343,7 @@ struct SwiftUIRenderSmokeTests {
 
         let root = ChatStreamingAssistantBubble(
             text: ChatStreamingAssistantText(sourceText: text, includesThinking: false),
-            markdownVariant: .standard,
-            showsAssistantAvatar: true)
+            markdownVariant: .standard)
             .environment(\.openClawAssistantIdentity, ChatAssistantIdentity(name: "OpenClaw", avatarText: "OC"))
 
         _ = Self.host(root, size: CGSize(width: 393, height: 400))
@@ -379,7 +376,6 @@ struct SwiftUIRenderSmokeTests {
                 style: .standard,
                 markdownVariant: .standard,
                 displayOptions: [],
-                showsAssistantAvatar: true,
                 contextWindowTokens: 1_000_000,
                 userMessageExpanded: false,
                 onToggleUserMessageExpanded: {},

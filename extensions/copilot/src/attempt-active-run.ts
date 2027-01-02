@@ -119,6 +119,7 @@ export function registerCopilotActiveRun(params: {
             error instanceof Error
               ? error.message
               : "Copilot accepted steering but its transcript receipt was not confirmed",
+          cause: error,
         };
       }
     }
