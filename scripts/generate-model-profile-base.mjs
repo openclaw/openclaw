@@ -133,6 +133,8 @@ const deepSeekCatalogProfileSource = /** @type {const} */ ({
   profileFile: deepSeekFlashProfileSource,
 });
 
+const geminiFlashProfileSource = "extensions/google/model-profiles/gemini-3-5-flash.yml";
+
 // Adding YAML alone must not publish a profile. Keep chat entries in diagnostic
 // order, even when their generated imports sort differently.
 const profileSources = /** @type {const} */ ([
@@ -162,22 +164,22 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "GOOGLE_GEMINI_3_5_FLASH",
-    "extensions/google/model-profiles/gemini-3-5-flash.yml",
+    geminiFlashProfileSource,
     { provider: "google", canonicalModelId: "gemini-3.5-flash", defaultThinkingLevels: ["medium"] },
   ],
   [
     "GOOGLE_GEMINI_3_6_FLASH",
-    "extensions/google/model-profiles/gemini-3-6-flash.yml",
+    { profileFile: geminiFlashProfileSource, profileName: "google-gemini-3-6-flash" },
     { provider: "google", canonicalModelId: "gemini-3.6-flash", defaultThinkingLevels: ["medium"] },
   ],
   [
     "GOOGLE_GEMINI_3_7_FLASH",
-    "extensions/google/model-profiles/gemini-3-7-flash.yml",
+    { profileFile: geminiFlashProfileSource, profileName: "google-gemini-3-7-flash" },
     { provider: "google", canonicalModelId: "gemini-3.7-flash", defaultThinkingLevels: ["medium"] },
   ],
   [
     "GOOGLE_GEMINI_3_8_FLASH",
-    "extensions/google/model-profiles/gemini-3-8-flash.yml",
+    { profileFile: geminiFlashProfileSource, profileName: "google-gemini-3-8-flash" },
     { provider: "google", canonicalModelId: "gemini-3.8-flash", defaultThinkingLevels: ["medium"] },
   ],
   [
@@ -1718,19 +1720,18 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
     const source = typeof input === "string" ? input : input.profileFile;
     const sourcePluginId =
       typeof input === "string" ? undefined : pluginProfileSource.exec(source)?.[1];
+    const kind = typeof input !== "string" && "profileName" in input ? "host" : "catalog";
     if (typeof input !== "string" && (!sourcePluginId || posix.normalize(source) !== source)) {
-      throw new Error("Invalid named catalog profile source: " + source);
+      throw new Error("Invalid named " + kind + " profile source: " + source);
     }
     const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
-    if (sourcePluginId) {
+    if (sourcePluginId && typeof input !== "string") {
+      const invalid = "Invalid named " + kind + " profile binding: " + source;
       if (
         !binding ||
-        !("model" in binding) ||
-        typeof binding.model !== "string" ||
-        binding.model.trim() !== binding.model ||
+        !("provider" in binding) ||
+        typeof binding.provider !== "string" ||
         Object.keys(binding).length !== 3 ||
-        binding.scope !== "catalog" ||
-        binding.model === profile.metadata.name ||
         profile.metadata.namespace !== "openclaw" ||
         !isDeepStrictEqual(profile.appliesTo, {
           providers: [binding.provider],
@@ -1738,16 +1739,48 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
           tasks: ["chat"],
         })
       ) {
-        throw new Error("Invalid named catalog profile binding: " + source);
+        throw new Error(invalid);
+      }
+      let name;
+      /** @type {{ provider: string; id: string } | undefined} */
+      let namedHostModel;
+      if ("profileName" in input) {
+        if (
+          typeof input.profileName !== "string" ||
+          !("canonicalModelId" in binding) ||
+          typeof binding.canonicalModelId !== "string" ||
+          !binding.canonicalModelId ||
+          binding.canonicalModelId.trim() !== binding.canonicalModelId ||
+          !("defaultThinkingLevels" in binding) ||
+          !Array.isArray(binding.defaultThinkingLevels) ||
+          binding.defaultThinkingLevels.length === 0
+        ) {
+          throw new Error(invalid);
+        }
+        name = input.profileName;
+        namedHostModel = { provider: binding.provider, id: binding.canonicalModelId };
+      } else {
+        if (
+          !("model" in binding) ||
+          typeof binding.model !== "string" ||
+          binding.scope !== "catalog"
+        ) {
+          throw new Error(invalid);
+        }
+        name = binding.model;
+      }
+      if (name.trim() !== name || name === profile.metadata.name) {
+        throw new Error(invalid);
       }
       const namedProfile = parseAgentProfileV2Yaml(
-        JSON.stringify({ ...profile, metadata: { ...profile.metadata, name: binding.model } }),
+        JSON.stringify({ ...profile, metadata: { ...profile.metadata, name } }),
       );
       return {
         exportStem,
         source,
         binding,
-        association: { ...binding, sourcePluginId },
+        association: "model" in binding ? { ...binding, sourcePluginId } : binding,
+        namedHostModel,
         profile: namedProfile,
       };
     }
@@ -1954,7 +1987,14 @@ export async function generateModelProfileModules(sources = profileSources, opti
   /** @type {Array<{symbol: string; binding: HostBinding}>} */
   const pluginBindings = [];
   const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
-  for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
+  for (const {
+    exportStem,
+    source,
+    binding,
+    association: manifestDefault,
+    namedHostModel,
+    profile,
+  } of entries) {
     const { namespace, name } = profile.metadata;
     const profileId = `${namespace}/${name}`;
     const selectorOnly =
@@ -2005,6 +2045,17 @@ export async function generateModelProfileModules(sources = profileSources, opti
         associationProviders.some((providerId) => !providers.includes(providerId))
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
+      }
+      if (namedHostModel) {
+        const rows = manifest.modelCatalog?.providers?.[namedHostModel.provider]?.models;
+        if (
+          !Array.isArray(rows) ||
+          rows.filter((row) => row.id === namedHostModel.id).length !== 1
+        ) {
+          throw new Error(
+            `Named host profile binding must match one catalog row: ${namedHostModel.provider}/${namedHostModel.id} (${source})`,
+          );
+        }
       }
       if (consumer !== undefined) {
         if (preSelectionRegistrations.has(consumer)) {
