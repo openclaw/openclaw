@@ -12,6 +12,7 @@ import {
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
+import { resolveDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import * as transcriptFts from "./session-transcript-fts.js";
 import {
   createSessionTranscriptFtsInserter as createFtsInserter,
@@ -167,6 +168,24 @@ function projectionFixture(seed = true) {
   db.exec("COMMIT");
   return db;
 }
+
+it("does not claim a chat that is being deleted", () => {
+  const db = projectionFixture();
+  const plan = prepareProjection(db, "target")!;
+  const state = () => rows(db, "SELECT * FROM session_transcript_index_state ORDER BY session_id");
+  const before = state();
+  const deletedKey = resolveDeletedSessionStateKey("main", "target");
+  runSqliteImmediateTransactionSync(db, () => {
+    db.prepare(
+      "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, 'target', '{}', 1)",
+    ).run(deletedKey);
+    db.prepare("UPDATE session_windows SET session_key = ? WHERE session_id = 'target'").run(
+      deletedKey,
+    );
+    expect(claimProjection(db, plan, -1)).toBe(false);
+  });
+  expect(state()).toEqual(before);
+});
 
 it.each(["claim", "delete", "append", "finalize"] as const)(
   "rolls back projection %s data and write receipts",

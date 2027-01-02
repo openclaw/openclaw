@@ -9,6 +9,7 @@ import {
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-error.js";
 import { asBoolean } from "../../utils/boolean.js";
 
 const PUBLIC_IMESSAGE_FULL_DISK_ACCESS_ERROR =
@@ -51,13 +52,19 @@ export async function resolveHealthAccountContext(params: {
   diagnostics: string[];
 }> {
   const diagnostics: string[] = [];
+  const diagnose = (step: string, error: unknown) => {
+    if (error instanceof PluginInstanceUnavailableError) {
+      throw error;
+    }
+    diagnostics.push(
+      `${params.plugin.id}:${params.accountId}: failed to ${step} (${formatErrorMessage(error)}).`,
+    );
+  };
   let inspectedAccount: unknown;
   try {
     inspectedAccount = await inspectChannelAccount(params);
   } catch (error) {
-    diagnostics.push(
-      `${params.plugin.id}:${params.accountId}: failed to inspect account (${formatErrorMessage(error)}).`,
-    );
+    diagnose("inspect account", error);
   }
 
   const inspected = asNullableRecord(inspectedAccount);
@@ -68,9 +75,7 @@ export async function resolveHealthAccountContext(params: {
     try {
       account = await resolveChannelAccount(params);
     } catch (error) {
-      diagnostics.push(
-        `${params.plugin.id}:${params.accountId}: failed to resolve account (${formatErrorMessage(error)}).`,
-      );
+      diagnose("resolve account", error);
     }
   }
 
@@ -88,9 +93,7 @@ export async function resolveHealthAccountContext(params: {
   try {
     enabled = resolveChannelAccountEnabled({ plugin: params.plugin, account, cfg: params.cfg });
   } catch (error) {
-    diagnostics.push(
-      `${params.plugin.id}:${params.accountId}: failed to evaluate enabled state (${formatErrorMessage(error)}).`,
-    );
+    diagnose("evaluate enabled state", error);
   }
   let configured = asBoolean(asNullableRecord(account)?.configured) ?? true;
   try {
@@ -100,9 +103,7 @@ export async function resolveHealthAccountContext(params: {
       cfg: params.cfg,
     });
   } catch (error) {
-    diagnostics.push(
-      `${params.plugin.id}:${params.accountId}: failed to evaluate configured state (${formatErrorMessage(error)}).`,
-    );
+    diagnose("evaluate configured state", error);
   }
 
   return {
