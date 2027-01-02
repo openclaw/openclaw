@@ -585,6 +585,7 @@ export async function loadCostUsageSummary(params: {
   endMs?: number;
   dayBucket?: UsageDailyBucket;
   config?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
   agentId: string;
 }): Promise<CostUsageSummary> {
   const window = defaultCostUsageWindow(Date.now());
@@ -601,6 +602,7 @@ export async function loadCostUsageSummaryFromCache(params: {
   endMs: number;
   dayBucket?: UsageDailyBucket;
   config?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
   agentId: string;
   requestRefresh?: boolean;
   onPendingRefresh?: (request: UsageCostRefreshRequest) => void;
@@ -644,6 +646,7 @@ async function loadAggregateCostUsageSummary(
         agentId: params.agentId,
         databasePath,
         storePath,
+        env: prepared.location.env,
         sessionActor: prepared.sessionActor,
       };
       const refresh = await refreshCostUsageCacheForAgent({
@@ -674,6 +677,7 @@ async function loadAggregateCostUsageSummary(
       config: params.config,
       agentId: params.agentId,
       storePath,
+      env: prepared.location.env,
       rebuildRows: result.invalidRows,
       sessionActor: prepared.sessionActor,
     });
