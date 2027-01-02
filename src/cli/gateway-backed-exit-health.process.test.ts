@@ -199,6 +199,7 @@ it.each([
   { mode: "local", override: "none", hint: true },
   { mode: "local", override: "same", hint: true },
   { mode: "local", override: "different", hint: false },
+  { mode: "local", override: "inherited", hint: false },
   { mode: "remote", override: "same", hint: false },
   { mode: undefined, override: "none", hint: false },
 ])("startup advice: mode=$mode port=$override", async ({ mode, override, hint }) => {
@@ -207,29 +208,32 @@ it.each([
   const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
     mode,
     auth: { mode: "none" },
-    port: override === "different" ? port - 1 : port,
+    port: override === "different" || override === "inherited" ? port - 1 : port,
   });
   const result = await runIsolatedGatewayCli({
     args: [
       "gateway",
+      ...(override === "inherited" ? ["--port", String(port)] : []),
       "health",
       "--timeout",
       "250",
-      ...(override === "none" ? [] : ["--port", String(port)]),
+      ...(override === "same" || override === "different" ? ["--port", String(port)] : []),
     ],
     root,
     stateDir,
     configPath,
   });
-  if (!hint) {
-    expectUnreachableGatewayTransportFailure(result, "text");
-    return;
-  }
   expect(result).toMatchObject({ code: 1, signal: null });
+  const status =
+    override === "none"
+      ? "openclaw gateway status"
+      : `openclaw gateway status --port ${port} --require-rpc`;
   expect(result.stderr).toBe(
     "Couldn't connect to OpenClaw.\n" +
-      "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.\n" +
-      "Check the Control UI or run `openclaw gateway status` in your terminal.\n",
+      (hint
+        ? "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.\n"
+        : "") +
+      `Check the Control UI or run \`${status}\` in your terminal.\n`,
   );
 });
 
