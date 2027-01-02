@@ -90,13 +90,13 @@ describe("createEmbeddedLobsterRunner", () => {
     },
   );
 
-  it.each(['"{\\"tag\\":\\"family\\"}"', '[{"tag":"family"}]', "7", "true"])(
-    "rejects workflow args that are not a JSON object: %s",
+  it.each(['"{\\"tag\\":\\"family\\"}"', '"family"', "7", "true"])(
+    "rejects workflow args that are a plain JSON value: %s",
     async (argsJson) => {
       runRequest.mockResolvedValue(success);
       const { filePath } = await createWorkflow();
       await expect(run({ pipeline: filePath, argsJson })).rejects.toThrow(
-        "run --args-json must be a JSON object",
+        "argsJson must be a JSON object",
       );
       expect(runRequest).not.toHaveBeenCalled();
     },
@@ -105,7 +105,8 @@ describe("createEmbeddedLobsterRunner", () => {
   it.each([
     ['{"tag":"family"}', { tag: "family" }],
     ["{}", {}],
-    ["null", undefined],
+    ["null", null],
+    ['["production"]', ["production"]],
     [" ", undefined],
   ])("passes workflow args to the embedded runtime: %j", async (argsJson, args) => {
     runRequest.mockResolvedValue(success);

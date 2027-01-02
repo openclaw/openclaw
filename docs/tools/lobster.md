@@ -339,7 +339,7 @@ change the directory.
 | `lobster stdout exceeded maxStdoutBytes` (or `stderr`)        | Captured output exceeded the cap. Raise `maxStdoutBytes` or reduce output.  |
 | `lobster runtime result exceeded maxStdoutBytes`              | The JSON result exceeded the cap. Raise `maxStdoutBytes` or reduce output.  |
 | `run --args-json must be valid JSON`                          | `argsJson` (workflow-file runs) failed to parse. Fix the JSON string.       |
-| `run --args-json must be a JSON object`                       | `argsJson` must hold one object, not an array or an object encoded twice.   |
+| `argsJson must be a JSON object`                              | `argsJson` is a plain value or an object encoded twice. Pass one object.    |
 | `lobster runtime failed` (or another `runtime_error` message) | The workflow runtime returned an error. Check the Gateway logs for details. |
 
 <a id="learn-more" />
