@@ -76,6 +76,7 @@ export function captureSessionEntrySourceAssertion(params: {
   preparedEntry?: ReturnType<typeof retainPreparedSessionEntryPredicate>;
   assertCurrent: () => void;
   assertHostCurrent?: () => void;
+  assertPreparedHostCurrent?: () => void;
   prepareConversations?: () => Promise<{
     alternatives: readonly (readonly SessionSourceConversationPredicate[])[];
     assertCurrent: () => void;
@@ -190,7 +191,9 @@ export function captureSessionEntrySourceAssertion(params: {
         | Awaited<ReturnType<NonNullable<typeof params.prepareConversations>>>
         | undefined;
       const assertCurrent = () => {
-        params.assertHostCurrent?.();
+        (sharedAdmission && params.assertPreparedHostCurrent
+          ? params.assertPreparedHostCurrent
+          : params.assertHostCurrent)?.();
         retained.owner.assertCurrent();
         conversations?.assertCurrent();
         if (!active || (sharedAdmission && !admission?.isCurrent()) || !predicate.isCurrent()) {

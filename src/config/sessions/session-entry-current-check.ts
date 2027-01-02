@@ -302,6 +302,27 @@ async function prepareSessionEntryCurrentCheck(
             ({ locator }) => locator?.physicalPath !== identity?.canonicalPath,
           ),
         );
+      const samePhysicalOwner =
+        !nativeSource &&
+        Boolean(readSource) &&
+        inputCandidates.every(
+          (candidate) =>
+            !candidate.scope &&
+            candidate.path === candidate.physicalPath &&
+            candidate.physicalPath === identity?.canonicalPath,
+        ) &&
+        (!selectedStore ||
+          (selectedStore.path === selectedStore.physicalPath &&
+            selectedStore.physicalPath === identity?.canonicalPath)) &&
+        alternatives.every(({ conversations }) =>
+          conversations.every(({ locator }) => locator?.path === locator?.physicalPath),
+        );
+      const assertPreparedHostCurrent = () => {
+        assertActive();
+        if (!active) {
+          refuse();
+        }
+      };
       const source: PreparedSessionSourceAssertion =
         !readSource || nativeSource
           ? Object.assign(assertCurrent, {
@@ -318,6 +339,7 @@ async function prepareSessionEntryCurrentCheck(
               preparedEntry: entryPredicate,
               assertCurrent,
               assertHostCurrent: assertScopeCurrent,
+              ...(samePhysicalOwner ? { assertPreparedHostCurrent } : {}),
               async prepareConversations() {
                 const predicates = alternatives.map((alternative) =>
                   alternative.conversations.map(({ predicate }) => predicate),
