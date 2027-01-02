@@ -8,9 +8,14 @@ import {
   createTestGatewayScheduler,
 } from "openclaw/plugin-sdk/plugin-test-api";
 import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
-import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { makeModel } from "./model-contract-cases.test-support.js";
-import { registerAnthropicPlugin } from "./register.runtime.js";
+
+let registerAnthropicPlugin: typeof import("./register.runtime.js").registerAnthropicPlugin;
+beforeEach(async () => {
+  vi.resetModules();
+  ({ registerAnthropicPlugin } = await import("./register.runtime.js"));
+});
 
 const initialTransportHost = getAiTransportHost();
 beforeAll(() => {
@@ -76,6 +81,8 @@ function register(
   const runServices = async (step: "start" | "stop", jobSettled?: () => void) => {
     if (step === "stop") {
       await scheduler.stop();
+    } else {
+      onTestFinished(() => (scheduler.signal.aborted ? undefined : runServices("stop")));
     }
     const schedule: typeof scheduler.schedule = (job) =>
       scheduler.schedule({
