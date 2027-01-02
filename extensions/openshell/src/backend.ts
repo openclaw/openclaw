@@ -970,6 +970,7 @@ class OpenShellSandboxBackendImpl {
       'if verify "$@"; then status=verified; else status=occupied; fi',
       'check_root "$@" || exit 1',
     ];
+    let compareOnly = verifyOnly;
     if (receipt === undefined) {
       const existing = await run([
         ...verify(),
@@ -985,7 +986,7 @@ class OpenShellSandboxBackendImpl {
         return "occupied";
       }
       if (existing === "compare") {
-        verifyOnly = true;
+        compareOnly = true;
       } else if (existing !== "missing") {
         throw new Error("OpenShell did not confirm the remote skill state");
       }
@@ -1025,7 +1026,7 @@ class OpenShellSandboxBackendImpl {
       "  fi",
       "}",
     ];
-    if (verifyOnly) {
+    if (compareOnly) {
       const status = await run([...compare(), ...verifyDestination, 'printf %s "$status"']);
       return status === "verified" ? "verified" : "occupied";
     }

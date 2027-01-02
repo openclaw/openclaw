@@ -1473,7 +1473,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         "cd() {",
         '  command cd "$@" || return 1',
         `  if test -d ../detached-${name}; then return 0; fi`,
-        `  mv "../$1" ../detached-${name}`,
+        `  mv "../\${2:-$1}" ../detached-${name}`,
         `  mkdir ../${name}`,
         "}",
         "",
