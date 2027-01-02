@@ -17,8 +17,8 @@ import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-sk
 import { SwitchIndicator } from "../../../components/solid/switch.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
-import { projectProgressCardRuntime } from "../chat-subagent-wait.ts";
 import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 
@@ -32,7 +32,6 @@ type Props = {
   onHideProgress?: () => void;
 };
 
-/** The pane owns the durable card, lifetime and all actions. */
 export function ChatDetailsProgress(props: Props) {
   let host!: HTMLElement;
   const live = createMemo<ChatDetailsSnapshot["progress"]>(() => {
@@ -99,7 +98,6 @@ export function ChatDetailsProgress(props: Props) {
             ((card) => {
               const panel = host.closest<HTMLElement>(".chat-details");
               props.props?.onClearSavedProgressCard?.(card);
-              // Menu returns focus to its trigger before the card unmounts.
               queueMicrotask(() => {
                 if (
                   document.activeElement === document.body ||
@@ -180,7 +178,6 @@ export type MobileTaskProgressProps = Omit<ProgressDetailsContentProps, "card"> 
   onClearSavedProgressCard?: (card: ProgressDetailsContentProps["card"]) => void;
 };
 
-/** The mobile Details host supplies the title, scroll surface and Back ancestry. */
 export function MobileTaskProgressContent(props: MobileTaskProgressProps) {
   return (
     <div class="task-progress-details task-progress-details--mobile">
@@ -234,7 +231,6 @@ export function MobileTaskProgressContent(props: MobileTaskProgressProps) {
   );
 }
 
-/** The mobile Details host mounts this footer outside its scroll mask. */
 export function MobileTaskProgressControls(props: MobileTaskProgressProps) {
   const id = createUniqueId();
   const view = createMemo(() =>

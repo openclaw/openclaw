@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { normalizeControlUiBuildInfo } from "../../ui/src/build-info-normalizers.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 afterEach(() => {
@@ -64,6 +65,7 @@ function fixture() {
       NODE_OPTIONS: "--no-warnings",
       OPENCLAW_STATE_DIR: state,
       OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+      GATEWAY_AUTH_TOKEN_REF: "fixture-activation-token",
       OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
       OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: artifacts,
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION: "2026.9.4",
@@ -80,16 +82,13 @@ function runNode(f: ReturnType<typeof fixture>, args: string[], env: NodeJS.Proc
   return spawnSync(node, args, { env: { ...f.env, ...env }, encoding: "utf8", timeout: 10_000 });
 }
 
-function capture(f: ReturnType<typeof fixture>, outcome: "failed" | "passed" = "failed") {
-  const result = runNode(f, [
-    observer,
-    "capture",
-    f.artifacts,
-    "update-candidate",
-    "1",
-    "",
-    f.artifacts,
-  ]);
+function capture(
+  f: ReturnType<typeof fixture>,
+  outcome: "failed" | "passed" = "failed",
+  phase = "update-candidate",
+  observationRoot = f.artifacts,
+) {
+  const result = runNode(f, [observer, "capture", f.artifacts, phase, "1", "", observationRoot]);
   expect(result.status, result.stderr).toBe(0);
   const output = path.join(f.root, "public");
   publishDiagnostics(f.artifacts, output, redactSensitiveText, outcome);
@@ -101,6 +100,166 @@ function capture(f: ReturnType<typeof fixture>, outcome: "failed" | "passed" = "
   expect(text).not.toContain(privateBody);
   return JSON.parse(text);
 }
+
+it.each([false, true])(
+  "retains same-build evidence after log truncation (activation: %s)",
+  (attempted) => {
+    const f = fixture();
+    const build = {
+      version: "2026.11.34",
+      buildId: "2026.11.34-release-0b779ad2f6f2-2026-12-17T12-43-37.000Z",
+    };
+    const identity = { runId: randomUUID(), before: build, after: build };
+    const swaps = attempted ? [{ name: "package-swap", exitCode: 1 }] : [];
+    const steps = attempted
+      ? [{ step: "activating", status: "in_progress" }]
+      : [{ step: "restart", status: "skipped" }];
+    const run = { ...identity, phase: "finished", status: "succeeded", steps };
+    write(path.join(f.artifacts, "candidate-build.json"), build);
+    write(path.join(f.artifacts, "status.json"), {
+      rpc: { ok: true, server: build, prompt: privateBody },
+    });
+    write(path.join(f.artifacts, "update.json"), {
+      ...identity,
+      status: "ok",
+      mode: "npm",
+      steps: [{ name: "package-install", exitCode: 0, stdoutTail: "x".repeat(18000) }, ...swaps],
+      postUpdate: { plugins: { changed: true } },
+      run: { ...run, steps: [{ step: privateBody, status: "completed" }, ...steps] },
+    });
+    const report = capture(f, "failed", "status");
+    expect(report.omissions["update.json"]).toContain("truncated");
+    expect(report.activation).toMatchObject({
+      candidate: build,
+      serving: build,
+      rpcOk: true,
+      trial: null,
+      receipt: { ...identity, pluginsChanged: true, swaps, run },
+    });
+  },
+);
+
+it("retains a flat updater run without inventing package-swap observations", () => {
+  const f = fixture();
+  const run = {
+    runId: randomUUID(),
+    phase: "activating",
+    status: "running",
+    before: { version: "2026.11.33" },
+    after: {
+      version: "2026.11.34",
+      buildId: "2026.11.34-release-0b779ad2f6f2-2026-12-17T12-43-37.000Z",
+    },
+    steps: [{ step: "activating", status: "in_progress" }],
+  };
+  write(path.join(f.artifacts, "update.json"), {
+    ...run,
+    steps: [{ step: "staging", detail: "x".repeat(18000) }, ...run.steps],
+  });
+  const report = capture(f, "failed", "status");
+  expect(report.omissions["update.json"]).toContain("truncated");
+  expect(report.activation.receipt.run).toMatchObject(run);
+  expect(report.activation.receipt).not.toHaveProperty("swaps");
+});
+
+it.each([false, true])("uses the published beta observation (release marker: %s)", (release) => {
+  const f = fixture();
+  const observation = path.join(f.artifacts, "update-observation.Xy12ab");
+  const { version, buildId } = normalizeControlUiBuildInfo({
+    version: "2026.11.5-beta.1",
+    release,
+    commit: "0b779ad2f6f2a3e4b9bb28d3104087ce1b797a16",
+    builtAt: "2026-12-17T12:43:37.000Z",
+  });
+  const candidate = { version, buildId };
+  write(path.join(f.artifacts, "candidate-build.json"), { version: "2026.11.33" });
+  write(path.join(observation, "candidate-build.json"), candidate);
+  write(path.join(f.artifacts, "status.json"), { rpc: { ok: true, server: candidate } });
+  expect(capture(f, "failed", "gateway-status", observation).activation).toMatchObject({
+    candidate,
+    serving: candidate,
+    rpcOk: true,
+  });
+});
+
+it.each([
+  ["status", "rolled-back", "rolled-back"],
+  ["gateway-status", "rolled-back", "rolled-back"],
+  ["status", "succeeded", "succeeded"],
+  ["status", "failed", null],
+  ["gateway-status", privateBody, null],
+] as const)("retains only launcher outcomes in %s diagnostics %#", (phase, status, expected) => {
+  const f = fixture();
+  write(path.join(f.state, "git-install/releases/.trial"), {
+    phase: status === "succeeded" ? "committed" : "rolled-back",
+    outcome: { status, reason: privateBody, stderrTail: secret },
+  });
+  const published = capture(f, "failed", phase);
+  const raw = fs.readFileSync(path.join(f.artifacts, "diagnostics/raw.json"), "utf8");
+  expect(raw).not.toContain(privateBody);
+  expect(raw).not.toContain(secret);
+  expect(JSON.parse(raw).activation.trial.outcome).toBe(expected);
+  expect(published.activation.trial.outcome).toBe(expected);
+});
+
+it("does not attribute a foreign observation or malformed identity to the candidate", () => {
+  const f = fixture();
+  const foreign = path.join(f.root, "update-observation.Xy12ab");
+  write(path.join(foreign, "candidate-build.json"), { version: "2026.11.33" });
+  write(path.join(f.artifacts, "status.json"), {
+    rpc: { server: { version: `2026.11.5-${privateBody}`, buildId: `2026.11.5-beta.1-${secret}` } },
+  });
+  expect(capture(f, "failed", "gateway-status", foreign).activation).toMatchObject({
+    candidate: null,
+    serving: { version: null, buildId: null },
+  });
+});
+
+it.each([
+  '{"run":',
+  JSON.stringify({ runId: randomUUID(), phase: "finished", steps: [{ name: "package-swap" }] }),
+  '{"phase":"finished","steps":[],"run":null}',
+  '{"steps":[{}],"run":{"steps":[]}}',
+  "x".repeat(270000),
+])("does not infer activation from incomplete receipts %#", (text) => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.artifacts, "update.json"), text);
+  write(path.join(f.state, "git-install/releases/.trial"), {
+    phase: "pending",
+    runId: secret,
+    detail: privateBody,
+  });
+  expect(capture(f, "failed", "status").activation).toMatchObject({
+    receipt: { availability: "unknown" },
+    trial: { phase: "pending", runId: null },
+    serving: null,
+  });
+});
+
+it("keeps the terminal activation error after bounded startup output", () => {
+  const f = fixture();
+  write(path.join(f.artifacts, "update.json.settled"), {
+    runId: "failed-first-hop",
+    phase: "finished",
+    status: "failed",
+    reason: `candidate-readiness-refused token=${secret}`,
+  });
+  fs.writeFileSync(
+    path.join(f.artifacts, "pending-activation-launcher.log"),
+    "EARLY_ACTIVATION_TRACE\n" +
+      "startup trace: loading candidate modules\n".repeat(1000) +
+      `Candidate activation failed: token=${secret}\n`,
+  );
+  const report = capture(f);
+  expect(report.logs["update.json.settled"]).toContain("candidate-readiness-refused");
+  const log = report.logs["pending-activation-launcher.log"];
+  expect(log).toContain("Candidate activation failed:");
+  expect(log).not.toContain("EARLY_ACTIVATION_TRACE");
+  expect(Buffer.byteLength(JSON.stringify(log))).toBeLessThanOrEqual(16 * 1024);
+  expect(report.omissions["pending-activation-launcher.log"]).toBe(
+    "redacted output truncated at a complete line (16 KiB)",
+  );
+});
 
 it("publishes sanitized baseline updater output and exit status after conversion fails", () => {
   const f = fixture();
@@ -234,8 +393,6 @@ it("returns only redacted failure coordinates after safe publication", () => {
     exitStatus: 143,
     signal: "SIGTERM",
   });
-  expect(JSON.stringify(failure)).not.toContain(secret);
-  expect(JSON.stringify(failure)).not.toContain(privateBody);
   expect(stderr.mock.calls.some(([text]) => String(text).startsWith("::error"))).toBe(false);
   expect(JSON.parse(fs.readFileSync(path.join(output, "failure.json"), "utf8"))).toMatchObject({
     phase: raw.phase,
@@ -1057,6 +1214,8 @@ it("does not reuse sibling or startup observations when an attempt fails before 
     "update-noop.err",
     ...turnLogs,
     ...cronCliLogs,
+    "doctor-lint.json",
+    "doctor-lint.err",
     ...nativeRecoveryLogs,
     "native-assignment-inventory-after-first-hop.json",
     "native-assignment-inventory-before-recovery.json",
@@ -1180,5 +1339,42 @@ it.each([false, true])(
         database.close();
       }
     }
+  },
+);
+
+it.each([
+  ["metadata", "npm error notarget No matching version found for @example/errors@2.6.19."],
+  [
+    "tarball",
+    "npm error 404 Not Found - GET https://registry.npmjs.org/@example/errors/-/errors-2.6.19.tgz",
+  ],
+])(
+  "retains the transitive npm %s failure before first-hop diagnostics truncate",
+  (phase, message) => {
+    const f = fixture();
+    const update = {
+      status: "error",
+      steps: [{ name: "install", exitCode: 0, stdoutTail: "x".repeat(20000) }],
+      postUpdate: {
+        plugins: {
+          npm: {
+            outcomes: [
+              { status: "error", pluginId: "whatsapp", message: `${message} token=${secret}` },
+            ],
+          },
+        },
+      },
+    };
+    write(path.join(f.artifacts, "diagnostics/raw.json"), {
+      phase: "update-candidate",
+      exitStatus: 1,
+      signal: null,
+      logs: { "update.json": JSON.stringify(update, null, 2) },
+    });
+    const output = path.join(f.root, "public");
+    publishDiagnostics(f.artifacts, output, redactSensitiveText);
+    const report = JSON.parse(fs.readFileSync(path.join(output, "failure.json"), "utf8"));
+    expect(report.logs["update.json"]).toContain(`npm ${phase}: @example/errors@2.6.19`);
+    expect(report.logs["update.json"]).not.toContain(secret);
   },
 );

@@ -1,4 +1,3 @@
-// Withhold this run's terminal observations until Stop recovers from the Gateway's no-active-run answer.
 import { createServer } from "node:http";
 import path from "node:path";
 import { finished } from "node:stream/promises";
@@ -14,7 +13,7 @@ import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-d
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
 import {
-  connectChatGateway,
+  createChatGatewayFixture,
   createChatGatewayInstance,
   gatewayChatUrl,
 } from "./chat-real-gateway.test-support.ts";
@@ -59,7 +58,7 @@ type Frame = {
 };
 let artifactDir: string;
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startProvider>>;
 async function startProvider() {
   const completion = createDeferred();
@@ -140,14 +139,7 @@ async function startProvider() {
 const suite = createControlUiE2eSuite({
   name: "Chat Stop after a real Gateway finished the run",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("stop-finished-run");
     provider = await startProvider();
@@ -185,7 +177,7 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("restores the composer after Stop targets a run the Gateway already finished", async (context) => {
+  it("restores the composer when Stop identifies no cancelled run", async (context) => {
     await suite.runScenario(context, {
       retainedState: () => instance.stateDir,
       run: async () => {
@@ -202,7 +194,7 @@ suite.define(() => {
         let delayTerminalDescriptors = true;
         const deferredDescriptors: Array<() => void> = [];
         const sessionRow = async () => {
-          const result = await client.request<SessionsListResult>("sessions.list", {
+          const result = await getClient().request<SessionsListResult>("sessions.list", {
             agentId: "main",
             limit: 50,
           });
@@ -224,7 +216,6 @@ suite.define(() => {
             (payload.sessionId === undefined || payload.sessionId === capturedSessionId) &&
             (frame.event === "sessions.changed" || frame.event === "session.message")
           ) {
-            // Cleanup can trigger history before its terminal snapshot is published.
             return true;
           }
           if (payload.clientRunId === runId && payload.runId) {
@@ -253,7 +244,7 @@ suite.define(() => {
           }
           return false;
         };
-        await client.request("sessions.create", {
+        await getClient().request("sessions.create", {
           key: sessionKey,
           agentId: "main",
           label: "Stop finished run",
@@ -265,7 +256,7 @@ suite.define(() => {
             recordControlUiE2eFailureFacts(page, { dispatchMs: provider.dispatchMs });
             await page.addInitScript(() => {
               localStorage.setItem(
-                "openclaw:control-ui:community-invite:v2",
+                "openclaw:control-ui:community-invite:v3",
                 JSON.stringify({ dismissedAtMs: 1770000000000 }),
               );
             });
@@ -305,7 +296,6 @@ suite.define(() => {
               server.onMessage((message) => {
                 const raw = message.toString();
                 const wireFrame: Frame = JSON.parse(raw);
-                // Withhold logical notifications without dropping wire compression baselines.
                 const projected =
                   wireFrame.type === "event" &&
                   (wireFrame.event === "sessions.changed" || wireFrame.event === "session.message")
@@ -329,7 +319,6 @@ suite.define(() => {
                 }
                 if (shouldWithholdNotification(frame)) {
                   dropped += 1;
-                  // Preserve the sequence so reconnect cannot repair the deliberately missed terminal event.
                   const replacement = JSON.stringify({
                     ...frame,
                     event: "tick",
@@ -346,7 +335,7 @@ suite.define(() => {
                   };
                   const session = frame.payload?.session;
                   const historySession = frame.payload?.sessionInfo;
-                  const abortIndex = sent.findIndex((entry) => entry.method === "chat.abort");
+                  const abortIndex = sent.findIndex((entry) => entry.method === "sessions.abort");
                   const hasPreStopTerminalHistory =
                     withholdCompletionNotifications &&
                     request !== undefined &&
@@ -371,8 +360,6 @@ suite.define(() => {
                     frame.ok === true &&
                     (hasTerminalDescriptor || hasPreStopTerminalHistory)
                   ) {
-                    // Even compact idle rows retire ownership without status or lastRunId.
-                    // Only history requested after Stop can prove recovery.
                     deferredDescriptors.push(deliver);
                   } else {
                     deliver();
@@ -394,7 +381,6 @@ suite.define(() => {
             await page.goto(url.href);
             await enterControlUiSession(page);
             await waitForControlUiGatewayReady(page);
-            // The dashboard pairs first. Only the durable device connection can own the chat.
             const logins = sent
               .filter((frame) => frame.method === "connect")
               .map(
@@ -431,7 +417,6 @@ suite.define(() => {
               hasActiveRun: true,
               status: "running",
             });
-            // Cursor deltas carry session identity in sessionInfo instead of the full snapshot envelope.
             const activeHistoryResponse = () =>
               received.find((frame) => {
                 const request = sent.find((entry) => entry.id === frame.id);
@@ -507,26 +492,34 @@ suite.define(() => {
             });
             await stop.click();
             await expect
-              .poll(() => sent.find((frame) => frame.method === "chat.abort"), {
+              .poll(() => sent.find((frame) => frame.method === "sessions.abort"), {
                 timeout: 10_000,
               })
               .toBeDefined();
-            const abort = sent.find((frame) => frame.method === "chat.abort");
+            const abort = sent.find((frame) => frame.method === "sessions.abort");
             if (!abort) {
-              throw new Error("UNQUALIFIED: Stop did not send chat.abort");
+              throw new Error("UNQUALIFIED: Stop did not send sessions.abort");
             }
-            expect(abort.params).toMatchObject({ sessionKey, runId });
+            expect(abort.params).toMatchObject({ key: sessionKey, userInitiated: true });
             await expect
               .poll(() => received.find((frame) => frame.id === abort.id), { timeout: 10_000 })
-              .toMatchObject({ ok: true, payload: { ok: true, aborted: false, runIds: [] } });
+              .toMatchObject({
+                ok: true,
+                payload: {
+                  ok: true,
+                  status: expect.stringMatching(/^(?:aborted|no-active-run)$/),
+                  abortedRunId: null,
+                },
+              });
             expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(logins.length);
             await expect
               .poll(async () => (await browserState()).runId, {
                 timeout: 10_000,
                 message:
-                  "STALE_STOP: explicit no-active-run response did not reconcile completed local ownership",
+                  "STALE_STOP: Stop without a cancelled run ID did not reconcile completed local ownership",
               })
               .toBeNull();
+            await page.screenshot({ path: path.join(artifactDir, "02-stop-response.png") });
             await stop.waitFor({ state: "detached" });
             const abortIndex = sent.indexOf(abort);
             expect(
@@ -557,12 +550,17 @@ suite.define(() => {
             await page
               .getByRole("button", { name: "Send message", exact: true })
               .waitFor({ state: "visible" });
+            await expect
+              .poll(() =>
+                page.getByRole("button", { name: "Send message", exact: true }).isEnabled(),
+              )
+              .toBe(true);
             expect(
               await page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase),
             ).toBe("connected");
             expect(sockets).toBe(logins.length);
             expect(sent.filter((frame) => frame.method === "connect")).toHaveLength(logins.length);
-            expect(sent.filter((frame) => frame.method === "chat.abort")).toHaveLength(1);
+            expect(sent.filter((frame) => frame.method === "sessions.abort")).toHaveLength(1);
             expect(await composer.inputValue()).toBe("Next draft");
             await page.screenshot({ path: path.join(artifactDir, "03-send-restored.png") });
           },

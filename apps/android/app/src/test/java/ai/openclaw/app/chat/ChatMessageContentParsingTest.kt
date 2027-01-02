@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.GatewayCanvasHostRoute
+import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.ui.chat.completedToolDisplayName
 import ai.openclaw.app.ui.chat.readBoundedWidgetDocument
 import kotlinx.coroutines.test.runTest
@@ -295,7 +296,7 @@ class ChatMessageContentParsingTest {
     val surfaces =
       ChatWidgetSurfaceUrls(
         node = null,
-        operator = GatewayCanvasHostRoute(url = fallbackSurface, tlsFingerprintSha256 = null),
+        operator = GatewayCanvasHostRoute(url = fallbackSurface, tls = null),
       )
 
     val resolved = ChatWidgetUrlResolver.resolvePreferred(surfaces, target, excluding = null)
@@ -312,10 +313,10 @@ class ChatMessageContentParsingTest {
       val oldPin = "aa".repeat(32)
       val newPin = "bb".repeat(32)
       val failedUrl = ChatWidgetUrlResolver.resolve(oldSurface, target)
-      val failedResource = ChatWidgetResource(url = requireNotNull(failedUrl), tlsFingerprintSha256 = oldPin, surfaceRole = ChatWidgetSurfaceRole.NODE)
+      val failedResource = ChatWidgetResource(url = requireNotNull(failedUrl), tls = GatewayTlsParams(oldPin), surfaceRole = ChatWidgetSurfaceRole.NODE)
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = oldPin),
+          node = GatewayCanvasHostRoute(url = oldSurface, tls = GatewayTlsParams(oldPin)),
           operator = null,
         )
 
@@ -327,7 +328,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = {
             current =
               ChatWidgetSurfaceUrls(
-                node = GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = newPin),
+                node = GatewayCanvasHostRoute(url = newSurface, tls = GatewayTlsParams(newPin)),
                 operator = null,
               )
             null
@@ -336,7 +337,7 @@ class ChatMessageContentParsingTest {
         )
 
       assertEquals(ChatWidgetUrlResolver.resolve(newSurface, target), resolved?.url)
-      assertEquals(newPin, resolved?.tlsFingerprintSha256)
+      assertEquals(GatewayTlsParams(newPin), resolved?.tls)
     }
 
   @Test
@@ -347,10 +348,10 @@ class ChatMessageContentParsingTest {
       val oldPin = "aa".repeat(32)
       val newPin = "bb".repeat(32)
       val url = requireNotNull(ChatWidgetUrlResolver.resolve(surface, target))
-      val failedResource = ChatWidgetResource(url = url, tlsFingerprintSha256 = oldPin, surfaceRole = ChatWidgetSurfaceRole.NODE)
+      val failedResource = ChatWidgetResource(url = url, tls = GatewayTlsParams(oldPin), surfaceRole = ChatWidgetSurfaceRole.NODE)
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = surface, tlsFingerprintSha256 = oldPin),
+          node = GatewayCanvasHostRoute(url = surface, tls = GatewayTlsParams(oldPin)),
           operator = null,
         )
 
@@ -362,7 +363,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = {
             current =
               ChatWidgetSurfaceUrls(
-                node = GatewayCanvasHostRoute(url = surface, tlsFingerprintSha256 = newPin),
+                node = GatewayCanvasHostRoute(url = surface, tls = GatewayTlsParams(newPin)),
                 operator = null,
               )
             null
@@ -371,7 +372,7 @@ class ChatMessageContentParsingTest {
         )
 
       assertEquals(url, resolved?.url)
-      assertEquals(newPin, resolved?.tlsFingerprintSha256)
+      assertEquals(GatewayTlsParams(newPin), resolved?.tls)
     }
 
   @Test
@@ -384,8 +385,8 @@ class ChatMessageContentParsingTest {
       var refreshCount = 0
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = null),
-          operator = GatewayCanvasHostRoute(url = fallbackSurface, tlsFingerprintSha256 = null),
+          node = GatewayCanvasHostRoute(url = oldSurface, tls = null),
+          operator = GatewayCanvasHostRoute(url = fallbackSurface, tls = null),
         )
       val initialNode = ChatWidgetUrlResolver.resolvePreferred(current, target, excluding = null)
 
@@ -396,7 +397,7 @@ class ChatMessageContentParsingTest {
           currentSurfaceUrls = { current },
           refreshNodeSurface = {
             refreshCount += 1
-            current = current.copy(node = GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = null))
+            current = current.copy(node = GatewayCanvasHostRoute(url = newSurface, tls = null))
             null
           },
           refreshOperatorSurface = { null },
@@ -429,14 +430,14 @@ class ChatMessageContentParsingTest {
       val failedResource =
         ChatWidgetResource(
           url = requireNotNull(ChatWidgetUrlResolver.resolve(oldSurface, target)),
-          tlsFingerprintSha256 = null,
+          tls = null,
           surfaceRole = ChatWidgetSurfaceRole.OPERATOR,
         )
       var operatorRefreshCount = 0
       var current =
         ChatWidgetSurfaceUrls(
           node = null,
-          operator = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = null),
+          operator = GatewayCanvasHostRoute(url = oldSurface, tls = null),
         )
 
       val resolved =
@@ -447,7 +448,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = { null },
           refreshOperatorSurface = {
             operatorRefreshCount += 1
-            GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = null).also {
+            GatewayCanvasHostRoute(url = newSurface, tls = null).also {
               current = current.copy(operator = it)
             }
           },

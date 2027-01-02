@@ -12,21 +12,18 @@ import type {
   ChannelApprovalKind,
 } from "./approval-types.js";
 
-/** One native approval delivery target selected by the channel adapter plan. */
 export type ChannelApprovalNativePlannedTarget = {
   surface: ChannelApprovalNativeSurface;
   target: ChannelApprovalNativeTarget;
   reason: "preferred" | "fallback";
 };
 
-/** Complete native approval routing plan, including optional origin-chat notice state. */
 export type ChannelApprovalNativeDeliveryPlan = {
   targets: ChannelApprovalNativePlannedTarget[];
   originTarget: ChannelApprovalNativeTarget | null;
   notifyOriginWhenDmOnly: boolean;
 };
 
-/** Resolves the origin and approver-DM targets a channel should use for native approvals. */
 export async function resolveChannelNativeApprovalDeliveryPlan(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
@@ -89,7 +86,6 @@ export async function resolveChannelNativeApprovalDeliveryPlan(params: {
   }
 
   return {
-    // Keep the first surface/reason when origin and DM targets overlap.
     targets: dedupeByKey(plannedTargets, (entry) =>
       buildChannelApprovalNativeTargetKey(entry.target),
     ),

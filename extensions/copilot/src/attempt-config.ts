@@ -1,4 +1,4 @@
-import type { MessageOptions } from "@github/copilot-sdk";
+import type { MessageOptions } from "@microsoft/copilot-sdk";
 import type { AgentMessage, SandboxContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   detectAndLoadAgentHarnessPromptImages,
@@ -16,11 +16,12 @@ import {
   type ModelRefInputObject,
 } from "./attempt-types.js";
 import { createCopilotByokAuth, resolveCopilotAuth } from "./auth-bridge.js";
+import type { ClientCreateOptions } from "./client-options.js";
 import type { AssistantMessage, AssistantUsageSnapshot } from "./event-bridge.js";
 import type { PromptErrorWithCode } from "./prompt-error.js";
 import { resolveCopilotProvider, type ResolvedCopilotProvider } from "./provider-bridge.js";
 import { computeReplayMetadata, copilotToolMetasHavePotentialSideEffects } from "./replay-shim.js";
-import type { ClientCreateOptions, PoolKey } from "./runtime.js";
+import type { PoolKey } from "./runtime.js";
 
 export { toCopilotError };
 export function createResult(
@@ -131,8 +132,6 @@ export function createResult(
     messagingToolSentTexts: [],
     replayMetadata,
     sessionFileUsed: readNonEmptyString(params.sessionFile),
-    // Core adopts this identity before its next transcript write; SDK session
-    // identity belongs only in sdkSessionId and must not replace the host id.
     sessionIdUsed: params.sessionId,
     toolMetas,
     yieldDetected: state.yieldDetected === true,

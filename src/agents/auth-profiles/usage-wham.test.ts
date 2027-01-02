@@ -3,8 +3,6 @@ import { classifyWhamUsage, type WhamUsage } from "./usage-wham.js";
 
 const now = 1_700_000_000_000;
 
-// Observed shape for a Pro account whose weekly window is exhausted while
-// purchased credits keep serving requests.
 const exhaustedWeeklyWindow: WhamUsage["rate_limit"] = {
   limit_reached: true,
   primary_window: { used_percent: 100, reset_after_seconds: 363_981 },

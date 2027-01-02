@@ -133,11 +133,11 @@ export function catalogSessionRpc(client: GatewayClient) {
         message,
         idempotencyKey,
       }),
-    wait: (runId: string) =>
+    wait: (runId: string, timeoutMs = 30_000) =>
       client.request<{ status: string; error?: string }>(
         "agent.wait",
-        { runId, timeoutMs: 30_000 },
-        { timeoutMs: 35_000 },
+        { runId, timeoutMs },
+        { timeoutMs: timeoutMs + 5_000 },
       ),
     history: (sessionKey: string) =>
       client.request<{ messages: unknown[] }>("chat.history", { sessionKey }),

@@ -53,7 +53,6 @@ function matchesOriginSource(
   );
 }
 
-/** Execution resolvers open mutable stores. Observation uses their recorded owners on this reader. */
 function readSharedGitHubPublicationWorkspace(
   db: EngineConnection,
   session: SharedGitHubPublicationReadInput["session"],
@@ -114,8 +113,6 @@ function readSharedGitHubPublicationWorkspace(
       throw new Error("GitHub publication session worktree owner is unavailable.");
     }
   }
-  // Worktree GC retires idle checkouts while the session keeps its record. A retired or
-  // replaced checkout has no current publication; execution still re-proves ownership.
   if (
     !worktree ||
     worktree.id !== entry.worktree.id ||
@@ -132,7 +129,6 @@ function readSharedGitHubPublicationWorkspace(
   };
 }
 
-/** Shared observation never initializes schema, prepares identity, or resumes publication. */
 export function readSharedGitHubPublicationRequestInDatabase(
   db: EngineConnection,
   session: SharedGitHubPublicationReadInput["session"],
@@ -202,7 +198,6 @@ export function readSharedGitHubPublicationRequestInDatabase(
           ? row
           : undefined;
       }
-      // An explicitly selected terminal receipt is history, not discovery of the current workspace.
       if (row.status === "published" || row.status === "failed") {
         return row;
       }
@@ -216,7 +211,6 @@ export function readSharedGitHubPublicationRequestInDatabase(
     if ("status" in selector && selector.status === "published") {
       selection = selection.where("github_publication_requests.status", "=", "published");
     }
-    // Unbound terminal receipts are history, not evidence of the current workspace.
     if (!tableExists(db, "github_publication_session_lifecycles")) {
       const pending = executeSqliteQueryTakeFirstSync(
         db,
@@ -287,7 +281,6 @@ export function readSharedGitHubPublicationRequestInDatabase(
   });
 }
 
-/** Filter the mixed table before decoding; a private request ID never grants shared access. */
 export function readSharedRepositoryGitHubPublicationInDatabase(
   db: EngineConnection,
   session: SharedGitHubPublicationReadInput["session"],
@@ -366,7 +359,6 @@ export function readSharedRepositoryGitHubPublicationInDatabase(
         }
         continue;
       }
-      // An absent shared receipt must not make personal recovery depend on the workspace.
       if (!workspaceRead) {
         workspace = readSharedGitHubPublicationWorkspace(db, session, entry);
         workspaceRead = true;
@@ -374,7 +366,6 @@ export function readSharedRepositoryGitHubPublicationInDatabase(
       if (workspace?.kind !== "repository") {
         continue;
       }
-      // Validate before scope filtering: a corrupted binding is not evidence of absence.
       checked(row);
       assertReadableSharedGitHubPublication(row);
       if (

@@ -10,7 +10,6 @@ export async function resolveNodePushTransport(
   registration: NonNullable<Awaited<ReturnType<typeof loadApnsRegistration>>>,
   cfg?: OpenClawConfig,
 ) {
-  // Relay registrations must not read local APNs signing material.
   if (registration.transport === "relay") {
     const relay = resolveApnsRelayConfigFromEnv(process.env, (cfg ?? getRuntimeConfig()).gateway, {
       registrationRelayOrigin: registration.relayOrigin,

@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import { onTestFinished } from "vitest";
 import { createDiscordLivePolicyReader } from "../monitor/live-policy.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
@@ -48,7 +49,10 @@ defineDiscordVoiceTests(
             guilds: { g1: { channels: { "1001": { roles: ["role:voice-role"] } } } },
           },
         );
-        let cfg: OpenClawConfig = { channels: { discord: discordConfig } };
+        let cfg: OpenClawConfig = {
+          channels: { discord: discordConfig },
+          plugins: { enabled: false },
+        };
         const readPolicy = createDiscordLivePolicyReader({
           cfg,
           accountId: "default",
@@ -57,9 +61,11 @@ defineDiscordVoiceTests(
         });
         const client = createClient();
         let speakerHasRole = true;
+        const rosterStarted = createDeferred<void>();
         const releaseRoster = createDeferred<void>();
         client.fetchMember.mockImplementation(async (_guildId: string, userId: string) => {
           if (userId === "444") {
+            rosterStarted.resolve();
             await releaseRoster.promise;
           }
           return {
@@ -80,60 +86,68 @@ defineDiscordVoiceTests(
         agentCommandMock.mockResolvedValue({
           payloads: [{ text: "Authorized delegation completed." }],
         });
-        try {
-          expect(await manager.join({ guildId: "g1", channelId: "1001" })).toMatchObject({
-            ok: true,
+        const pending: { outcome?: Promise<unknown> } = {};
+        onTestFinished(async () => {
+          const stopped = manager.destroy();
+          releaseRoster.resolve();
+          await Promise.all([stopped, pending.outcome]);
+        });
+        expect(await manager.join({ guildId: "g1", channelId: "1001" })).toMatchObject({
+          ok: true,
+        });
+        configureVoiceStateGateway(client, () => [
+          { guild_id: "g1", channel_id: "1001", user_id: "444" },
+        ]);
+        beginSpeakerTurn(getSessionEntry(manager), {
+          userId: "333",
+          realAdmission: true,
+          senderIsOwner: false,
+          speakerLabel: "Previous label",
+          extraSystemPrompt: "Previous turn context",
+        }).close();
+        const runner = lastRealtimeBridgeParams().runAgentConsult;
+        expect(runner).toBeTypeOf("function");
+        const delegation = runner!({
+          prompt: "Check the current agenda",
+          ...(withSignal ? { signal: new AbortController().signal } : {}),
+        });
+        const outcome = delegation.then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+        pending.outcome = outcome;
+        await Promise.race([
+          rosterStarted.promise,
+          outcome.then(() => {
+            throw new Error("Native delegation settled before the roster lookup started");
+          }),
+        ]);
+        expect(client.fetchMember).toHaveBeenCalledWith("g1", "444");
+        expect(agentCommandMock).not.toHaveBeenCalled();
+        if (revocation === "policy") {
+          cfg = { ...cfg, channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
+        } else if (revocation === "role") {
+          speakerHasRole = false;
+        }
+        releaseRoster.resolve();
+        const result = await outcome;
+        if (revocation !== "none") {
+          expect(result).toMatchObject({
+            error: expect.objectContaining({
+              message: expect.stringContaining("authorization changed"),
+            }),
           });
-          configureVoiceStateGateway(client, () => [
-            { guild_id: "g1", channel_id: "1001", user_id: "444" },
-          ]);
-          beginSpeakerTurn(getSessionEntry(manager), {
-            userId: "333",
-            realAdmission: true,
-            senderIsOwner: false,
-            speakerLabel: "Previous label",
-            extraSystemPrompt: "Previous turn context",
-          }).close();
-          const runner = lastRealtimeBridgeParams().runAgentConsult;
-          expect(runner).toBeTypeOf("function");
-          const delegation = runner!({
-            prompt: "Check the current agenda",
-            ...(withSignal ? { signal: new AbortController().signal } : {}),
-          });
-          const outcome = delegation.then(
-            (value) => ({ value }),
-            (error: unknown) => ({ error }),
-          );
-          await vi.waitFor(() => expect(client.fetchMember).toHaveBeenCalledWith("g1", "444"));
           expect(agentCommandMock).not.toHaveBeenCalled();
-          if (revocation === "policy") {
-            cfg = { channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
-          } else if (revocation === "role") {
-            speakerHasRole = false;
-          }
-          releaseRoster.resolve();
-          const result = await outcome;
-          if (revocation !== "none") {
-            expect(result).toMatchObject({
-              error: expect.objectContaining({
-                message: expect.stringContaining("authorization changed"),
-              }),
-            });
-            expect(agentCommandMock).not.toHaveBeenCalled();
-          } else {
-            expect(result).toEqual({ value: { text: "Authorized delegation completed." } });
-            expect(agentCommandMock).toHaveBeenCalledOnce();
-            expect(lastAgentCommandArgs()).toMatchObject({
-              runContext: { senderId: "333" },
-              extraSystemPrompt: expect.stringContaining(
-                'user_id="444" display_name="Roster member"',
-              ),
-            });
-            expect(lastAgentCommandArgs().extraSystemPrompt).not.toContain("Previous turn context");
-          }
-        } finally {
-          releaseRoster.resolve();
-          await manager.destroy();
+        } else {
+          expect(result).toEqual({ value: { text: "Authorized delegation completed." } });
+          expect(agentCommandMock).toHaveBeenCalledOnce();
+          expect(lastAgentCommandArgs()).toMatchObject({
+            runContext: { senderId: "333" },
+            extraSystemPrompt: expect.stringContaining(
+              'user_id="444" display_name="Roster member"',
+            ),
+          });
+          expect(lastAgentCommandArgs().extraSystemPrompt).not.toContain("Previous turn context");
         }
       },
     );
@@ -168,7 +182,10 @@ defineDiscordVoiceTests(
           },
         },
       );
-      const manager = createManager(config, client, { channels: { discord: config } });
+      const manager = createManager(config, client, {
+        channels: { discord: config },
+        plugins: { enabled: false },
+      });
       expect(await manager.join({ guildId: "g1", channelId: "1001" })).toMatchObject({ ok: true });
       const entry = getSessionEntry(manager);
       const beginUtterance = async () => {
@@ -211,7 +228,6 @@ defineDiscordVoiceTests(
           fixture.setAllowed(true);
           await vi.advanceTimersByTimeAsync(1_000);
           expect(agentCommandMock).not.toHaveBeenCalled();
-          // A later, independently admitted utterance still reaches the agent.
           await fixture.beginUtterance();
           fixture.bridge.onTranscript?.("user", "Read the agenda", true);
           await vi.advanceTimersByTimeAsync(0);

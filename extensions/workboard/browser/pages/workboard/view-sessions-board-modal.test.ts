@@ -71,7 +71,6 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
   function enter(field: HTMLInputElement | HTMLTextAreaElement | null, value: string) {
     const input = expectDefined(field, "text field");
     const raw = ` ${value}`;
-    // Programmatic input skips the browser's raw length constraint on a paste.
     expect.soft(raw.length).toBeLessThanOrEqual(input.maxLength < 0 ? Infinity : input.maxLength);
     input.value = raw;
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -83,6 +82,7 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
   form.requestSubmit();
   await vi.advanceTimersByTimeAsync(0);
   expect(form.querySelector('[role="alert"]')?.textContent).toContain("column label");
+  expect(page.activeNotices()).toEqual([]);
   expect(page.request.mock.calls.map(([method]) => method)).not.toContain(
     "workboard.boards.upsert",
   );

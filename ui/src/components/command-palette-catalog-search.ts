@@ -8,6 +8,7 @@ import type {
   SkillStatusReport,
 } from "../api/types.ts";
 import {
+  DEFAULT_SETTINGS_ROUTE,
   SETTINGS_SEARCHABLE_SUBPAGE_ROUTES,
   subtitleForRoute,
   visibleSettingsNavigationGroups,
@@ -19,6 +20,7 @@ import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
+import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
@@ -61,7 +63,6 @@ export type CommandPaletteItem = {
   hasPluginIcon?: boolean;
   description?: string;
   searchText?: string;
-  /** Searchable only while the current model catalog permits unrestricted selection. */
   primaryModel?: string;
 };
 
@@ -118,7 +119,9 @@ function getCommandPaletteBaseItems(
     navigationItem("skills", t("palette.items.skills"), "zap"),
     navigationItem("plugins", t("palette.items.plugins"), "plug"),
     navigationItem("apps", t("palette.items.apps"), "layoutGrid"),
-    navigationItem("appearance", t("palette.items.settings"), "settings", { id: "settings" }),
+    navigationItem(DEFAULT_SETTINGS_ROUTE, t("palette.items.settings"), "settings", {
+      id: "settings",
+    }),
     navigationItem("agents", t("palette.items.agents"), "folder"),
     {
       id: "slash:verbose",
@@ -149,62 +152,155 @@ function getCommandPaletteBaseItems(
   ];
 }
 
+type NormalizedSearchFields = {
+  rawLabel: string;
+  rawDescription: string | undefined;
+  rawSearchText: string | undefined;
+  rawPrimaryModel: string | undefined;
+  label: string;
+  description: string;
+  searchText: string;
+  primaryModel: string;
+};
+
+const normalizedItemFields = new WeakMap<CommandPaletteItem, NormalizedSearchFields>();
+const labelCollator = new Intl.Collator();
+
+function normalizeSearchField(value: string | undefined): string {
+  const lowered = normalizeLowercaseStringOrEmpty(value);
+  return lowered ? lowered.normalize("NFC") : "";
+}
+
+function readNormalizedSearchFields(item: CommandPaletteItem): NormalizedSearchFields {
+  const cached = normalizedItemFields.get(item);
+  if (
+    cached &&
+    cached.rawLabel === item.label &&
+    cached.rawDescription === item.description &&
+    cached.rawSearchText === item.searchText &&
+    cached.rawPrimaryModel === item.primaryModel
+  ) {
+    return cached;
+  }
+  const fields: NormalizedSearchFields = {
+    rawLabel: item.label,
+    rawDescription: item.description,
+    rawSearchText: item.searchText,
+    rawPrimaryModel: item.primaryModel,
+    label: normalizeSearchField(item.label),
+    description: normalizeSearchField(item.description),
+    searchText: normalizeSearchField(item.searchText),
+    primaryModel: normalizeSearchField(item.primaryModel),
+  };
+  normalizedItemFields.set(item, fields);
+  return fields;
+}
+
+function compareCommandPaletteLabels(left: string, right: string): number {
+  return labelCollator.compare(left, right);
+}
+
 export function filterCommandPaletteItems(params: {
   query: string;
   includeSlashCommands: boolean;
-  sessionItems: readonly CommandPaletteItem[];
   catalogItems: readonly CommandPaletteItem[];
   desktopAvailable: boolean;
   custodianAvailable: boolean;
   primaryModelSearch?: boolean;
-}): CommandPaletteItem[] {
+}) {
   const baseItems = getCommandPaletteBaseItems(
     params.desktopAvailable,
     params.custodianAvailable,
   ).filter((item) => params.includeSlashCommands || item.category !== "search");
   if (!params.query) {
-    return baseItems;
+    return { named: baseItems, more: [] };
   }
-  const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
+  const query = normalizeSearchField(params.query);
   const metadataRank = 1;
-  const matchRank = (item: CommandPaletteItem) => {
-    const label = normalizeLowercaseStringOrEmpty(item.label).normalize("NFC");
-    const position = label.indexOf(query);
+  const matchRank = (item: CommandPaletteItem, minRank: number) => {
+    const fields = readNormalizedSearchFields(item);
+    const position = fields.label.indexOf(query);
     if (position >= 0) {
-      return label === query ? 4 : position === 0 ? 3 : 2;
+      return fields.label === query ? 4 : position === 0 ? 3 : 2;
     }
-    return normalizeLowercaseStringOrEmpty(item.description).normalize("NFC").includes(query) ||
-      normalizeLowercaseStringOrEmpty(item.searchText).normalize("NFC").includes(query) ||
-      (params.primaryModelSearch &&
-        normalizeLowercaseStringOrEmpty(item.primaryModel).normalize("NFC").includes(query))
+    if (minRank > metadataRank) {
+      return 0;
+    }
+    return fields.description.includes(query) ||
+      fields.searchText.includes(query) ||
+      (params.primaryModelSearch && fields.primaryModel.includes(query))
       ? metadataRank
       : 0;
   };
-  const ranked = (items: readonly CommandPaletteItem[]) =>
-    items
-      .map((item) => ({ item, rank: matchRank(item) }))
-      .filter(({ rank }) => rank > 0)
-      .toSorted(
-        (left, right) => right.rank - left.rank || left.item.label.localeCompare(right.item.label),
-      );
-  const commandMatches = [
-    ...ranked(baseItems),
-    ...ranked(params.catalogItems).slice(0, CATALOG_SEARCH_LIMIT),
-  ].toSorted((left, right) => right.rank - left.rank);
+  const rankedBase: Array<{ item: CommandPaletteItem; rank: number }> = [];
+  for (const item of baseItems) {
+    const rank = matchRank(item, 1);
+    if (rank > 0) {
+      rankedBase.push({ item, rank });
+    }
+  }
+  rankedBase.sort(
+    (left, right) =>
+      right.rank - left.rank || compareCommandPaletteLabels(left.item.label, right.item.label),
+  );
+  const topCatalog: Array<{ item: CommandPaletteItem; rank: number }> = [];
+  for (const item of params.catalogItems) {
+    const cutoff =
+      topCatalog.length === CATALOG_SEARCH_LIMIT ? topCatalog[CATALOG_SEARCH_LIMIT - 1] : undefined;
+    const rank = matchRank(item, cutoff ? cutoff.rank : 1);
+    if (rank === 0) {
+      continue;
+    }
+    if (
+      cutoff &&
+      (rank < cutoff.rank ||
+        (rank === cutoff.rank && compareCommandPaletteLabels(item.label, cutoff.item.label) >= 0))
+    ) {
+      continue;
+    }
+    let insertAt = topCatalog.length;
+    while (insertAt > 0) {
+      const previous = topCatalog[insertAt - 1]!;
+      if (
+        rank > previous.rank ||
+        (rank === previous.rank && compareCommandPaletteLabels(item.label, previous.item.label) < 0)
+      ) {
+        insertAt -= 1;
+      } else {
+        break;
+      }
+    }
+    topCatalog.splice(insertAt, 0, { item, rank });
+    if (topCatalog.length > CATALOG_SEARCH_LIMIT) {
+      topCatalog.pop();
+    }
+  }
+  const commandMatches = [...rankedBase, ...topCatalog].toSorted(
+    (left, right) => right.rank - left.rank,
+  );
+  const named: CommandPaletteItem[] = [];
+  const more: CommandPaletteItem[] = [];
+  for (const { item, rank } of commandMatches) {
+    if (rank > metadataRank) {
+      named.push(item);
+    } else if (rank === metadataRank) {
+      more.push(Object.assign({}, item, { category: "more" as const }));
+    }
+  }
+  return { named, more };
+}
+
+export function mergeCommandPaletteItems(
+  commands: ReturnType<typeof filterCommandPaletteItems>,
+  sessionItems: readonly CommandPaletteItem[],
+) {
   const sessions = (category: CommandPaletteItem["category"]) =>
-    params.sessionItems.filter((item) => item.category === category);
-  // Commands you named, your sessions, archived sessions, loose command matches by
-  // description or keyword, then message text.
+    sessionItems.filter((item) => item.category === category);
   return [
-    ...commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
+    ...commands.named,
     ...sessions("chats"),
     ...sessions("archived"),
-    // A separate group keeps loose matches from joining a named match's group up top.
-    ...commandMatches
-      .filter(({ rank }) => rank === metadataRank)
-      .map(({ item }): CommandPaletteItem =>
-        Object.assign({}, item, { category: "more" as const }),
-      ),
+    ...commands.more,
     ...sessions("messages"),
   ];
 }
@@ -267,89 +363,105 @@ export function getStaticCommandPaletteCatalogItems(
   ];
 }
 
-export async function loadCommandPaletteCatalogItems(params: {
+export const COMMAND_PALETTE_CATALOG_SOURCES = [
+  "agents",
+  "automations",
+  "skills",
+  "plugins",
+] as const;
+export type CommandPaletteCatalogSource = (typeof COMMAND_PALETTE_CATALOG_SOURCES)[number];
+
+export function commandPaletteCatalogReads(params: {
   client: GatewayBrowserClient;
   agentId: string;
   agents: () => Promise<AgentsListResult | null>;
   methodAvailable: (method: string) => boolean;
-}): Promise<CommandPaletteItem[]> {
+}): Record<CommandPaletteCatalogSource, () => Promise<CommandPaletteItem[]>> {
   const requestIfAvailable = async <T>(
     method: string,
     requestParams: unknown,
   ): Promise<T | null> =>
-    params.methodAvailable(method)
-      ? params.client.request<T>(method, requestParams).catch(() => null)
-      : null;
-  const [agents, automations, skills, plugins] = await Promise.all([
-    params.agents().catch(() => null),
-    params.methodAvailable("cron.list")
-      ? readCronInventory(params.client, {
-          includeDisabled: true,
-          compact: true,
-          limit: 200,
-          offset: 0,
-          sortBy: "name",
-          sortDir: "asc",
-        }).catch(() => null)
-      : null,
-    requestIfAvailable<SkillStatusReport>("skills.status", { agentId: params.agentId }),
-    requestIfAvailable<PluginListResult>("plugins.list", {}),
-  ]);
-
-  return [
-    ...(agents?.agents ?? []).map((agent) => ({
-      id: `agent-${agent.id}`,
-      label: agent.identity?.name ?? agent.name ?? agent.id,
-      icon: "bot" as const,
-      category: "agents" as const,
-      action: "nav:agents",
-      agentId: agent.id,
-      description: agent.id,
-      searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
-      primaryModel: agent.model?.primary,
-    })),
-    ...(automations?.jobs ?? []).map((job) => ({
-      id: `automation-${job.id}`,
-      label: job.displayName ?? job.name,
-      icon: "automations" as const,
-      category: "automations" as const,
-      action: "nav:cron",
-      search: `?job=${encodeURIComponent(job.id)}`,
-      searchText: [job.id, job.declarationKey, job.name, job.agentId].filter(Boolean).join(" "),
-    })),
-    ...(skills?.skills ?? []).map((skill) => ({
-      id: `skill-${skill.skillKey}`,
-      label: skill.name,
-      icon: "zap" as const,
-      category: "skills" as const,
-      action: "nav:skills",
-      skillKey: skill.skillKey,
-      search: `?agent=${encodeURIComponent(params.agentId)}`,
-      description: skill.description,
-      searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),
-    })),
-    ...(plugins?.plugins ?? []).map((plugin) => ({
-      id: `plugin-${plugin.id}`,
-      label: plugin.name,
-      icon: "plug" as const,
-      category: "plugins" as const,
-      action: plugin.installed ? "nav:plugin-settings" : "nav:plugins",
-      pluginId: plugin.id,
-      catalogId: plugin.installed ? undefined : plugin.catalogId,
-      hasPluginIcon: plugin.hasIcon,
-      description: plugin.description,
-      searchText: [plugin.id, plugin.packageName, plugin.category, plugin.kind?.join(" ")]
-        .filter(Boolean)
-        .join(" "),
-    })),
-  ];
+    params.methodAvailable(method) ? params.client.request<T>(method, requestParams) : null;
+  return {
+    agents: async () =>
+      (await params.agents().catch(() => null))?.agents.map((agent) => ({
+        id: `agent-${agent.id}`,
+        label: agent.identity?.name ?? agent.name ?? agent.id,
+        icon: "bot" as const,
+        category: "agents" as const,
+        action: "nav:agents",
+        agentId: agent.id,
+        description: agent.id,
+        searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
+        primaryModel: agent.model?.primary,
+      })) ?? [],
+    automations: async () => {
+      if (!params.methodAvailable("cron.list")) {
+        return [];
+      }
+      const automations = await readCronInventory(params.client, {
+        includeDisabled: true,
+        compact: true,
+        limit: 200,
+        offset: 0,
+        sortBy: "name",
+        sortDir: "asc",
+      }).catch((error: unknown) => {
+        if (isGatewayAccessDeniedError(error)) {
+          return null;
+        }
+        throw error;
+      });
+      return (automations?.jobs ?? []).map((job) => ({
+        id: `automation-${job.id}`,
+        label: job.displayName ?? job.name,
+        icon: "automations" as const,
+        category: "automations" as const,
+        action: "nav:cron",
+        search: `?job=${encodeURIComponent(job.id)}`,
+        searchText: [job.id, job.declarationKey, job.name, job.agentId].filter(Boolean).join(" "),
+      }));
+    },
+    skills: async () => {
+      const skills = await requestIfAvailable<SkillStatusReport>("skills.status", {
+        agentId: params.agentId,
+      });
+      return (skills?.skills ?? []).map((skill) => ({
+        id: `skill-${skill.skillKey}`,
+        label: skill.name,
+        icon: "zap" as const,
+        category: "skills" as const,
+        action: "nav:skills",
+        skillKey: skill.skillKey,
+        search: `?agent=${encodeURIComponent(params.agentId)}`,
+        description: skill.description,
+        searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),
+      }));
+    },
+    plugins: async () => {
+      const plugins = await requestIfAvailable<PluginListResult>("plugins.list", {});
+      return (plugins?.plugins ?? []).map((plugin) => ({
+        id: `plugin-${plugin.id}`,
+        label: plugin.name,
+        icon: "plug" as const,
+        category: "plugins" as const,
+        action: plugin.installed ? "nav:plugin-settings" : "nav:plugins",
+        pluginId: plugin.id,
+        catalogId: plugin.installed ? undefined : plugin.catalogId,
+        hasPluginIcon: plugin.hasIcon,
+        description: plugin.description,
+        searchText: [plugin.id, plugin.packageName, plugin.category, plugin.kind?.join(" ")]
+          .filter(Boolean)
+          .join(" "),
+      }));
+    },
+  };
 }
 
 export function getCommandPaletteModelItems(
   catalog: Pick<ModelCatalogResult, "models">,
 ): CommandPaletteItem[] {
   return catalog.models.map((model) => ({
-    // Both IDs can contain separators; selection needs a lossless pair.
     id: `model-${JSON.stringify([model.provider, model.id])}`,
     label: model.name || model.id,
     icon: "brain" as const,

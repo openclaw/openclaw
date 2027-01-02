@@ -158,7 +158,6 @@ function readImmutableProcess(pid: number) {
   return { processStartTicks: String(started), runtimePath, generationPath };
 }
 
-/** Used at the last synchronous effect boundary, never as a persisted grant. */
 export function assertImmutableServiceProcessCurrent(observed: ImmutableServiceObservation): void {
   if (observed.phase !== "running" || observed.pid === null) {
     throw new Error("The immutable Gateway is not running.");
@@ -180,7 +179,6 @@ function assertOutsideService(controlGroup: string): void {
   }
 }
 
-/** Recorded process facts are evidence only; the executor supplies live authority. */
 export function assertImmutableServiceStoppedCurrent(
   observed: Pick<ImmutableServiceObservation, "pid" | "processStartTicks" | "controlGroup">,
 ): void {
@@ -242,8 +240,6 @@ export async function inspectImmutableActivationService(params: {
       );
     }
     if (!physicalGeneration && params.allowStarting) {
-      // Before execve, the packaged launcher still has its original argv. The
-      // Gateway later changes process.title, so never infer a serving generation from it.
       const argv = fsSync.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
       if (argv.at(-1) === "") {
         argv.pop();
@@ -407,8 +403,6 @@ export async function controlImmutableService(
             },
           });
         } catch (error) {
-          // Reconcile only a known refusal before dispatch. A lost native reply
-          // may still accept a delayed stop and must retain explicit recovery.
           if (action !== "stop" || dispatchRefusal?.error !== error) {
             throw error;
           }

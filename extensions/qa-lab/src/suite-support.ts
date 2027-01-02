@@ -1,12 +1,6 @@
 import { parseBooleanValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { QaSuiteScenarioResult } from "./suite-types.js";
 
-/**
- * One bounded retry for live-model flake: flow scenarios time out under model
- * latency spikes, so a first failure gets a single rerun. A retry pass keeps
- * the first attempt visible in details; a retry failure keeps the original
- * diagnostics so deterministic regressions still fail the suite.
- */
 export async function runQaScenarioWithFlakeRetry(
   run: () => Promise<QaSuiteScenarioResult>,
   onRetry?: () => void,

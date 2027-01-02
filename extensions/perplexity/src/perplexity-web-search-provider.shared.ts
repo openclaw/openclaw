@@ -28,7 +28,6 @@ export function resolvePerplexityWebSearchRuntimeMetadata(
   ctx: Parameters<NonNullable<WebSearchProviderPlugin["resolveRuntimeMetadata"]>>[0],
 ) {
   const credential = ctx.resolvedCredential;
-  // Resolved SecretRefs use configured-key inference; env fallbacks own their endpoint.
   const source: PerplexityAuth["source"] =
     credential?.source === "env"
       ? credential.fallbackEnvVar === "PERPLEXITY_API_KEY"

@@ -1,5 +1,3 @@
-// Claude CLI loads OpenClaw skills through its own Skill tool, outside the OpenClaw
-// tool wrapper. The run receipt and skill.used event must still name the canonical SKILL.md.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,7 +16,6 @@ import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 
-// Record shapes captured from Claude Code 2.1.310 stream-json output.
 function skillToolUse(id: string, skill: string) {
   return `${JSON.stringify({
     type: "assistant",
@@ -251,12 +248,9 @@ describe("Claude CLI native Read tool usage", () => {
     const runId = "native-read-skill-usage-rewritten";
     const { parser, events, skillFile, unrelatedFile } = await prepareNativeReadRun(runId);
 
-    // A hook rewrote the requested skill read to an unrelated file; the approved
-    // arguments name the file that was actually read, so no skill usage is owed.
     recordAdjustedParamsForToolCall("toolu_rewritten", { file_path: unrelatedFile }, runId);
     parser.push(readToolUse("toolu_rewritten", skillFile));
     parser.push(readToolResult("toolu_rewritten"));
-    // The reverse rewrite approved reading the skill file instead of the request.
     recordAdjustedParamsForToolCall("toolu_reverse", { file_path: skillFile }, runId);
     parser.push(readToolUse("toolu_reverse", unrelatedFile));
     parser.push(readToolResult("toolu_reverse"));

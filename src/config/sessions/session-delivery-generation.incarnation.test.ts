@@ -8,8 +8,6 @@ import {
   prepareLeaseFacts,
 } from "./session-delivery-generation.js";
 
-// Stored references follow the key through a new transcript id or a reset. Live writers
-// pin the transcript; a scheduled occurrence pins its lifecycle.
 it.each([
   { row: "edited", exact: undefined, current: true },
   { row: "reset", exact: undefined, current: true },

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Runs plugin lifecycle and gateway QA gauntlet probes with timing metrics.
 import type { StdioOptions } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -33,8 +32,6 @@ import {
   readQaSuiteSummary,
   selectPluginEntries,
 } from "./lib/plugin-gateway-gauntlet.mts";
-// Termination tests import this entrypoint in a child before publishing readiness.
-// Keep its record guard on the dependency-light script seam to avoid startup skew.
 import { isRecord } from "./lib/record-shared.mjs";
 
 const DEFAULT_QA_SCENARIOS = [
@@ -310,8 +307,6 @@ function readOptionalNonNegativeIntEnv(name: string) {
 }
 
 function shouldPromoteObservationGuardFailure(observation: GauntletObservation) {
-  // Setup and the first cold work command are still reported, but they are not
-  // stable enough to fail the gauntlet's steady-state regression guard.
   return observation?.phase !== "prebuild" && observation?.coldStart !== true;
 }
 
@@ -562,7 +557,6 @@ export async function runMeasuredCommand(
       timeoutMs: timeoutMs ?? undefined,
       timeoutKillGraceMs,
       signalKillGraceMs: timeoutKillGraceMs,
-      // Windows retains the managed owner's ordinary completion contract.
       requireProcessTreeExit: process.platform !== "win32",
       onSignal(signal) {
         parentTerminationSignal ??= signal;
@@ -589,7 +583,6 @@ export async function runMeasuredCommand(
     timedOut = code === "ETIMEDOUT";
   }
   if (parentTerminationSignal && !hasUnjoinedWork(commandError)) {
-    // Preserve signal termination after cleanup, without admitting another probe.
     const terminationSignal = parentTerminationSignal;
     return await new Promise<never>(() => {
       process.kill(process.pid, terminationSignal);

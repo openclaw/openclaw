@@ -3,27 +3,35 @@ import { resolveOwnerPromptNumbers } from "../owner-display.js";
 import { resolveSessionPromptRoute } from "../runtime-capabilities.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
 
-/** Project admitted command facts into embedded and CLI tool and prompt construction. */
 export function buildCommandAttemptToolContext(
   params: Pick<
     AgentAttemptParams,
     "cfg" | "messageChannel" | "opts" | "runContext" | "sessionEntry" | "spawnedBy"
   >,
 ) {
-  // Owners are a config fact of the session's conversation: a session with a stored external
-  // route shows that route's owners on every turn source (completions, sessions_send).
   const ownerRoute = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
     channel: params.messageChannel,
     accountId: params.runContext.accountId,
   });
+  const { opts } = params;
+  const forwardedToAnotherSession =
+    opts.inputProvenance?.kind === "inter_session" &&
+    opts.sessionKey &&
+    opts.sessionKey !== opts.requesterOrigin?.sessionKey &&
+    (opts.replyTo ?? opts.to);
   return {
     requesterOrigin: params.opts.requesterOrigin,
+    toolPolicyCeilingOrigin: params.opts.toolPolicyCeilingOrigin,
     operatorProfileId: params.opts.operatorAuthority?.profileId,
     conversationId: params.opts.requesterOrigin?.conversationId ?? params.runContext.chatId,
+    messageThreadId: forwardedToAnotherSession
+      ? opts.threadId
+      : (opts.requesterOrigin?.messageThreadId ?? opts.threadId ?? undefined),
     chatType: params.opts.requesterOrigin?.chatType,
     messageChannel: params.messageChannel,
     messageProvider: params.opts.messageProvider ?? params.messageChannel,
     agentAccountId: params.runContext.accountId,
+    messageActionTurnCapability: params.opts.messageActionTurnCapability,
     groupId: params.runContext.groupId,
     groupChannel: params.runContext.groupChannel,
     groupSpace: params.runContext.groupSpace,
@@ -35,6 +43,9 @@ export function buildCommandAttemptToolContext(
     currentInboundAudio: params.runContext.currentInboundAudio,
     replyToMode: params.runContext.replyToMode,
     senderId: params.runContext.senderId,
+    senderName: params.runContext.senderName,
+    senderUsername: params.runContext.senderUsername,
+    senderE164: params.runContext.senderE164,
     mcpRequesterProfileId: params.runContext.mcpRequesterProfileId,
     senderIsOwner: params.opts.senderIsOwner,
     ownerNumbers: resolveOwnerPromptNumbers({

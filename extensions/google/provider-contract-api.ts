@@ -27,7 +27,7 @@ export function createGoogleProvider(): ProviderPlugin {
           choiceId: "gemini-api-key",
           choiceLabel: "Gemini API key",
           groupId: "google",
-          groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+          groupLabel: "Google",
           groupHint: "Sign in with Google to use Gemini models",
         },
       },

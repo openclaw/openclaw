@@ -1,8 +1,10 @@
 import "../../auth-profiles/external-auth.test-support.js";
+import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
 import * as providerRuntime from "../../../plugins/provider-runtime.js";
+import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import {
@@ -13,6 +15,7 @@ import * as authorizationOwner from "../../auth-profiles/authorization.js";
 import { createOAuthManager } from "../../auth-profiles/oauth-manager.js";
 import * as profileLock from "../../auth-profiles/oauth-profile-lock.js";
 import { readAuthProfileStoreForTest, storeWith } from "../../auth-profiles/oauth-test-utils.js";
+import { loadPersistedSharedAuthProfileStore } from "../../auth-profiles/persisted.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../auth-profiles/profiles.js";
 import {
   withSetupCredentialAccess,
@@ -27,6 +30,7 @@ import {
   getApiKeyForModelCore,
 } from "../../model-auth.js";
 import * as modelProfiles from "../../model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../../model-profile-thinking.test-support.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as modelResolver from "../model.js";
@@ -43,7 +47,7 @@ import * as modelSetup from "./model-setup.js";
 import { createEmbeddedRunProgressController } from "./progress-controller.js";
 import * as dispatchOwner from "./run-attempt-dispatch.js";
 import { prepareEmbeddedRunTransport } from "./runtime-preparation.js";
-import { prepareEmbeddedRunRuntime } from "./runtime.js";
+import * as runtimeOwner from "./runtime.js";
 import * as sessionPromptOwner from "./session-prompt-state.js";
 
 afterEach(() => {
@@ -180,12 +184,14 @@ it.each([
   "canceled",
   "post-auth",
   "returned",
+  "profile-thinking",
   "transport-refresh",
   "admission",
   "admitted",
   "session",
   "context",
   "context-stage",
+  "retired",
   "execution",
 ] as const)(
   "owns actual captured account authorization through %s startup and handoff",
@@ -204,15 +210,35 @@ it.each([
           },
         });
       }
-      const model = authState.models.runtime;
+      const profileThinking = scenario === "profile-thinking";
+      const model = profileThinking
+        ? { ...authState.models.runtime, reasoning: true, thinkingLevelMap: { high: null } }
+        : directTransport
+          ? { ...authState.models.runtime, parameterCount: 50_000_000_001 }
+          : authState.models.runtime;
+      const preparedModelProfile = profileThinking
+        ? prepareThinkingProfileFixture({
+            provider,
+            modelId: model.id,
+            wireModelId: model.id,
+            level: "high",
+          })
+        : undefined;
+      if (profileThinking) {
+        vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile").mockImplementation(
+          ({ context }) => ({
+            levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            defaultLevel: context.modelProfileDefaultThinkingLevel ?? "low",
+            requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
+          }),
+        );
+      }
       const harness = {
         id: "openclaw",
         label: "Startup fixture",
         supports: () => ({ supported: true as const }),
         runAttempt: vi.fn(),
       };
-      // Model selection and installation precede the lifecycle under test. Keep
-      // auth planning, controller creation, capture, writer facts and disposal real.
       const discovery = modelResolver.createEmptyAgentDiscoveryStores();
       vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
         model,
@@ -297,7 +323,17 @@ it.each([
           new Error("fixture context preparation failed"),
         );
       }
-      if (scenario === "execution") {
+      if (scenario === "retired") {
+        const prepare = runtimeOwner.prepareEmbeddedRunRuntime;
+        vi.spyOn(runtimeOwner, "prepareEmbeddedRunRuntime").mockImplementationOnce(
+          async (input) => {
+            const prepared = await prepare(input);
+            admission.close();
+            return prepared;
+          },
+        );
+      }
+      if (scenario === "execution" || scenario === "retired") {
         vi.spyOn(dispatchOwner, "prepareAndDispatchEmbeddedRunAttempt").mockImplementation(
           async () => {
             captures[0]!.handle.assertCurrent();
@@ -309,7 +345,9 @@ it.each([
       }
       let runtime: Awaited<ReturnType<typeof prepareEmbeddedRunTransport>> | undefined;
       let refreshedRuntime: Awaited<ReturnType<typeof prepareEmbeddedRunTransport>> | undefined;
-      let admittedRuntime: Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>> | undefined;
+      let admittedRuntime:
+        | Awaited<ReturnType<typeof runtimeOwner.prepareEmbeddedRunRuntime>>
+        | undefined;
       const writers: AsyncDisposable[] = [];
       try {
         const transportInput: Parameters<typeof prepareEmbeddedRunTransport>[0] = {
@@ -340,7 +378,8 @@ it.each([
                 }
               : { plugins: { enabled: false } },
             abortSignal: abort.signal,
-            thinkLevel: "off",
+            thinkLevel: profileThinking ? undefined : "off",
+            preparedModelProfile,
           },
           provider,
           modelId: model.id,
@@ -357,9 +396,13 @@ it.each([
           notifyExecutionPhase: () => {},
           fallbackConfigured: false,
         };
-        const loopScenario = ["session", "context", "context-stage", "execution"].includes(
-          scenario,
-        );
+        const loopScenario = [
+          "session",
+          "context",
+          "context-stage",
+          "retired",
+          "execution",
+        ].includes(scenario);
         let preparing: Promise<unknown>;
         if (loopScenario) {
           let runParams = { ...transportInput.runParams, sessionFile: "startup-session" };
@@ -415,7 +458,7 @@ it.each([
             }),
           }).finally(() => refresh.close());
         } else if (scenario === "admission" || scenario === "admitted") {
-          preparing = prepareEmbeddedRunRuntime(transportInput).then((result) => {
+          preparing = runtimeOwner.prepareEmbeddedRunRuntime(transportInput).then((result) => {
             admittedRuntime = result;
             return result;
           });
@@ -427,6 +470,7 @@ it.each([
         }
         if (
           scenario === "returned" ||
+          scenario === "profile-thinking" ||
           scenario === "admitted" ||
           scenario === "transport-refresh"
         ) {
@@ -439,21 +483,56 @@ it.each([
               getProviderRequestAuth((admittedRuntime ?? runtime)!.snapshot().effectiveModel),
             ).toBeDefined();
           }
+          if (profileThinking) {
+            const attempt = runtime!.snapshot();
+            expect(attempt.canRetryThinkingLevel("high")).toBe(false);
+            expect(attempt.canRetryThinkingLevel("low")).toBe(true);
+            expect(providerThinking.resolveEffectiveThinkingProfile).toHaveBeenCalledOnce();
+            expect(attempt).toMatchObject({
+              preparedModelProfile,
+              thinkLevel: "medium",
+            });
+          }
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();
+            assert(current.preparedModelProfile);
+            expect(current.preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe(
+              "large",
+            );
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,
+              runParams: {
+                ...transportInput.runParams,
+                config: {
+                  ...transportInput.runParams.config,
+                  agents: {
+                    ...transportInput.runParams.config?.agents,
+                    defaults: {
+                      ...transportInput.runParams.config?.agents?.defaults,
+                      modelProfile: "fixture/missing",
+                    },
+                  },
+                },
+              },
               refreshTransport: {
                 provider,
                 modelId: model.id,
                 api: current.effectiveModel.api,
                 harnessId: current.agentHarness.id,
                 preparedModelProfile: current.preparedModelProfile,
+                thinkingDecision: {
+                  thinking: current.thinking,
+                  canRetryThinkingLevel: current.canRetryThinkingLevel,
+                },
               },
             });
             expect(refreshedRuntime.snapshot().preparedModelProfile).toBe(
               current.preparedModelProfile,
+            );
+            expect(refreshedRuntime.snapshot().thinking).toBe(current.thinking);
+            expect(refreshedRuntime.snapshot().canRetryThinkingLevel).toBe(
+              current.canRetryThinkingLevel,
             );
             expect(prepareProfile).not.toHaveBeenCalled();
             expect(captures).toHaveLength(0);
@@ -465,6 +544,9 @@ it.each([
             runtime!.stopRuntimeAuthRefreshTimer();
           }
         } else {
+          if (scenario === "retired") {
+            expect(dispatchOwner.prepareAndDispatchEmbeddedRunAttempt).not.toHaveBeenCalled();
+          }
           await expect(preparing).rejects.toThrow(
             scenario === "admission"
               ? "fixture runtime admission denied"
@@ -500,7 +582,6 @@ it.each([
           await lease.dispose();
         }
         admission.close();
-        // A red run must release its real resources after the assertions, too.
         for (const { handle } of captures) {
           handle.dispose();
         }
@@ -521,7 +602,6 @@ it("renews the selected canonical OAuth owner between physical requests in one a
             const stream = createAssistantMessageEventStream();
             void (async () => {
               try {
-                // The external transport consumes the optional host capability.
                 const auth = await factory.requestAuth?.resolve({ signal: options?.signal });
                 auth?.assertCurrent();
                 requests.push(auth ? auth.apiKey : (options?.apiKey ?? ""));
@@ -574,7 +654,6 @@ it("renews the selected canonical OAuth owner between physical requests in one a
         refresh: "synthetic-refresh-after",
         accountId: "account-a",
       });
-      // An independent native owner publishes a refresh, preserving authorization.
       const rotation = {
         ...credential,
         access: "synthetic-canonical-rotation",
@@ -618,6 +697,36 @@ it("renews the selected canonical OAuth owner between physical requests in one a
   );
 });
 
+it.each(["absent", "older"])(
+  "keeps request auth when an agent refreshes with an %s shared copy",
+  async (shared) => {
+    await withRequestFixture(
+      async ({ credential, controller, authState }) => {
+        if (shared === "older") {
+          writePersistedAuthProfileStoreRaw(
+            storeWith(profileId, {
+              ...credential,
+              access: "older-access",
+              refresh: "older-refresh",
+              expires: credential.expires - 60_000,
+            }),
+          );
+        }
+        await controller.initializeAuthProfile();
+        const capability = getProviderRequestAuth(authState.models.effective);
+        assert.ok(capability);
+        vi.setSystemTime(credential.expires - 60_000);
+        const request = await capability.resolve({});
+        request.assertCurrent();
+        expect(request.apiKey).toBe("synthetic-access-after");
+        const mirrored = loadPersistedSharedAuthProfileStore(process.env)?.profiles[profileId];
+        expect(mirrored).toMatchObject({ access: "synthetic-access-after" });
+      },
+      { agentId: "worker", sharedStateOwner: true },
+    );
+  },
+);
+
 it.each(["during-prepare", "after-resolve"] as const)(
   "refuses a reconnected canonical account %s without an automation binding",
   async (boundary) => {
@@ -646,7 +755,6 @@ it.each(["during-prepare", "after-resolve"] as const)(
       } else {
         await pending;
       }
-      // Explicit reconnect retires authorization even when credential/account bytes match.
       await upsertAuthProfileWithLockOrThrow({ profileId, credential, agentDir: state.agentDir() });
       release.resolve();
       const result = await outcome;

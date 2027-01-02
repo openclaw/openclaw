@@ -4,6 +4,8 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { JsonSchema } from "../../components/config-form.shared.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { normalizeApplicationContext } from "../../test-helpers/application-context-fixtures.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { editChannelField } from "./channel-config-draft.ts";
@@ -15,7 +17,7 @@ import {
   sources,
 } from "./channels-page.test-support.ts";
 import { ChannelsPage } from "./channels-page.tsx";
-import { pairingSnapshot } from "./pairing.test-support.ts";
+import { pairingAccount, pairingSnapshot } from "./pairing.test-support.ts";
 
 const unmounts: Array<() => void> = [];
 
@@ -138,7 +140,6 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
       page,
       request,
       patches: () => request.mock.calls.filter(([method]) => method === "config.patch"),
-      /** Another client writes the file; this page hears of it as it would from config.changed. */
       changeElsewhere: async (config: Record<string, unknown>, hash: string) => {
         file = configSnapshot(config, hash);
         await source.runtimeConfig.refresh();
@@ -150,7 +151,6 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
     };
   }
 
-  /** A real form edit, so the page records it through its own onConfigPatch. */
   async function choose(page: HTMLElement, group: string, label: string) {
     const select = page.querySelector<HTMLSelectElement>(`select[aria-label="${group}"]`);
     expect(select, `Missing ${group} select`).not.toBeNull();
@@ -170,7 +170,6 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
     editChannelField(source.channels, source.runtimeConfig.state, "telegram", { path, value });
   }
 
-  /** The message of what this channel's Save reported, without its buttons. */
   const alertText = (page: HTMLElement) => {
     const notice = page.querySelector(".channels-detail__feedback .settings-save-indicator");
     return notice?.querySelector("span")?.textContent ?? null;
@@ -178,7 +177,6 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
 
   it("writes nothing over fields changed elsewhere, then lets the newer values win", async () => {
     const { page, source, patches, changeElsewhere } = await openTelegram();
-    // Another page's failure never shows in this channel's dialog.
     source.runtimeConfig.state.lastError = "Another page failed";
     await choose(page, "DM policy", "Pairing");
     edit(source, "allowFrom", ["111"]);
@@ -302,6 +300,142 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
 });
 
 describe("ChannelsPage channel links", () => {
+  it("refreshes late requests when Channels opens before Inbox", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const pairing = vi
+        .fn()
+        .mockReturnValueOnce(pairingSnapshot({ requests: [] }))
+        .mockReturnValue(pairingSnapshot());
+      const gateway = createGateway(["operator.admin"], { "channels.pairing.list": pairing });
+      gateway.emit({ hello: gatewayHelloForMethods(["reef.friends.list"]) });
+      const { context } = createContext(gateway);
+      const page = mountPage(normalizeApplicationContext(context));
+      await settle();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitForSolid(() =>
+        expect(page.querySelector(".channels-pairing-request")).toBeTruthy(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  async function openReview(message?: string, status = "pending") {
+    const gateway = createGateway(["operator.admin"], {
+      "channels.pairing.list": () => Promise.reject(new Error("Pairing unavailable")),
+      "reef.reviews.list": () => [{ id: "hold", direction: "outbound", peer: "mira" }],
+      "reef.reviews.get": () => ({ status, text: message }),
+      "reef.reviews.decide": vi
+        .fn()
+        .mockRejectedValueOnce(new Error("request timed out"))
+        .mockResolvedValueOnce({ decided: false, error: "Not sent. Try again." })
+        .mockResolvedValueOnce({ decided: true, error: "Send unconfirmed. Check with Mira." }),
+      "reef.friends.list": () => [],
+    });
+    gateway.emit({ hello: gatewayHelloForMethods(["reef.friends.list", "reef.reviews.list"]) });
+    const { context, router } = createContext(gateway);
+    await router.navigateLocation(
+      { pathname: "/channels", search: "", hash: "#channelsPage.reefReviews.hold" },
+      context,
+    );
+    const page = mountPage(context);
+    await waitForSolid(() =>
+      expect(page.textContent).toContain(
+        status === "pending" ? (message ?? "no longer available to send") : "already reviewed",
+      ),
+    );
+    return page.querySelector<HTMLElement>('[id="channelsPage.reefReviews.hold"]')!;
+  }
+
+  it("keeps a failed approval beside the held message until retry", async () => {
+    const card = await openReview("Meet at noon");
+    const error = () => text(card, '.settings-row__desc [role="alert"]');
+    profileButton(card, "Approve").click();
+    await waitForSolid(() => expect(error()).toContain("Couldn’t confirm"));
+    profileButton(card, "Approve").click();
+    await waitForSolid(() => expect(error()).toContain("Not sent"));
+    profileButton(card, "Approve").click();
+    await waitForSolid(() => expect(card.parentElement).toBeNull());
+    expect(document.body.textContent).toContain("Send unconfirmed. Check with Mira.");
+  });
+
+  it("offers denial instead of endless retries when the held message is gone", async () => {
+    const card = await openReview();
+    expect(profileButton(card, "Approve").disabled).toBe(true);
+    expect(profileButton(card, "Deny").disabled).toBe(false);
+  });
+
+  it("does not offer Deny for a message approved elsewhere before opening", async () => {
+    const card = await openReview(undefined, "approved");
+    expect(card.querySelector("button")).toBeNull();
+  });
+
+  it("keeps the next invite when the previous approval finishes", async () => {
+    const pending = createDeferred<{ peer: string }>();
+    const gateway = createGateway(["operator.admin"], {
+      "channels.pairing.list": () =>
+        pairingSnapshot({ accounts: [{ ...pairingAccount, channel: "reef" }], requests: [] }),
+      "reef.friends.list": () => [],
+      "reef.invite.accept": () => pending.promise,
+    });
+    gateway.emit({ hello: gatewayHelloForMethods(["reef.friends.list"]) });
+    const { context, router } = createContext(gateway);
+    const open = (peer: string) =>
+      router.navigateLocation(
+        {
+          pathname: "/channels",
+          search: "",
+          hash: `#${new URLSearchParams({ reefInvite: `https://reef.test/invite#from=${peer}` }).toString()}`,
+        },
+        context,
+      );
+    await open("mira");
+    const page = mountPage(context);
+    await waitForSolid(() => expect(page.textContent).toContain("Connect with @mira?"));
+    profileButton(page, "Approve invite").click();
+    await open("leo");
+    await waitForSolid(() => expect(page.textContent).toContain("Connect with @leo?"));
+    pending.resolve({ peer: "mira" });
+    await waitForSolid(() => expect(profileButton(page, "Approve invite").disabled).toBe(false));
+    expect(page.textContent).toContain("Connect with @leo?");
+  });
+
+  it("keeps a newer selection when a Reef chat finishes opening", async () => {
+    const key = "agent:main:reef:direct:mira";
+    const pending = createDeferred<string>();
+    const create = vi.fn(() => pending.promise);
+    const gateway = createGateway(["operator.admin", "operator.read"], {
+      "channels.pairing.list": () =>
+        pairingSnapshot({
+          accounts: [{ ...pairingAccount, channel: "reef", channelLabel: "Reef" }],
+          requests: [],
+        }),
+      "reef.friends.list": () => [{ peer: "mira", chat: { key, agentId: "main", shared: false } }],
+    });
+    const { context, router, channels } = createContext(gateway);
+    Object.assign(context, {
+      sessions: { state: {}, create },
+      agents: { state: {} },
+      agentSelection: { set: vi.fn() },
+    });
+    Object.assign(gateway, { setSessionKey: vi.fn() });
+    await router.navigateLocation({ pathname: "/channels", search: "", hash: "" }, context);
+    const page = mountPage(context);
+    await waitForSolid(() => expect(channels.state.pairingSnapshot).toBeTruthy());
+    expect(page.textContent).not.toContain("Create invite link");
+    gateway.emit({
+      hello: gatewayHelloForMethods(["reef.friends.list"], ["operator.admin", "operator.read"]),
+    });
+    await waitForSolid(() => expect(page.textContent).toContain("Open chat"));
+    profileButton(page, "Open chat").click();
+    expect(create).toHaveBeenCalledOnce();
+    await router.navigateLocation({ pathname: "/dashboard", search: "", hash: "" }, context);
+    pending.resolve(key);
+    await settle();
+    expect(gateway.setSessionKey).not.toHaveBeenCalledWith(key);
+  });
+
   it("opens the detail a ?channel= link names, on arrival and while the page is open", async () => {
     const source = createContext(createGateway(["operator.admin", "operator.read"]));
     source.channels.state.channelsSnapshot = channelSnapshot({

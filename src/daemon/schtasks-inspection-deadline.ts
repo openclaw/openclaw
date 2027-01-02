@@ -14,10 +14,10 @@ export function assertTaskInspectionDeadline(deadline?: number): void {
   }
 }
 
-export async function readTaskFile(filePath: string, deadline?: number): Promise<string> {
+export async function readTaskFileBytes(filePath: string, deadline?: number): Promise<Buffer> {
   assertTaskInspectionDeadline(deadline);
   if (deadline === undefined) {
-    return decodeWindowsLauncherScript({ buffer: await fs.readFile(filePath) });
+    return fs.readFile(filePath);
   }
   const controller = new AbortController();
   try {
@@ -30,8 +30,12 @@ export async function readTaskFile(filePath: string, deadline?: number): Promise
     if (buffer === ABSOLUTE_DEADLINE_EXPIRED) {
       throw new Error("Scheduled Task file inspection deadline expired.");
     }
-    return decodeWindowsLauncherScript({ buffer });
+    return buffer;
   } finally {
     controller.abort();
   }
+}
+
+export async function readTaskFile(filePath: string, deadline?: number): Promise<string> {
+  return decodeWindowsLauncherScript({ buffer: await readTaskFileBytes(filePath, deadline) });
 }

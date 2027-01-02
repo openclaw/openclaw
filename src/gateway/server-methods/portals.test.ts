@@ -3,6 +3,8 @@ import type {
   PortalOpenResult,
   PortalSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCoreOperatorGatewayMethodScope } from "../methods/core-method-policy.js";
 import type { GatewayPortalService } from "../portals/portal-service.js";
 import { requestText, usePortalHarness } from "../portals/portal.test-support.js";
@@ -10,6 +12,7 @@ import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { portalHandlers } from "./portals.js";
+import type { GatewayClient } from "./types.js";
 
 const publicPortal = {
   id: "p3000",
@@ -27,7 +30,9 @@ const portal = {
 
 function createService(overrides: Partial<GatewayPortalService>): GatewayPortalService {
   return {
+    isPermanentPort: () => false,
     list: () => [],
+    listClosedPermanent: () => [],
     listWorkerPortals: () => [],
     open: vi.fn(),
     close: vi.fn(),
@@ -37,15 +42,20 @@ function createService(overrides: Partial<GatewayPortalService>): GatewayPortalS
   };
 }
 
-function harness(service?: GatewayPortalService, scopes = ["operator.write"]) {
+function harness(
+  service?: GatewayPortalService,
+  scopes = ["operator.admin"],
+  config: OpenClawConfig = { tools: { profile: "full" } },
+  internal?: GatewayClient["internal"],
+) {
   const broadcast = vi.fn();
   const invoke = async (method: keyof typeof portalHandlers, params: Record<string, unknown>) => {
     const respond = vi.fn();
     await portalHandlers[method]!({
       params,
       respond,
-      client: { connect: { scopes } } as never,
-      context: { portalService: service, broadcast } as never,
+      client: { connect: { scopes }, internal } as never,
+      context: { portalService: service, broadcast, getRuntimeConfig: () => config } as never,
     } as never);
     return respond;
   };
@@ -62,6 +72,128 @@ function expectFailure(response: ReturnType<typeof vi.fn>, error: Record<string,
 
 describe("portal gateway methods", () => {
   const { target, makeService } = usePortalHarness();
+
+  it("admits Gateway-host opens through owner authority and configured portal policy", async () => {
+    const { service } = makeService();
+    for (const [scopes, tools] of [
+      [["operator.write"], { profile: "full" }],
+      [["operator.admin"], { profile: "messaging" }],
+      [["operator.admin"], { profile: "full", deny: ["portal"] }],
+      [["operator.admin"], { profile: "full", deny: ["group:ui"] }],
+      [["operator.admin"], { allow: ["exec"] }],
+      [["operator.admin"], { gatewayPolicy: { allow: ["portal"], actions: { portal: ["list"] } } }],
+    ] satisfies Array<[string[], NonNullable<OpenClawConfig["tools"]>]>) {
+      const response = await harness(service, scopes, { tools }).invoke("portal.open", {
+        port: target.port,
+      });
+      expect(response.mock.calls[0]?.[0]).toBe(false);
+      expect(response.mock.calls[0]?.[2]?.code).toBe("FORBIDDEN");
+      expect(response.mock.calls[0]?.[2]?.message).toContain(
+        scopes.includes("operator.admin")
+          ? "Ask a Gateway admin to change the Gateway-wide tool policy."
+          : "Ask the Gateway owner to do it.",
+      );
+      expect(service.list()).toEqual([]);
+    }
+    const owner = harness(service, ["operator.admin"], {
+      tools: { profile: "messaging", alsoAllow: ["portal"] },
+    });
+    const response = await owner.invoke("portal.open", { port: target.port });
+    expect(response.mock.calls[0]?.[0]).toBe(true);
+    const opened = service.list()[0]!;
+    expect(await requestText(opened.publicUrl)).toMatchObject({ status: 401 });
+    expect(await requestText(opened.url!)).toMatchObject({ status: 200, body: "target" });
+    await harness(service, ["operator.write"], { tools: { deny: ["portal"] } }).expectSuccess(
+      "portal.close",
+      { id: opened.id },
+      { closed: true },
+    );
+  });
+
+  it("refuses an environment ID without conversation authority and never opens the host", async () => {
+    const { service } = makeService();
+    const response = await harness(service).invoke("portal.open", {
+      port: target.port,
+      environmentId: "someone-elses-worker",
+    });
+    expectFailure(response, {
+      code: "FORBIDDEN",
+      message: expect.stringContaining("portal.session.open"),
+    });
+    expect(service.list()).toEqual([]);
+  });
+
+  it("uses Gateway-wide policy for sessionless host opens on a multi-agent Gateway", async () => {
+    const { service } = makeService();
+    const config: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: { alpha: { tools: { deny: ["portal"] } }, beta: {} },
+      },
+      tools: { profile: "messaging", alsoAllow: ["portal"] },
+    };
+    const owner = harness(service, ["operator.admin"], config);
+    const response = await owner.invoke("portal.open", { port: target.port });
+    expect(response.mock.calls[0]?.[0], JSON.stringify(response.mock.calls[0]?.[2])).toBe(true);
+    expect(await requestText(service.list()[0]!.url!)).toMatchObject({
+      status: 200,
+      body: "target",
+    });
+  });
+
+  it("keeps a retained owner grant within the effective request scopes", async () => {
+    const { service } = makeService();
+    const narrowed = harness(
+      service,
+      ["operator.write"],
+      { tools: { profile: "full" } },
+      {
+        operatorRunAuthority: createTestOperatorAuthority({
+          profileId: "retained-owner",
+          scopes: ["operator.admin"],
+        }),
+      },
+    );
+    expectFailure(await narrowed.invoke("portal.open", { port: target.port }), {
+      code: "FORBIDDEN",
+    });
+    expect(service.list()).toEqual([]);
+  });
+
+  it("lets writers reopen only configured permanent host ports under restrictive tool policy", async () => {
+    const { service } = makeService({ permanent: { app: { port: target.port, title: "App" } } });
+    const initial = await service.open({ targetPort: target.port });
+    const writer = harness(service, ["operator.write"], {
+      tools: { profile: "messaging", deny: ["portal"], gatewayPolicy: { allow: [] } },
+    });
+    await writer.expectSuccess("portal.close", { id: initial.id }, { closed: true });
+    await writer.expectSuccess(
+      "portal.list",
+      {},
+      {
+        portals: [],
+        closedPermanent: [{ name: "app", title: "App", port: target.port }],
+      },
+    );
+    await writer.expectSuccess(
+      "portal.open",
+      { port: target.port },
+      expect.objectContaining({ port: target.port, permanent: { name: "app" } }),
+    );
+    const reopened = service.list()[0]!;
+    expect(reopened.tokenQuery).not.toBe(initial.tokenQuery);
+    expect(await requestText(reopened.publicUrl)).toMatchObject({ status: 401 });
+    expect(await requestText(reopened.url!)).toMatchObject({ status: 200, body: "target" });
+    const otherPort = target.port === 65535 ? 65534 : target.port + 1;
+    for (const params of [
+      { port: otherPort },
+      { port: target.port, environmentId: "someone-elses-worker" },
+    ]) {
+      const response = await writer.invoke("portal.open", params);
+      expect(response.mock.calls[0]?.[0]).toBe(false);
+    }
+    expect(service.list()).toEqual([reopened]);
+  });
 
   it.each(["%s", " %s ", "%s\n"])("closes a live portal with id %j", async (pattern) => {
     const { service, httpServers } = makeService();
@@ -118,6 +250,15 @@ describe("portal gateway methods", () => {
     expect(await list("operator.read")).toEqual({ portals: [publicPortal] });
     expect(await list("operator.write")).toEqual({ portals: [portal] });
     expect(await list("operator.admin")).toEqual({ portals: [portal] });
+  });
+
+  it("lists closed permanent portals so any operator can see what to reopen", async () => {
+    const closedPermanent = [{ name: "docs", title: "Docs", port: 3000 }];
+    const service = createService({ list: () => [], listClosedPermanent: () => closedPermanent });
+    for (const scope of ["operator.read", "operator.write"]) {
+      const response = await harness(service, [scope]).invoke("portal.list", {});
+      expect(response.mock.calls[0]?.[1]).toEqual({ portals: [], closedPermanent });
+    }
   });
 
   it("rejects malformed requests before service access and reports absent transports", async () => {

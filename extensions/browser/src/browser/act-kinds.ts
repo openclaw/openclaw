@@ -11,7 +11,6 @@ type BrowserActKindFacts = {
   existingSessionTimeout?: true;
 };
 
-// Insertion order is the model-facing enum order; insertText remains API-only.
 export const BROWSER_ACT_KIND_FACTS: Record<ActKind, BrowserActKindFacts> = {
   batch: { capability: "supportsBatchActions", selector: true },
   click: { semanticCdp: true, selector: true, timeout: "default", existingSessionTimeout: true },

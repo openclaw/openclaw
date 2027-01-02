@@ -96,7 +96,6 @@ async function probeGogTokenEnv(
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
-    // Diagnostics may contain local configuration. Only expose the check outcome.
     return "indeterminate";
   }
 }
@@ -171,8 +170,6 @@ export async function inspectGogUpgrade(
       fs.realpath(rack),
     ]);
     signal?.throwIfAborted();
-    // Supported formulae install bin/gog. A receipt does not own a PATH
-    // wrapper, custom build, or another file merely placed somewhere in the rack.
     const relative = path.relative(realRack, realExecutable).split(path.sep);
     if (
       relative.length !== 3 ||
@@ -210,8 +207,6 @@ export async function upgradeGog(
     "Homebrew did not provide Gog with both token environment flags. Update Gog manually, then restart the Gmail watcher.";
   try {
     for (const args of [["update"], ["upgrade", approved.formula]]) {
-      // Consent applies to this selected installation. Revalidate after prompts
-      // and Homebrew metadata refresh rather than upgrading a shadowed binary.
       const inspection = await inspectGog(commandOptions);
       if (inspection.support === "supported") {
         return {
@@ -259,8 +254,6 @@ export async function upgradeGog(
     message =
       "The Gog upgrade failed. Check the selected installation and retry, then restart the Gmail watcher.";
   }
-  // A failed package operation can still replace or remove the executable.
-  // Reconcile the actual PATH selection instead of assuming success or rollback.
   const inspection = await inspectGog(commandOptions);
   if (inspection.support === "supported") {
     message =

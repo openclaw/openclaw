@@ -2,10 +2,6 @@ import {
   formatModelTransportDebugBaseUrl,
   formatModelTransportDebugUrl,
 } from "@openclaw/ai/diagnostics";
-/**
- * Regression coverage for model transport debug URL formatting.
- * Ensures credentials, query strings, and fragments stay out of diagnostics.
- */
 import { describe, expect, it } from "vitest";
 
 describe("model transport diagnostic URLs", () => {

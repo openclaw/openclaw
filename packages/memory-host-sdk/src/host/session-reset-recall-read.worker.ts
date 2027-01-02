@@ -11,7 +11,6 @@ export type SessionResetRecallScope = {
   storePath: string;
 };
 
-/** Read only reset navigation; transcript bodies are irrelevant to recall visibility. */
 export function readSessionResetRecallCutoffInProcess(
   scope: SessionResetRecallScope,
 ): SessionResetRecallCutoff {

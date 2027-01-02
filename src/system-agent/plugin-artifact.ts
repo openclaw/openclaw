@@ -100,8 +100,6 @@ async function prunePendingArtifacts(
     .toSorted((left, right) => right.mtimeMs - left.mtimeMs || left.name.localeCompare(right.name));
   const expiresBefore = Date.now() - ARTIFACT_REVIEW_TTL_MS;
   let remaining = MAX_PENDING_ARTIFACTS - 1;
-  // Proposal owners can disappear across processes. Reserve one slot for this
-  // review and reclaim only pending imports, never an approved install source.
   for (const entry of pending) {
     if (entry.name === archiveName) {
       continue;
@@ -182,7 +180,7 @@ async function inspectArtifact(rootDir: string): Promise<ArtifactReview> {
   }
   const { resolvePluginArtifactDeclaredSurface } =
     await import("../plugins/capability-artifact.js");
-  const { computeDeclaredSurfaceHash } = await import("../plugins/capability-summary.js");
+  const { computeDeclaredSurfaceHash } = await import("../plugins/declared-surface-hash.js");
   const declared = resolvePluginArtifactDeclaredSurface(rootDir);
   const review: ArtifactReview = {
     pluginId: manifest.id,
@@ -216,8 +214,6 @@ async function withVerifiedArtifact<T>(
       timeoutMs: 30_000,
       limits: {
         maxArchiveBytes: MAX_ARTIFACT_BYTES,
-        // Count files and directory headers like the normal plugin installer;
-        // keep the tighter artifact byte/time budgets and separate review-text cap.
         maxEntries: DEFAULT_MAX_ENTRIES,
         maxExtractedBytes: 64 * 1024 * 1024,
         maxEntryBytes: MAX_ARTIFACT_BYTES,
@@ -230,7 +226,6 @@ async function withVerifiedArtifact<T>(
   });
 }
 
-/** Completes and inspects the import before the host records any executable proposal. */
 export async function prepareSystemAgentPluginArtifact(
   operation: ArtifactOperation,
 ): Promise<ArtifactReview & { sha256: string; retainedPath: string }> {
@@ -247,7 +242,6 @@ export async function prepareSystemAgentPluginArtifact(
     const importPath = `${PENDING_ARTIFACT_DIR}/${archiveName}`;
     await prunePendingArtifacts(files, archiveName, prepareEffect);
     await prepareEffect();
-    // A fresh proposal for the same digest renews its review lifetime.
     await files.write(importPath, bytes);
     return {
       ...review,
@@ -282,8 +276,6 @@ export async function executePluginArtifactActivation(
             "Plugin artifact review expired or is no longer retained. Propose the exact artifact again before applying it.",
           );
         }
-        // Hold the lifecycle lease through installation so another proposal cannot
-        // evict this review. Never fall back to the original or an approved import.
         const bytes = await files.readBytes(pendingPath);
         verifyArtifactDigest(bytes, operation.sha256);
         return await withVerifiedArtifact(bytes, async ({ archivePath, review }) => {
@@ -343,8 +335,6 @@ export async function executePluginArtifactActivation(
                 throw new Error(installed.error);
               }
             } catch (error) {
-              // The installer can throw after committing. Keep its approved source
-              // and preserve the original error, including inference-loss identity.
               runtime.error(
                 "Inspect the plugin's current status, then propose the exact artifact again before retrying.",
               );

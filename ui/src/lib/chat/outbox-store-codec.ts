@@ -5,19 +5,19 @@ import { readNonBlankString as normalizeOptionalString } from "@openclaw/normali
 import { readChatAppContext } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import { normalizeQueueMode } from "../../../../src/auto-reply/reply/queue/normalize.js";
 import { readChatWorkContext } from "../../../../src/chat/work-context.js";
+import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
-import { normalizeAgentId } from "../sessions/session-key.ts";
-import type {
-  ChatAttachment,
-  ChatGoalDraftMode,
-  ChatReplyTarget,
-  ChatQueueItem,
-  HumanMention,
-} from "./chat-types.ts";
-import { isChatGoalDraftMode } from "./goal-draft.ts";
+import {
+  areStoredUiSessionKeysEquivalent,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../sessions/session-key.ts";
+import type { ChatAttachment, ChatReplyTarget, ChatQueueItem, HumanMention } from "./chat-types.ts";
+import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
+import { isRecordingTarget, recordingTarget } from "./recording-target.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 import { normalizeSenderIdentity } from "./sender-label.ts";
@@ -28,12 +28,11 @@ registerChatMessageMetadataEnglish();
 
 export const MAX_STORED_SESSIONS = 20;
 export const MAX_STORED_QUEUE_ITEMS = 50;
-// Shipped v1 state could hold one full queue under each of 20 alias keys.
-// Alias consolidation may exceed today's admission cap, but must retain every
-// existing input while the canonical queue drains back below 50.
 const MAX_RETAINED_QUEUE_ITEMS = MAX_STORED_SESSIONS * MAX_STORED_QUEUE_ITEMS;
 export const INTERRUPTED_SETTINGS_WAIT_ERROR =
   "Couldn’t update session settings. The update was interrupted. Review the settings before trying again.";
+
+export type StoredFailureRetirement = string | { runId: string; inline: true };
 
 export type StoredComposerState = {
   version: 4;
@@ -42,6 +41,7 @@ export type StoredComposerState = {
   recovery: Record<string, StoredComposerRecovery>;
   legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
   recoveryBlocked?: true;
+  retiredFailureRuns?: Record<string, StoredFailureRetirement[]>;
 };
 
 export type StoredComposerRecovery = {
@@ -50,17 +50,26 @@ export type StoredComposerRecovery = {
   session: StoredComposerSession;
 };
 
-export type StoredComposerSession = {
+export type StoredComposerSession = StoredGoalDraft & {
   awaitingDefaults?: true;
   draft?: string;
   draftMentions?: readonly HumanMention[];
-  goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
   draftRevision?: number;
   draftAttachmentVersion?: string;
   queue?: ChatQueueItem[];
   updatedAt: number;
 };
+
+export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQueueItem): boolean {
+  return (
+    left.agentId === right.agentId &&
+    left.sessionKey === right.sessionKey &&
+    left.routingSessionKey === right.routingSessionKey &&
+    left.sessionId === right.sessionId &&
+    left.retryLifecycleRevision === right.retryLifecycleRevision
+  );
+}
 
 export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueItem): boolean {
   return (
@@ -73,12 +82,39 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
     left.sendRunId === right.sendRunId &&
+    left.savedRecording === right.savedRecording &&
+    JSON.stringify(recordingTarget(left.attachments)) ===
+      JSON.stringify(recordingTarget(right.attachments)) &&
+    left.supersededFailureRunId === right.supersededFailureRunId &&
+    left.offlineTarget === right.offlineTarget &&
+    (!left.offlineTarget ||
+      (left.sessionId === right.sessionId &&
+        left.expectedLeafEntryId === right.expectedLeafEntryId &&
+        left.queueMode === right.queueMode)) &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
-    left.agentId === right.agentId &&
-    left.sessionKey === right.sessionKey &&
+    sameQueuedDeliveryDestination(left, right) &&
     left.orderKey === right.orderKey &&
+    left.widgetPrompt === right.widgetPrompt &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
+  );
+}
+
+export function hasValidQueuedRoutingSessionKey(
+  item: ChatQueueItem,
+  scope: Pick<ChatQueueItem, "sessionKey" | "agentId"> = item,
+): boolean {
+  if (item.routingSessionKey === undefined) {
+    return true;
+  }
+  const agentId = parseAgentSessionKey(item.routingSessionKey)?.agentId;
+  const scopedAgent = scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId;
+  return (
+    areStoredUiSessionKeysEquivalent(item.routingSessionKey, scope.sessionKey) &&
+    (!item.agentId ||
+      !scopedAgent ||
+      normalizeAgentId(item.agentId) === normalizeAgentId(scopedAgent)) &&
+    (!agentId || !scopedAgent || normalizeAgentId(agentId) === normalizeAgentId(scopedAgent))
   );
 }
 
@@ -94,6 +130,15 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   const restored: ChatAttachment = { id, mimeType };
   if (entry.origin === "paste" || entry.origin === "file") {
     restored.origin = entry.origin;
+  }
+  if (entry.recordedAudio === true) {
+    restored.recordedAudio = true;
+    if (isRecordingTarget(entry.recordingTarget)) {
+      restored.recordingTarget = entry.recordingTarget;
+    }
+    if (typeof entry.recordingRevision === "string") {
+      restored.recordingRevision = entry.recordingRevision;
+    }
   }
   const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
   if (selectionAnnotation) {
@@ -113,7 +158,10 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   return restored;
 }
 
-export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
+export function normalizeStoredQueueItem(
+  entry: unknown,
+  scope?: Pick<ChatQueueItem, "sessionKey" | "agentId">,
+): ChatQueueItem | null {
   if (!isRecord(entry)) {
     return null;
   }
@@ -190,10 +238,10 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
 
   if (entry.intent !== undefined) {
     const intent = entry.intent;
-    // Never restore a structured admission as ordinary text after losing its intent.
+    const expected = isRecord(intent) ? intent.expectedCompletedGoal : undefined;
     if (
       !isRecord(intent) ||
-      Object.keys(intent).length !== 3 ||
+      Object.keys(intent).length !== (expected === undefined ? 3 : 4) ||
       intent.kind !== "session-goal-start" ||
       intent.version !== 1 ||
       typeof intent.issuedAtMs !== "number" ||
@@ -203,13 +251,38 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
       return null;
     }
     item.intent = { kind: intent.kind, version: intent.version, issuedAtMs: intent.issuedAtMs };
-    if (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string") {
-      item.expectedLeafEntryId = entry.expectedLeafEntryId;
+    if (expected !== undefined) {
+      if (
+        !isRecord(expected) ||
+        Object.keys(expected).length !== 2 ||
+        typeof expected.id !== "string" ||
+        expected.id.length === 0 ||
+        typeof expected.updatedAt !== "number" ||
+        !Number.isFinite(expected.updatedAt)
+      ) {
+        return null;
+      }
+      item.intent.expectedCompletedGoal = { id: expected.id, updatedAt: expected.updatedAt };
     }
   }
   const sessionId = normalizeOptionalString(entry.sessionId);
+  if (
+    entry.retryLifecycleRevision === null ||
+    (sessionId && typeof entry.retryLifecycleRevision === "string")
+  ) {
+    item.retryLifecycleRevision = entry.retryLifecycleRevision;
+  }
   if (sessionId) {
     item.sessionId = sessionId;
+    if (entry.offlineTarget === "captured" || entry.offlineTarget === "guarded") {
+      item.offlineTarget = "captured";
+    }
+  }
+  if (
+    (item.intent || item.offlineTarget) &&
+    (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
+  ) {
+    item.expectedLeafEntryId = entry.expectedLeafEntryId;
   }
   if (typeof entry.orderKey === "number" && Number.isFinite(entry.orderKey)) {
     item.orderKey = entry.orderKey;
@@ -227,6 +300,8 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
   if (queueMode) {
     item.queueMode = queueMode;
+  } else if (item.offlineTarget) {
+    item.queueMode = offlineQueueMode(text);
   }
   if (attachments.length) {
     item.attachments = attachments;
@@ -237,6 +312,9 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   const replyToId = normalizeOptionalString(entry.replyToId);
   if (replyToId) {
     item.replyToId = replyToId;
+  }
+  if (entry.widgetPrompt === true) {
+    item.widgetPrompt = true;
   }
   if (
     entry.sendState === "executing-command" ||
@@ -261,15 +339,36 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
-  // Keep this before sendAttempts: queue admission compares canonical JSON bytes.
-  for (const key of ["sendError", "sendRunId"] as const) {
+  for (const key of [
+    "sendError",
+    "sendRunId",
+    "supersededFailureRunId",
+    "replacesQueued",
+  ] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;
     }
   }
+  if (entry.waitingForInjection === true) {
+    item.waitingForInjection = true;
+  }
+  if (
+    item.sendState === "failed" &&
+    (entry.savedRecording === "send" || entry.savedRecording === "local") &&
+    recordingTarget(item.attachments)
+  ) {
+    item.savedRecording = entry.savedRecording;
+  }
   if (typeof entry.sendAttempts === "number" && Number.isFinite(entry.sendAttempts)) {
     item.sendAttempts = entry.sendAttempts;
+  }
+  if (
+    item.sendState === "failed" &&
+    typeof entry.sendSubmittedAtMs === "number" &&
+    Number.isFinite(entry.sendSubmittedAtMs)
+  ) {
+    item.sendSubmittedAtMs = entry.sendSubmittedAtMs;
   }
   for (const key of ["localCommandArgs", "localCommandName", "sessionKey"] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
@@ -277,26 +376,34 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
       item[key] = fieldValue;
     }
   }
+  if (entry.routingSessionKey !== undefined) {
+    // A malformed recorded target stays distinguishable from a legacy missing target.
+    item.routingSessionKey = normalizeOptionalString(entry.routingSessionKey) ?? "";
+  }
   const agentId = normalizeOptionalString(entry.agentId);
   if (agentId) {
     item.agentId = normalizeAgentId(agentId);
   }
+  const attempted =
+    item.sendRunId && ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined);
+  if (attempted && entry.offlineTarget === "guarded") {
+    item.sendState = "held";
+    item.sendError ??= "Sending was interrupted. Check the conversation before retrying.";
+  }
   if (
-    item.sendRunId &&
-    ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined) &&
+    attempted &&
     item.sendState !== "failed" &&
+    !(entry.sendState === "waiting-idle" && item.retryLifecycleRevision === null) &&
     !item.sessionId &&
     !item.localCommandName &&
     !item.intent
   ) {
-    // Unsettled attempts need a physical target before automatic replay.
     item.sendState = "held";
   }
   if (
     entry.mentions !== undefined &&
     (!Array.isArray(entry.mentions) || entry.mentions.length !== (mentions?.length ?? 0))
   ) {
-    // A reconnect must not send a different recipient selection after losing its binding.
     item.sendState = item.sendState === "held" ? "held" : "failed";
     item.sendError = t("chat.mentions.restoreFailed");
   }
@@ -305,10 +412,29 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     item.sendState = item.sendState === "held" ? "held" : "failed";
     item.sendError = t("chat.messages.attachedContext.restoreFailed");
   }
+  if (
+    attempted &&
+    item.offlineTarget &&
+    entry.sendState !== "failed" &&
+    item.sendState === "failed"
+  ) {
+    item.sendState = "held";
+  }
+  if (!hasValidQueuedRoutingSessionKey(item, scope)) {
+    item.sendState = "held";
+    item.sendError = t("chat.queue.destinationMismatch");
+  }
   return item;
 }
 
-export function normalizeStoredSession(entry: unknown): StoredComposerSession | null {
+export function offlineQueueMode(text: string): "followup" | undefined {
+  return /^\s*\//u.test(text) || isBangCommandInput(text) ? undefined : "followup";
+}
+
+export function normalizeStoredSession(
+  entry: unknown,
+  scope?: Pick<ChatQueueItem, "sessionKey" | "agentId">,
+): StoredComposerSession | null {
   if (!isRecord(entry)) {
     return null;
   }
@@ -318,21 +444,19 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     return null;
   }
   const goalMode = entry.goalMode;
+  const previousInput = readPreviousInput(goalMode, entry.previousInput);
   if (entry.replyTarget !== undefined && !isChatReplyTarget(entry.replyTarget)) {
     return null;
   }
   const replyTarget = entry.replyTarget;
-  // Reject oversize input as a whole; migration keeps its source bytes intact.
   if (Array.isArray(entry.queue) && entry.queue.length > MAX_RETAINED_QUEUE_ITEMS) {
     return null;
   }
   const normalizedQueue = Array.isArray(entry.queue)
     ? entry.queue
-        .map(normalizeStoredQueueItem)
+        .map((item) => normalizeStoredQueueItem(item, scope))
         .filter((item): item is ChatQueueItem => item !== null)
     : undefined;
-  // v1 writers used bounded tombstones. Consume them while reading legacy
-  // state, but never copy them into the item-level outbox representation.
   const removedQueueItemIds = Array.isArray(entry.removedQueueItemIds)
     ? entry.removedQueueItemIds
         .map(normalizeOptionalString)
@@ -345,8 +469,6 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     typeof entry.draftRevision === "number" && Number.isSafeInteger(entry.draftRevision)
       ? entry.draftRevision
       : undefined;
-  // Legacy rows did not version drafts, so their row timestamp is the best
-  // available ordering signal. Queue-only rows must not claim draft ownership.
   const draftRevision = storedDraftRevision ?? (draft ? updatedAt : undefined);
   if (
     !draft &&
@@ -359,14 +481,16 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
   }
   return {
     ...(entry.awaitingDefaults === true ? { awaitingDefaults: true } : {}),
-    ...(draft ? { draft } : {}),
-    ...(draftMentions ? { draftMentions } : {}),
-    ...(goalMode ? { goalMode } : {}),
-    ...(replyTarget ? { replyTarget } : {}),
-    ...(draftRevision !== undefined ? { draftRevision } : {}),
-    ...(typeof entry.draftAttachmentVersion === "string" && entry.draftAttachmentVersion
-      ? { draftAttachmentVersion: entry.draftAttachmentVersion }
-      : {}),
+    draft: draft || undefined,
+    draftMentions,
+    goalMode,
+    previousInput,
+    replyTarget,
+    draftRevision,
+    draftAttachmentVersion:
+      typeof entry.draftAttachmentVersion === "string"
+        ? entry.draftAttachmentVersion || undefined
+        : undefined,
     ...(queue && queue.length > 0 ? { queue } : {}),
     updatedAt,
   };

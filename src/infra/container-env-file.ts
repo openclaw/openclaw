@@ -1,6 +1,4 @@
-// Owns private, short-lived environment transport for Docker and Podman commands.
 import { normalizeEnvVarKey } from "./host-env-security.js";
-import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 
 export function getContainerEnvFileEntryIssue(
   key: string,
@@ -15,7 +13,6 @@ export function getContainerEnvFileEntryIssue(
   return value.includes("\0") ? "nul" : undefined;
 }
 
-/** Stages engine environment values outside process arguments until the caller-owned cleanup. */
 export async function createContainerEnvFile(
   env: Readonly<Record<string, string>>,
 ): Promise<{ path: string; cleanup: () => Promise<void> }> {
@@ -38,31 +35,10 @@ export async function createContainerEnvFile(
     }
     content += `${key}=${value}\n`;
   }
-  // Config validation also uses this module without staging a container environment.
-  const { tempWorkspace } = await import("@openclaw/fs-safe/temp");
-  const workspace = await tempWorkspace({
-    rootDir: resolvePreferredOpenClawTmpDir(),
-    prefix: "openclaw-container-env-",
-    dirMode: 0o700,
-    mode: 0o600,
-  });
-
-  try {
-    // The engine consumes this scratch file before cleanup; no restart reuses it.
-    const filePath = await workspace.store.write("container.env", content, { durable: false });
-    return {
-      path: filePath,
-      cleanup: async () => {
-        await workspace.cleanup();
-      },
-    };
-  } catch (error) {
-    await workspace.cleanup().catch(() => undefined);
-    throw error;
-  }
+  const { stageContainerEnvFile } = await import("./container-env-file-staging.js");
+  return await stageContainerEnvFile(content);
 }
 
-/** Keeps a private container environment file alive only while its engine operation runs. */
 export async function withContainerEnvFile<T>(
   env: Readonly<Record<string, string>>,
   run: (filePath: string) => Promise<T>,

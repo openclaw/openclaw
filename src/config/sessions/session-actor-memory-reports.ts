@@ -90,6 +90,7 @@ export function executeSessionActorMemoryReportCommand(
     new TranscriptReportNavigation(
       state.events.map((row) => ({
         seq: row.rawSeq,
+        event: row.event,
         facts: projectSessionTranscriptReportFacts(row.event),
       })),
     ).facts();
@@ -206,7 +207,11 @@ export function executeSessionActorMemoryReportCommand(
       if (settled) {
         return commit(false, { abortedPartial: { skipped: true } });
       }
-      if (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== partial.runId) {
+      if (
+        entry.activeWriterRunId !== undefined &&
+        entry.activeWriterRunId !== partial.runId &&
+        entry.activeWriterRunId !== partial.previousWriterRunId
+      ) {
         throw new SessionTranscriptWriterClaimReboundError();
       }
       const append = appendMessage({
@@ -237,15 +242,36 @@ export function executeSessionActorMemoryReportCommand(
         sessionEntryChanged: append.appended,
       });
     }
-    case "session.correction.prepare":
+    case "session.correction.prepare": {
+      const messageIdempotencyKey = command.input.messageIdempotencyKey;
+      const selected =
+        messageIdempotencyKey === undefined
+          ? undefined
+          : state.events.findLast((row) => {
+              if (
+                !isRecord(row.event) ||
+                row.event.type !== "message" ||
+                !isRecord(row.event.message) ||
+                row.event.message.role !== "assistant"
+              ) {
+                return false;
+              }
+              return readMessageIdempotencyKey(row.event.message) === messageIdempotencyKey;
+            });
       return {
-        rows: state.events
-          .filter(
-            (row) => command.input.afterSeq === undefined || row.rawSeq > command.input.afterSeq,
-          )
-          .map((row) => ({ seq: row.rawSeq, eventJson: row.eventJson })),
+        rows: selected
+          ? [{ seq: selected.rawSeq, eventJson: selected.eventJson }]
+          : messageIdempotencyKey !== undefined
+            ? []
+            : state.events
+                .filter(
+                  (row) =>
+                    command.input.afterSeq === undefined || row.rawSeq > command.input.afterSeq,
+                )
+                .map((row) => ({ seq: row.rawSeq, eventJson: row.eventJson })),
         version: events.version(),
       };
+    }
     case "session.correction.commit": {
       const { input } = command;
       const current = events.version();

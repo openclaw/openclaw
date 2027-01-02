@@ -8,7 +8,7 @@ import { runMeetingBrowserAct } from "./browser-act-lock.js";
 import type { MeetingBrowserAudioCaptureRequest } from "./browser-audio-capture-source.js";
 import type { MeetingBrowserRequestCaller } from "./platform-adapter-contract.js";
 import {
-  createMeetingCaptureMulawEncoder,
+  createMeetingCapture8kEncoder,
   type MeetingRealtimeAudioFormat,
 } from "./realtime-audio-format.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
@@ -33,15 +33,15 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
   }
   const captureId = randomUUID();
   const inputEncoder =
-    params.audioFormat === "g711-ulaw-8khz" ? createMeetingCaptureMulawEncoder() : undefined;
+    params.audioFormat === "g711-ulaw-8khz"
+      ? createMeetingCapture8kEncoder("pcm16-24khz", "mulaw")
+      : undefined;
   let stopped = false;
   let inputStarted = false;
   let fatal = false;
   let fatalHandler: (() => void) | undefined;
   let stopPromise: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // Pulls and cleanup outlive the request that joined the meeting; only "start" runs
-  // under the joining request's authority.
   const runInBackground = captureCurrentPluginBackgroundRunner();
   const callCapture = (action: MeetingBrowserAudioCaptureRequest["action"]) =>
     runMeetingBrowserAct({
@@ -126,8 +126,8 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
         throw new Error("audio input transport already started");
       }
       inputStarted = true;
-      // The native bus contains assistant injection. Keep it solely for waveform verification.
       params.nativeTransport.startInput(() => {});
+      let consecutiveInputErrors = 0;
       const pull = async () => {
         if (stopped) {
           return;
@@ -154,11 +154,20 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
               onAudio(audio);
             }
           }
+          consecutiveInputErrors = 0;
           if (!stopped) {
             timer = setTimeout(() => void pull(), 50);
           }
         } catch (error) {
-          fail(error);
+          consecutiveInputErrors += 1;
+          if (stopped || consecutiveInputErrors >= 2) {
+            fail(error);
+            return;
+          }
+          params.logger.warn(
+            `Meeting browser audio input failed (${consecutiveInputErrors}/2): ${formatErrorMessage(error)}`,
+          );
+          timer = setTimeout(() => void pull(), 50);
         }
       };
       void pull();

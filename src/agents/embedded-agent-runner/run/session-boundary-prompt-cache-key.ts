@@ -1,11 +1,18 @@
-import { OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH } from "@openclaw/ai/providers";
-import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
+import type { Model } from "../../../llm/types.js";
 
 export function resolveSessionBoundaryPromptCacheKey(params: {
   api: string;
-  boundaryCount: number;
+  sessionId?: string;
+  lifecycleRevision?: string | null;
+  promptCacheKeyScope?: Model["promptCacheKeyScope"];
+  agentId: string;
+  provider: string;
+  modelId: string;
+  wireModelId?: string;
+  baseUrl?: string;
+  authProfileId?: string;
   promptCacheKey?: string;
-  sessionId: string;
 }): string | undefined {
   const explicit = params.promptCacheKey?.trim();
   if (explicit) {
@@ -14,8 +21,18 @@ export function resolveSessionBoundaryPromptCacheKey(params: {
   if (!params.api.includes("openai")) {
     return undefined;
   }
-  // Reserve the lifecycle suffix inside OpenAI's 64-code-point limit for proxy runtimes.
-  const suffix = `:${params.boundaryCount}`;
-  const maxSessionIdLength = OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH - suffix.length;
-  return `${truncateCodePoints(params.sessionId, maxSessionIdLength)}${suffix}`;
+  const scope = JSON.stringify([
+    params.agentId,
+    params.provider,
+    params.api,
+    params.baseUrl ?? null,
+    params.modelId,
+    params.authProfileId ?? null,
+    // Keep the established scope for direct routes, and split an alias only by its actual target.
+    ...(params.wireModelId && params.wireModelId !== params.modelId ? [params.wireModelId] : []),
+    ...(params.promptCacheKeyScope === "session" && params.sessionId
+      ? [{ sessionId: params.sessionId, lifecycleRevision: params.lifecycleRevision ?? undefined }]
+      : []),
+  ]);
+  return `openclaw-${sha256HexPrefixCore(scope, 32)}`;
 }

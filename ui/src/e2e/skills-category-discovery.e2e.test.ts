@@ -68,7 +68,9 @@ async function expectSearch(
   match: Record<string, unknown>,
   after?: number,
 ) {
-  expect((await gateway.waitForRequest("skills.search", { match, after })).params).toEqual(match);
+  expect(
+    (await gateway.waitForRequest("skills.search", { match, after, exactParams: true })).params,
+  ).toEqual(match);
 }
 const row = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
 
@@ -222,7 +224,6 @@ suite.define(() => {
         await gateway.resolveDeferred("skills.categories");
         await row(page, notebook.displayName).waitFor();
         await frames(page);
-        // Include recent-input entries: fast navigation must not mask directory-arrival shifts.
         expect(await shifts.evaluate((probe) => probe.read().entries)).toEqual([]);
         await shifts.dispose();
         const research = button(page, "Research");
@@ -272,6 +273,8 @@ suite.define(() => {
         results: [atlas],
         nextCursor: "research:page-2",
       });
+      const next = { category: "research", limit: 20, cursor: "research:page-2" };
+      await gateway.deferNext("skills.search", next);
       await shelf(page, "Research").getByRole("button", { name: "View all", exact: true }).click();
       const category = { category: "research", limit: 20 };
       await expectSearch(gateway, category);
@@ -280,9 +283,7 @@ suite.define(() => {
       await capture(page, "research-skills", atlas.displayName);
 
       const more = button(page, "Load more");
-      const next = { ...category, cursor: "research:page-2" };
-      await gateway.deferNext("skills.search", next);
-      await more.click();
+      expect(await more.count()).toBe(0);
       await expectSearch(gateway, next);
       const failure = { code: "UNAVAILABLE", message: "Next page unavailable" };
       await gateway.rejectDeferred("skills.search", failure, { match: next });
@@ -295,6 +296,7 @@ suite.define(() => {
       await row(page, ledger.displayName).waitFor();
       expect(await row(page, atlas.displayName).isVisible()).toBe(true);
       expect(await more.count()).toBe(0);
+      await capture(page, "research-skills-filled", ledger.displayName);
       await page.getByRole("link", { name: "Open Source Ledger details", exact: true }).click();
       const detail = await gateway.waitForRequest("skills.detail");
       expect(detail.params).toEqual({ slug: ledger.installRef });
@@ -308,18 +310,15 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl + "skills");
       await row(page, index.displayName).waitFor();
       const scoped = { category: "research", limit: 20 };
-      // Clearing text keeps the category, but returning to All retires its in-flight read.
       const search = page.getByRole("searchbox", { name: "Search skills" });
       await search.focus();
       await page.keyboard.type("cit");
       await gateway.waitForRequest("skills.search", { match: { query: "cit" } });
       await shelf(page, "ClawHub").getByRole("heading", { name: notebook.displayName }).waitFor();
-      // Use the keyboard, not locator.fill/type: those would silently refocus a replacement input.
       await page.keyboard.type("ations");
       expect(await search.inputValue()).toBe("citations");
       expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
       await gateway.waitForRequest("skills.search", { match: { query: "citations" } });
-      // The registry found this semantic match even though neither its copy nor the category contains the query.
       await gateway.setMethodResponse("skills.search", { results: [atlas] });
       await button(page, "Research").click();
       const query = { ...scoped, query: "citations" };

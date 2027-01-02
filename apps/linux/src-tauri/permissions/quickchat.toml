@@ -8,6 +8,7 @@ commands.allow = [
   "quickchat_hide",
   "quickchat_identity",
   "quickchat_ready",
+  "quickchat_recover_reply",
   "quickchat_select_agent",
   "quickchat_send",
   "quickchat_set_expanded",

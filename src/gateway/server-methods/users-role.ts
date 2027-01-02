@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   type UsersListParams,
   type UsersSetRoleParams,
@@ -11,7 +15,7 @@ import {
 } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { listProfiles } from "../../state/user-profiles.js";
-import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
+import { stopAutomationsFor, stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   invalidateOperatorRolePolicy,
@@ -70,12 +74,12 @@ export async function handleUsersSetRole(
       if (roleChangeLosesAccess(context.getRuntimeConfig(), change, target)) {
         recorded = Promise.all([
           recorded,
+          stopAutomationsFor(change.profileId),
           stopWorkStartedBy(context, { profileId: change.profileId, stopReason: "access-reduced" }),
         ]).then(() => undefined);
       }
     },
   });
-  // Committed history lands before the reply or a result-delivery error.
   await write.then(
     () => recorded,
     () => recorded,
@@ -87,7 +91,12 @@ export async function listUserProfiles({
   params,
   respond,
   context,
+  client,
 }: Omit<GatewayRequestHandlerOptions, "params"> & { params: UsersListParams }): Promise<void> {
+  const showsInvitePending = hasGatewayClientCap(
+    client?.connect?.caps,
+    GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
+  );
   const { githubAccountIds } = params;
   const result =
     githubAccountIds === undefined
@@ -101,6 +110,9 @@ export async function listUserProfiles({
       ...result,
       profiles: result.profiles.map((profile) => {
         const canonical = profilesById.get(profile.mergedInto ?? profile.id) ?? profile;
+        if (!showsInvitePending) {
+          delete profile.invitePending;
+        }
         const selection = resolveOperatorRoleSelection(
           canonical.id,
           canonical.role ?? null,

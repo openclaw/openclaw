@@ -8,10 +8,7 @@ import {
   type SessionScopeHost,
 } from "../../lib/sessions/navigation.ts";
 import {
-  isUiGlobalScopeConfigured,
-  isUiGlobalSessionKey,
   resolveUiConversationIdentity,
-  resolveUiGlobalAliasAgentId,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 
@@ -28,41 +25,39 @@ type ChatAbortIntentBase = {
   sessionKey: string;
   agentId?: string;
   sessionId?: string;
+  sessionStop?: true;
   readonly conversation: Readonly<ReturnType<typeof resolveUiConversationIdentity>>;
 };
 
 export type PendingChatAbort = ChatAbortIntentBase & {
-  // Session-key-only stops can become stale and target a newer run after reconnect.
-  // Only an exact run identity is safe to replay.
   runId: string;
-  /** Keeps replay pending for a missing row, never substitutes for its current invitation. */
   invitedSend?: true;
 };
 
-export type ChatAbortIntent =
-  | PendingChatAbort
-  | (ChatAbortIntentBase & {
-      runId: null;
-      clearQueued?: true;
-    });
+export type ChatAbortIntent = PendingChatAbort | (ChatAbortIntentBase & { runId: null });
 
 export type ChatAbortRequestResult =
-  | { ok: true; noActiveRun: boolean }
+  | { ok: true; refreshHistory: boolean; stopped: boolean; queueNotPaused?: true }
   | { ok: false; error: unknown; errorKind?: "state_contention" };
 
 export async function requestChatAbort(
   client: GatewayBrowserClient,
   intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (
-    | { runId: string; sessionAbortable?: boolean; discardPendingInput?: true }
-    | { runId: null; clearQueued?: true }
+    | {
+        runId: string;
+        sessionAbortable?: boolean;
+        discardPendingInput?: true;
+        pauseQueued?: boolean;
+      }
+    | { runId: null; pauseQueued?: boolean }
   ),
 ): Promise<ChatAbortRequestResult> {
   try {
-    // A subagent row stops its child session on the session-owned route, keeping the exact run.
-    const sessionAbort = intent.runId === null || intent.sessionAbortable === true;
+    const sessionAbort =
+      intent.runId === null || intent.sessionAbortable === true || intent.pauseQueued === true;
     const response = asOptionalRecord(
       await client.request(sessionAbort ? "sessions.abort" : "chat.abort", {
-        ...(sessionAbort ? { key: intent.sessionKey } : { sessionKey: intent.sessionKey }),
+        [sessionAbort ? "key" : "sessionKey"]: intent.sessionKey,
         ...(intent.agentId ? { agentId: intent.agentId } : {}),
         ...(intent.userInitiated ? { userInitiated: true } : {}),
         ...(intent.runId !== null
@@ -70,15 +65,18 @@ export async function requestChatAbort(
               runId: intent.runId,
               ...(intent.discardPendingInput ? { discardPendingInput: true } : {}),
             }
-          : intent.clearQueued
-            ? { clearQueued: true }
-            : {}),
+          : {}),
+        ...(intent.pauseQueued ? { pauseQueued: true } : {}),
       }),
     );
     return {
       ok: true,
-      // Other response shapes still leave settlement to live events.
-      noActiveRun: response?.aborted === false || response?.status === "no-active-run",
+      refreshHistory:
+        response?.aborted === false ||
+        response?.status === "no-active-run" ||
+        (sessionAbort && response?.abortedRunId === null),
+      stopped: response?.aborted !== false && response?.status !== "no-active-run",
+      ...(response?.queuePaused === false ? { queueNotPaused: true as const } : {}),
     };
   } catch (err) {
     return {
@@ -90,18 +88,6 @@ export async function requestChatAbort(
         : {}),
     };
   }
-}
-
-function queuedSessionAbortParams(
-  host: SessionScopeHost,
-  sessionKey: string,
-): { clearQueued?: true } {
-  // Agent main aliases reach the global stream only in global scope.
-  // Per-sender main sessions own queues that a full stop must clear explicitly.
-  const isGlobalSession =
-    isUiGlobalSessionKey(sessionKey) ||
-    (isUiGlobalScopeConfigured(host) && resolveUiGlobalAliasAgentId(host, sessionKey) !== null);
-  return isGlobalSession ? {} : { clearQueued: true };
 }
 
 export function chatAbortTargetSession(
@@ -122,9 +108,8 @@ export function chatAbortTargetSession(
 export function currentChatAbortIntent(
   state: ChatAbortTargetState,
   sourceClient: GatewayBrowserClient,
-  scope: "run" | "session" = "run",
 ): ChatAbortIntent {
-  const runId = scope === "run" ? (state.chatRunId ?? null) : null;
+  const runId = state.chatRunId;
   const target = {
     sourceClient,
     recoveryScope: state.hello?.auth?.recoveryScope ?? sourceClient.recoveryScope,
@@ -141,9 +126,5 @@ export function currentChatAbortIntent(
         runId,
         ...(invitedSessionAccess(session) === "send" ? { invitedSend: true } : {}),
       }
-    : {
-        ...base,
-        runId: null,
-        ...queuedSessionAbortParams(state, state.sessionKey),
-      };
+    : { ...base, runId: null };
 }

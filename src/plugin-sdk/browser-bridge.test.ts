@@ -1,4 +1,3 @@
-// Browser bridge tests protect narrow loading, async activation, and lifecycle delegation.
 import { createServer, type Server } from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";

@@ -8,7 +8,6 @@ import type { EventLogEntry } from "../api/event-log.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import { i18n } from "../i18n/lib/translate.ts";
-import { goalOperationScopePrefix } from "../lib/chat/goal-operation-storage.ts";
 import {
   readAvatarGatewayContext,
   setAvatarGatewayOrigin,
@@ -23,6 +22,7 @@ import {
   GATEWAY_STORE_TEST_HELLO as HELLO,
   stubGatewayStoreTestGlobals,
 } from "./gateway-store.test-support.ts";
+import { savedOutboxPrefix } from "./plugin-recovery-storage.ts";
 import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
@@ -136,7 +136,6 @@ describe("createApplicationGateway authentication diagnostics", () => {
     expect(gateway.connection.token).toBe(secret);
     expect(write).not.toHaveBeenCalled();
 
-    // Late hello from a replaced client must not persist its submitted secret.
     gateway.connect({ token: "replacement-secret" });
     accept({ ...HELLO, snapshot: { authMode: "token" } }, retired);
     expect(loadSettings().token).toBe("");
@@ -409,15 +408,8 @@ describe("createApplicationGateway authentication diagnostics", () => {
     });
 
     it.each(["account-a", ""])(
-      "retires unowned goal payloads for resolved scope %j",
+      "publishes the avatar storage scope for resolved scope %j",
       (recoveryScope) => {
-        const ownKey = `${goalOperationScopePrefix(gateway.connection.gatewayUrl, recoveryScope)}session`;
-        const oldKey = `${goalOperationScopePrefix(gateway.connection.gatewayUrl, "account-b")}session`;
-        const otherGatewayKey = `${goalOperationScopePrefix(B_URL, "account-b")}session`;
-        const request = JSON.stringify({ objective: "Private goal edit", issuedAtMs: Date.now() });
-        for (const key of [ownKey, oldKey, otherGatewayKey]) {
-          sessionStorage.setItem(key, request);
-        }
         if (recoveryScope === "") {
           accept();
         }
@@ -425,9 +417,6 @@ describe("createApplicationGateway authentication diagnostics", () => {
         Object.defineProperty(current(), "recoveryScopeReady", { value: true });
         current().testOptions.onRecoveryScopeChange?.();
         expect(readAvatarGatewayContext().storageScope).toBe(recoveryScope || undefined);
-        expect(sessionStorage.getItem(ownKey)).toBe(recoveryScope ? request : null);
-        expect(sessionStorage.getItem(oldKey)).toBeNull();
-        expect(sessionStorage.getItem(otherGatewayKey)).toBe(request);
       },
     );
 
@@ -444,12 +433,13 @@ describe("createApplicationGateway authentication diagnostics", () => {
       disconnect();
       accept(hello("account-b"));
 
-      expect(gateway.snapshot.selfUser).toBeNull();
       expect(gateway.connectionRevision).toBe(0);
       expect(gateway.eventLog).toEqual([]);
       expect(gateway.eventLogRevision).toBe(1);
       expect(observed).toHaveBeenLastCalledWith([]);
 
+      accept(hello("account-b"));
+      expect(gateway.snapshot.selfUser).toBeNull();
       emit(B_EVENT);
       accept(hello("account-b"));
       current().testOptions.onRecoveryScopeChange?.();
@@ -544,6 +534,15 @@ describe("createApplicationGateway authentication diagnostics", () => {
       pagination: { hasMore: false, completeSnapshot: true },
     });
     await snapshots.flush();
+    const queues = ["account-a", "account-b"].map(
+      (scope) => `${savedOutboxPrefix("ws://control.test", scope)}tab`,
+    );
+    const saved = () => queues.map((queue) => localStorage.getItem(queue));
+    const confirmAccount = (scope: string) => {
+      vi.spyOn(current(), "recoveryScope", "get").mockReturnValue(scope);
+      accept(hello(scope));
+      current().testOptions.onRecoveryScopeChange?.();
+    };
     const settings = { ...loadSettings(), gatewayUrl: "ws://control.test", token: "old-token" };
     const peerRecord: BootRecord = {
       version: 2,
@@ -572,6 +571,25 @@ describe("createApplicationGateway authentication diagnostics", () => {
         "peer transcript",
       ]);
       expect(localStorage.getItem(peerBootKey)).toBe(JSON.stringify(peerRecord));
+      queues.forEach((queue) => localStorage.setItem(queue, "{}"));
+      confirmAccount("account-a");
+      gateway.connect({ token: "new-token" });
+      expect(saved()).toEqual(["{}", "{}"]);
+      confirmAccount("account-b");
+      await vi.waitFor(() => expect(saved()).toEqual([null, "{}"]));
+      current().testOptions.onClose?.({
+        code: 1008,
+        reason: "unauthorized",
+        willRetry: false,
+        error: new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "unauthorized",
+          details: { code: ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH },
+        }),
+      });
+      confirmAccount("account-a");
+      await vi.dynamicImportSettled();
+      expect(saved()).toEqual([null, "{}"]);
     } finally {
       await clearStoredChatSnapshots();
     }

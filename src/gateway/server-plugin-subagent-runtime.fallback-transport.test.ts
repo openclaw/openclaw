@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
@@ -26,6 +26,7 @@ import {
 import { createSyncSuiteTempRootTracker } from "../plugins/test-helpers/fs-fixtures.js";
 import { resetCommandQueueStateForTest } from "../process/command-queue.test-support.js";
 import type { Deferred } from "../shared/deferred.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -81,6 +82,10 @@ describe("plugin background completion transport", () => {
     }) => Promise<void>,
   ) {
     const roots = createSyncSuiteTempRootTracker("plugin-complete-transport");
+    onTestFinished(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      roots.cleanup();
+    });
     const root = fs.realpathSync(roots.makeTempDir());
     const providerDir = path.join(root, "provider");
     fs.mkdirSync(providerDir);
@@ -170,7 +175,6 @@ describe("plugin background completion transport", () => {
       }
     } finally {
       await closeHttpServer(server);
-      roots.cleanup();
     }
   }
 

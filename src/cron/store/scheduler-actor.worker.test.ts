@@ -13,7 +13,8 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { projectCronRunHistoryPage } from "../run-history.js";
-import type { CronJob } from "../types.js";
+import type { CronJob, CronJobPatch } from "../types.js";
+import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
 import { finalizeCronRunsInWorker } from "./run-finalization.worker.js";
 import { readCronRunRecordsInDatabase } from "./run-history.kernel.js";
@@ -25,6 +26,26 @@ import type { CronRunFinalizationOutcome } from "./runtime-worker.types.js";
 import { saveCronStoreInDatabase } from "./save.kernel.js";
 import type { CronSchedulerOperations, CronSchedulerSnapshot } from "./scheduler-actor.types.js";
 import { runCronSchedulerInWorker, stopCronSchedulerInWorker } from "./scheduler-actor.worker.js";
+
+const maintenanceFailure = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("../../state/openclaw-state-db.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/openclaw-state-db.js")>();
+  const writeTransactionWithMaintenanceFailure: typeof actual.runOpenClawStateWriteTransaction = (
+    operation,
+    options,
+    transactionOptions,
+  ) => {
+    if (
+      maintenanceFailure.enabled &&
+      transactionOptions?.operationLabel === "cron.schedule-unowned"
+    ) {
+      throw new Error("database is locked");
+    }
+    return actual.runOpenClawStateWriteTransaction(operation, options, transactionOptions);
+  };
+  return { ...actual, runOpenClawStateWriteTransaction: writeTransactionWithMaintenanceFailure };
+});
 
 const now = Date.parse("2026-10-11T12:00:00.000Z");
 const minute = 60_000;
@@ -158,7 +179,10 @@ function storedScheduler(label: string, jobs: CronJob[]) {
         cancelCronRequestsInWorker(database, { storeKey, receiptIds, nowMs, reason }),
       ),
     refresh: (
-      input: Omit<CronSchedulerOperations["cron.schedulerRefresh"]["input"], "storeKey"> = {},
+      input: Omit<
+        CronSchedulerOperations["cron.schedulerRefresh"]["input"],
+        "storeKey" | "monotonicMs"
+      > & { monotonicMs?: number } = {},
     ) =>
       run({
         type: "cron.schedulerRefresh",
@@ -188,6 +212,53 @@ function storedScheduler(label: string, jobs: CronJob[]) {
 const singleJobScheduler = (id: string, dueAtMs: number, overrides: Partial<CronJob> = {}) =>
   storedScheduler(id, [job(id, dueAtMs, overrides)]);
 
+function expire(scheduler: ReturnType<typeof storedScheduler>, id: string) {
+  return withinWorker(() =>
+    mutateCronJobsInWorker(database, {
+      storeKey: scheduler.storeKey,
+      jobMutation: { kind: "remove", ids: [id], retiredThroughMs: now },
+      snapshot: { nowMs: now + minute },
+    }),
+  );
+}
+
+it("wakes for retired jobs without enabled schedules and rechecks recovery before removal", () => {
+  const id = "retired";
+  const scheduler = singleJobScheduler(id, now, {
+    enabled: false,
+    lifetime: "temporary",
+    state: { retiredAtMs: now },
+  });
+  expect(scheduler.start().nextWakeAtMs).toBe(now + 30 * 24 * 60 * minute);
+  const config = { ...snapshot.config, cronConfig: { retiredJobRetention: "1m" } };
+  expect(scheduler.refresh({ snapshot: { config } }).nextWakeAtMs).toBe(now + minute);
+  scheduler.save([{ ...scheduler.job(id), state: {} }]);
+  expire(scheduler, id);
+  expect(scheduler.job(id)).toBeDefined();
+});
+
+it("keeps live receipts safe and preserves completed history when a retired job expires", () => {
+  const id = "retired-with-history";
+  const scheduler = singleJobScheduler(id, now);
+  const launch = scheduler.start().launches[0]!;
+  const retired = {
+    ...launch.job,
+    enabled: false,
+    lifetime: "temporary" as const,
+    state: { retiredAtMs: now },
+  };
+  scheduler.save([retired]);
+  expire(scheduler, id);
+  expect(scheduler.job(id)).toBeDefined();
+  finishRun(scheduler.storeKey, launch, now + 1);
+  scheduler.save([retired]);
+  const history = readCronRunRecordsInDatabase(database.db, id);
+  expect(history).toHaveLength(1);
+  expire(scheduler, id);
+  expect(scheduler.read()).toEqual([]);
+  expect(readCronRunRecordsInDatabase(database.db, id)).toEqual(history);
+});
+
 it("moves only the user-window retry into the newly active minute on timezone refresh", () => {
   const due = now - 2 * minute;
   const deferred = {
@@ -206,15 +277,22 @@ it("moves only the user-window retry into the newly active minute on timezone re
     waiting("user"),
     waiting("fixed", "America/New_York"),
     waiting("busy", "user", "Automation deferred while its agent is busy"),
+    job("malformed", now, {
+      schedule: { kind: "cron", expr: "0 7 * * *", tz: "Invalid/Timezone" },
+      state: {},
+    }),
   ]);
   const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
   scheduler.start(now - 30_000, { snapshot: inZone("America/New_York") });
+  expect(scheduler.job("malformed").state.scheduleErrorCount).toBe(1);
   const { nextWakeAtMs } = scheduler.refresh({
     nowMs: now - 20_000,
     monotonicMs: 10_000,
     snapshot: inZone("UTC"),
   });
   expect(nextWakeAtMs).toBe(now);
+  expect(scheduler.job("malformed").state.scheduleErrorCount).toBe(2);
+  expect(scheduler.job("malformed").enabled).toBe(true);
   expect(scheduler.job("user").state).toMatchObject({
     nextRunAtMs: due,
     admissionDeferred: { ...deferred, retryAtMs: now },
@@ -223,6 +301,130 @@ it("moves only the user-window retry into the newly active minute on timezone re
     expect(scheduler.job(id).state.admissionDeferred?.retryAtMs).toBe(deferred.retryAtMs);
   }
   expect(jobIds(scheduler.tick(now, 30_000).launches)).toEqual(["user"]);
+});
+
+it.each([
+  ["America/Los_Angeles", undefined],
+  ["UTC", undefined],
+  [undefined, undefined],
+  ["America/Los_Angeles", "UTC"],
+] as const)(
+  "preserves the launched one-shot slot across timezone publication from %s (fixed: %s)",
+  (previousTimezone, fixedTimezone) => {
+    const due = Date.parse("2026-12-08T09:00:00Z");
+    const changedAt = due + 5 * 60 * minute;
+    const scheduler = singleJobScheduler(
+      `timezone-delivery-${previousTimezone ?? "startup"}-${fixedTimezone ?? "user"}`,
+      due,
+      {
+        schedule: { kind: "at", at: new Date(due).toISOString() },
+        activeHours: { start: "09:00", end: "17:00", timezone: fixedTimezone ?? "user" },
+        state: {
+          nextRunAtMs: due,
+          admissionDeferred: {
+            reason: "Outside this automation's active hours",
+            sinceMs: due,
+            attempts: 1,
+            retryAtMs: due + 30_000,
+          },
+        },
+      },
+    );
+    const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+    if (previousTimezone) {
+      scheduler.start(due, { snapshot: inZone(previousTimezone) });
+      scheduler.tick(changedAt, 5 * 60 * minute, { snapshot: inZone("UTC") });
+    } else {
+      scheduler.start(changedAt, { snapshot: inZone("UTC") });
+    }
+    const result = scheduler.tick(changedAt + 2_000, 5 * 60 * minute + 2_000);
+    expect(result.launches).toHaveLength(1);
+    expect(result.launches[0]!.job.state.nextRunAtMs).toBe(due);
+  },
+);
+
+it("runs a re-enabled reminder after the user timezone changes while it is paused", () => {
+  const due = Date.parse("2026-12-08T02:00:00Z");
+  const pausedAt = due + 4 * 60 * minute;
+  const changedAt = due + 8 * 60 * minute;
+  const scheduler = singleJobScheduler("paused-timezone-delivery", due, {
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    activeHours: { start: "08:00", end: "22:00", timezone: "user" },
+    state: {
+      nextRunAtMs: due,
+      admissionDeferred: {
+        reason: "Outside this automation's active hours",
+        sinceMs: due,
+        attempts: 1,
+        retryAtMs: pausedAt,
+      },
+    },
+  });
+  const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+  const update = (patch: CronJobPatch, nowMs: number) =>
+    withinWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: scheduler.storeKey,
+        jobMutation: {
+          kind: "update",
+          id: "paused-timezone-delivery",
+          patch,
+          options: { captured: false },
+        },
+        snapshot: { nowMs },
+      }),
+    );
+  scheduler.start(due, { snapshot: inZone("UTC") });
+  update({ enabled: false }, pausedAt);
+  scheduler.refresh({
+    nowMs: changedAt,
+    monotonicMs: changedAt - due,
+    snapshot: inZone("Asia/Tokyo"),
+  });
+  const paused = scheduler.tick(changedAt + 1, changedAt - due + 1);
+  expect(paused.launches).toEqual([]);
+  expect(paused.nextWakeAtMs).toBeUndefined();
+  update({ enabled: true, activeHours: null }, changedAt + 1);
+  const startedAt = changedAt + 2_000;
+  const result = scheduler.tick(startedAt, startedAt - due);
+  expect(result.launches).toHaveLength(1);
+});
+
+it("does not create a deferral for a paused one-shot on timezone changes", () => {
+  const id = "paused-before-due-timezone";
+  const due = Date.parse("2026-12-08T02:00:00Z");
+  const pausedAt = due - 30 * minute;
+  const changedAt = due + 4 * 60 * minute;
+  const resumedAt = changedAt + 5 * minute;
+  const scheduler = singleJobScheduler(id, due, {
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    activeHours: { start: "08:00", end: "22:00", timezone: "user" },
+  });
+  const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+  const update = (patch: CronJobPatch, nowMs: number, userTimezone: string) => {
+    withinWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: scheduler.storeKey,
+        jobMutation: { kind: "update", id, patch, options: { captured: false } },
+        snapshot: { nowMs },
+      }),
+    );
+    scheduler.refresh({ nowMs, monotonicMs: nowMs - pausedAt, snapshot: inZone(userTimezone) });
+  };
+  scheduler.start(pausedAt, { snapshot: inZone("UTC") });
+  update({ enabled: false }, pausedAt, "UTC");
+  const refreshed = scheduler.refresh({
+    nowMs: changedAt,
+    monotonicMs: changedAt - pausedAt,
+    snapshot: inZone("Asia/Tokyo"),
+  });
+  expect(refreshed.jobs).toEqual([]);
+  expect(scheduler.job(id).state.admissionDeferred).toBeUndefined();
+  update({ enabled: true }, resumedAt, "Asia/Tokyo");
+  const startedAt = resumedAt + 2_000;
+  const result = scheduler.tick(startedAt, startedAt - pausedAt);
+  expect(result.launches).toHaveLength(1);
+  expect(result.launches[0]!.job.state.nextRunAtMs).toBe(due);
 });
 
 function observeWakes(channelName: string) {
@@ -375,6 +577,20 @@ it.each(["every", "cron"] as const)(
   },
 );
 
+it("keeps a paused empty subscriber and a removed job's live receipt attached", () => {
+  const scheduler = storedScheduler("empty-retention", []);
+  expect(scheduler.start(now, { paused: true }).canReleaseLease).toBeUndefined();
+  expect(scheduler.refresh({ paused: false }).canReleaseLease).toBe(true);
+
+  scheduler.save([job("running", now)]);
+  const launch = scheduler.tick(now, 0).launches[0]!;
+  expect(launch.job.id).toBe("running");
+  scheduler.save([]);
+  expect(scheduler.refresh().canReleaseLease).toBeUndefined();
+  finishRun(scheduler.storeKey, launch, now + 1);
+  expect(scheduler.refresh().canReleaseLease).toBe(true);
+});
+
 it("keeps startup work pending while its subscriber is paused", () => {
   const scheduler = storedScheduler("paused-start", [job("pending", now - minute)]);
   const started = scheduler.start(now, { paused: true });
@@ -449,6 +665,73 @@ it("persists the five-immediate limit, overflow staggering, and pending requests
   ).toEqual(deferred);
 });
 
+it("retains a one-shot retry deadline while startup overflow waits for its batch", () => {
+  const retryAt = now - minute;
+  const attemptedAt = now - 4 * 60 * minute;
+  const scheduler = storedScheduler("retry-overflow", [
+    job("immediate", now - 2 * minute),
+    job("retry", retryAt, {
+      schedule: { kind: "at", at: new Date(attemptedAt).toISOString() },
+      state: { lastRunAtMs: attemptedAt, lastRunStatus: "error", nextRunAtMs: retryAt },
+    }),
+  ]);
+  const started = scheduler.start(now, immediate(1));
+  expect(jobIds(started.launches)).toEqual(["immediate"]);
+  expect(scheduler.tick(now + 6_000, 6_000).launches).toEqual([]);
+  finishRun(scheduler.storeKey, started.launches[0]!, now + 6_000);
+  expect(scheduler.tick(now + 10_999, 10_999).launches).toEqual([]);
+  const retried = scheduler.tick(now + 11_000, 11_000).launches;
+  expect(jobIds(retried)).toEqual(["retry"]);
+  expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
+  finishRun(scheduler.storeKey, retried[0]!, now + 11_001);
+  expect(scheduler.job("retry").enabled).toBe(false);
+});
+
+it("preserves an interrupted one-shot retry while startup admission waits", () => {
+  const retryAt = now - 1_000;
+  const scheduler = singleJobScheduler("interrupted-retry", retryAt, {
+    schedule: { kind: "at", at: new Date(now - 5_000).toISOString() },
+    payload: { kind: "agentTurn", message: "synthetic interrupted task" },
+    state: {
+      lastRunAtMs: now - 4_000,
+      lastRunStatus: "error",
+      lastDurationMs: 1_000,
+      nextRunAtMs: retryAt,
+      startupCatchupAtMs: retryAt,
+    },
+  });
+  expect(scheduler.start(now, { deferAgentWork: true }).launches).toEqual([]);
+  expect(scheduler.job("interrupted-retry").state.nextRunAtMs).toBe(retryAt);
+  expect(scheduler.tick(now + 119_999, 119_999).launches).toEqual([]);
+  const retried = scheduler.tick(now + 120_000, 120_000).launches;
+  expect(jobIds(retried)).toEqual(["interrupted-retry"]);
+  expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
+  finishRun(scheduler.storeKey, retried[0]!, now + 120_001);
+  expect(scheduler.job("interrupted-retry").enabled).toBe(false);
+});
+
+it("skips only offline recurring slots when a job comes due during startup", async () => {
+  const scheduler = storedScheduler("live-startup", [
+    job("offline", now - minute, {
+      schedule: { kind: "every", everyMs: 60 * minute, anchorMs: now - minute },
+    }),
+    job("live", now, {
+      schedule: { ...cronSchedule, expr: "0 12 * * *" },
+      payload: { kind: "agentTurn", message: "Daily report" },
+    }),
+  ]);
+  const options = {
+    deferAgentWork: true,
+    snapshot: { config: { ...snapshot.config, cronConfig: { skipMissedJobs: true } } },
+  };
+  const started = scheduler.start(now + 1_000, { ...options, liveSinceMs: now - 1_000 });
+  expect(jobIds(started.launches)).toEqual(["live"]);
+  expect(scheduler.job("offline").state.nextRunAtMs).toBe(now + 59 * minute);
+  finishRun(scheduler.storeKey, started.launches[0]!, now + 1_200);
+  expect((await scheduler.restart(now + 2_000, options)).launches).toEqual([]);
+  expect(scheduler.job("live").state.nextRunAtMs).toBe(now + 24 * 60 * minute);
+});
+
 it("defers missed isolated and main-session work for two minutes without blocking command work", () => {
   const scheduler = storedScheduler("agent-startup", [
     job("agent", now - 3 * minute, {
@@ -474,6 +757,19 @@ it("defers missed isolated and main-session work for two minutes without blockin
   expect(scheduler.tick(now + 119_999, 119_999).accepted).toEqual([]);
   expect(jobIds(scheduler.tick(now + 120_000, 120_000).accepted)).toEqual(["agent"]);
   expect(jobIds(scheduler.tick(now + 125_000, 125_000).accepted)).toEqual(["main-session"]);
+});
+
+it("runs late-wake overflow after its stagger while an immediate agent turn is still running", () => {
+  const scheduler = storedScheduler("late-wake-agent-overflow", [
+    job("agent", now - 2 * minute, {
+      payload: { kind: "agentTurn", message: "synthetic long wake" },
+    }),
+    job("watch", now - minute),
+  ]);
+  expect(scheduler.start(now - 3 * minute, immediate(1)).accepted).toEqual([]);
+  expect(jobIds(scheduler.tick(now, 3 * minute).accepted)).toEqual(["agent"]);
+  expect(scheduler.job("watch").state.nextRunAtMs).toBe(now + 5_000);
+  expect(jobIds(scheduler.tick(now + 5_000, 3 * minute + 5_000).accepted)).toEqual(["watch"]);
 });
 
 it("retains a persisted paced occurrence across actor and database restart", async () => {
@@ -674,12 +970,88 @@ it.each([
   );
   const config = { ...snapshot.config, cronConfig: { skipMissedJobs: skip !== undefined } };
   scheduler.start(now, { snapshot: { config } });
-  // A late wake moves wall and monotonic time together; a clock jump moves only the wall.
   const atMs = now + (skip?.endsWith("jump") ? 60 : elapsed) * minute;
   if (skip === "refreshed jump") {
     scheduler.refresh({ nowMs: atMs, monotonicMs: elapsed * minute });
   }
   expect(scheduler.tick(atMs, elapsed * minute).accepted).toHaveLength(accepted);
+});
+
+it.each(["every", "at"] as const)("varies repeated idle-only %s busy retries", (kind) => {
+  const dueAt = now + 1_000;
+  const id = `idle-retry-${kind}`;
+  const scheduler = singleJobScheduler(id, dueAt, {
+    ...(kind === "at" ? { schedule: { kind, at: new Date(dueAt).toISOString() } } : {}),
+    idleOnly: true,
+    payload: { kind: "agentTurn", message: "Wait for quiet" },
+    state: { nextRunAtMs: dueAt, lastRunStatus: "ok", consecutiveErrors: 0 },
+  });
+  scheduler.start();
+  using random = vi.spyOn(Math, "random");
+  let atMs = dueAt;
+  for (const delay of [30_000, 60_000, 120_000, 240_000, 300_000, 270_000, 255_000]) {
+    const launch = scheduler.tick(atMs, atMs - now).launches[0];
+    expect(launch).toBeDefined();
+    random.mockReturnValue(delay === 255_000 ? 0.25 : 0.5);
+    finishRun(scheduler.storeKey, launch!, atMs, {
+      status: "skipped",
+      completionStatus: "failed",
+      admissionDeferred: true,
+      admissionDeferredReason: "busy",
+      executionStarted: false,
+    });
+    expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
+    atMs += delay;
+    expect(scheduler.job(id).state).toMatchObject({
+      nextRunAtMs: dueAt,
+      admissionDeferred: { retryAtMs: atMs },
+    });
+  }
+});
+
+it("wakes a deferred restart resume before unrelated scheduled work", async () => {
+  const due = now + 1_000;
+  const scheduler = storedScheduler("deferred-resume", [
+    job("report", due, {
+      sessionTarget: "isolated",
+      idleOnly: true,
+      payload: { kind: "agentTurn", message: "Prepare the report" },
+    }),
+    job("later", now + 10 * minute, {
+      schedule: { kind: "at", at: new Date(now + 10 * minute).toISOString() },
+    }),
+  ]);
+  scheduler.start();
+  vi.setSystemTime(due);
+  const original = scheduler.tick(due, due - now).launches[0]!;
+  finishRun(scheduler.storeKey, original, due, {
+    status: "error",
+    completionStatus: "failed",
+    interruptedByRestart: true,
+    sessionId: "report-session",
+  });
+  const recovery = withinWorker(() =>
+    recoverCronRunsInWorker(database, { storeKey: scheduler.storeKey, nowMs: due }),
+  );
+  const resumed = await scheduler.restart(due, { skipJobIds: recovery.skipJobIds });
+  finishRun(scheduler.storeKey, resumed.launches[0]!, due, {
+    status: "skipped",
+    completionStatus: "failed",
+    admissionDeferred: true,
+    admissionDeferredReason: "busy",
+    executionStarted: false,
+  });
+  const retry = scheduler.job("report").state.admissionDeferred!.retryAtMs;
+  using wakes = observeWakes(scheduler.channelName);
+  scheduler.refresh({ nowMs: due });
+  await vi.advanceTimersByTimeAsync(retry - due - 1);
+  expect(wakes.posted).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wakes.posted).toHaveBeenCalledTimes(1);
+  const retried = scheduler.tick(retry, retry - due);
+  expect(retried.launches.map(({ runReceipt }) => runReceipt.receiptId)).toEqual([
+    original.runReceipt.receiptId,
+  ]);
 });
 
 it("backs off one deferred occurrence through restart and runs it once when admission clears", async () => {
@@ -715,7 +1087,6 @@ it("backs off one deferred occurrence through restart and runs it once when admi
     expect(scheduler.receipts()).toHaveLength(1);
     atMs += delay;
     if (index === 5) {
-      // An elapsed wait remains the same occurrence, even with agent catch-up deferral enabled.
       await scheduler.restart(atMs + 1, { deferAgentWork: true });
       expect(scheduler.job("waiting").state.nextRunAtMs).toBe(dueAt);
       atMs += 2;
@@ -728,4 +1099,56 @@ it("backs off one deferred occurrence through restart and runs it once when admi
   expect(scheduler.job("waiting").state.lastRunStatus).toBe("ok");
   expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
   expect(scheduler.receipts()).toHaveLength(1);
+});
+
+it("keeps committed launches when post-claim timer maintenance fails", () => {
+  const scheduler = storedScheduler("maintenance-failure", [
+    job("due", now),
+    job("repair", now, {
+      schedule: { kind: "cron", expr: "0 7 * * *", tz: "UTC", staggerMs: 0 },
+      state: {},
+    }),
+  ]);
+  maintenanceFailure.enabled = true;
+  let started: ReturnType<typeof scheduler.start>;
+  try {
+    started = scheduler.start(now);
+  } finally {
+    maintenanceFailure.enabled = false;
+  }
+  expect(jobIds(started.launches)).toEqual(["due"]);
+  expect(scheduler.job("due").state.runningAtMs).toBe(now);
+  expect(scheduler.receipts().map((receipt) => receipt.job_id)).toEqual(["due"]);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBeUndefined();
+  expect(started.logs).toContainEqual({
+    level: "warn",
+    fields: { err: "Error: database is locked" },
+    message: "cron timer maintenance failed after claims committed; retrying on a later tick",
+  });
+  const ticked = scheduler.tick(now + minute, minute);
+  expect(jobIds(ticked.launches)).toEqual([]);
+  expect(scheduler.receipts()).toHaveLength(1);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBe(Date.parse("2026-10-12T07:00:00.000Z"));
+});
+
+it("still rejects maintenance failures when no launches were committed", () => {
+  const repair = job("repair", now, {
+    schedule: { kind: "cron", expr: "0 7 * * *", tz: "UTC", staggerMs: 0 },
+    state: {},
+  });
+  const scheduler = storedScheduler("maintenance-only-failure", [repair]);
+  expect(jobIds(scheduler.start(now).launches)).toEqual([]);
+  scheduler.save([repair]);
+  maintenanceFailure.enabled = true;
+  try {
+    expect(() => scheduler.tick(now + minute, minute)).toThrow("database is locked");
+    expect(() => scheduler.refresh()).toThrow("database is locked");
+  } finally {
+    maintenanceFailure.enabled = false;
+  }
+  expect(scheduler.receipts()).toHaveLength(0);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBeUndefined();
+  const recovered = scheduler.tick(now + 2 * minute, 2 * minute);
+  expect(jobIds(recovered.launches)).toEqual([]);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBe(Date.parse("2026-10-12T07:00:00.000Z"));
 });

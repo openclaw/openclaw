@@ -52,7 +52,6 @@ async function readCliBrief(options: {
     const { buffer } = await readRegularFile({
       filePath: await realpath(resolveUserPath(options.briefFile)),
     });
-    // Replacement decoding would silently change the task sent to the call owner.
     try {
       raw = briefFileDecoder.decode(buffer);
     } catch (error) {
@@ -195,8 +194,6 @@ async function runWithStandaloneRuntime(
       },
       interruptGateway ? cancellation.signal : undefined,
     );
-    // A standalone webhook continues serving after the call ID is printed.
-    // Retain its command owner so scheduler teardown cannot run at action return.
     if (runtime) {
       await interrupted.promise;
     }
@@ -392,7 +389,6 @@ export function registerVoiceCallCli(params: {
             config,
             ensureRuntime,
             signal,
-            // Let the admitted speech operation settle; only local observation is cancelled.
             gatewayCall: () =>
               callVoiceCallGateway("voicecall.continue.start", gatewayParams, {
                 timeoutMs: resolveOperationTimeout(config),
@@ -497,8 +493,6 @@ export function registerVoiceCallCli(params: {
         writeCliJson(gateway.payload);
         return;
       }
-      // Status is a read-only command. Starting the telephony runtime here would
-      // bind the webhook port and keep this one-shot CLI process alive.
       ensureHistoryStateRuntime();
       const storePath = path.dirname(resolveDefaultStorePath(config));
       if (options.callId) {

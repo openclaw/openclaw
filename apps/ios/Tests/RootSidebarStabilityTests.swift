@@ -68,6 +68,28 @@ struct RootSidebarStabilityTests {
         #expect(scroll.contentOffset.y <= Self.maxOffset(scroll) + 1, "Compensation must stop at the end of the list")
     }
 
+    @Test func `anchor compensation uses old geometry beyond the viewport`() async {
+        let anchor = RootSidebarScrollAnchor()
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 60))
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.contentSize = CGSize(width: 320, height: 500)
+        anchor.scrollView = scroll
+        anchor.moved("partial", to: 90)
+        anchor.moved("below", to: 180)
+        await Self.settle(scroll)
+
+        scroll.contentOffset.y = 100
+        anchor.moved("partial", to: 95)
+        anchor.moved("below", to: 200)
+        await Self.settle(scroll)
+        #expect(scroll.contentOffset.y == 120)
+
+        anchor.moved("below", to: 230)
+        anchor.forget("below")
+        await Self.settle(scroll)
+        #expect(scroll.contentOffset.y == 120)
+    }
+
     private static func maxOffset(_ scroll: UIScrollView) -> CGFloat {
         max(0, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
     }

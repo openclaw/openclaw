@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Terminal controls register with the lazy terminal; shared launch labels stay eager.
 const enTerminal = {
   terminal: {
     title: en.terminal.title,
@@ -10,6 +9,30 @@ const enTerminal = {
     sendInput: "Send terminal input",
     closeSessionTitle: "Close this terminal session?",
     closeSessionMessage: "Its running process will end.",
+    closeNamedTitle: "Close {name}?",
+    closeNamedMessage: "This ends the running shell.",
+    closeNamedMessageOn: "This ends the running shell on {gateway}.",
+    closeSessionAction: "Close session",
+    options: "Terminal options",
+    sessionCount: "{count} sessions",
+    statusRunning: "Running",
+    statusExited: "Exited",
+    statusPaused: "Input paused",
+    statusUnread: "New output",
+    allSessions: "All sessions",
+    reconnect: "Reconnect",
+    pausedShort: "Terminal input paused",
+    inputUncertain: "Input may have reached {gateway}. Check the output before typing it again.",
+    inputUncertainGateway: "the Gateway",
+    uploadingFile: "Uploading {file} · {current} of {total}",
+    uploadFileFailed: "Couldn’t add {file}.",
+    uploadPartFailed: "{done} uploaded. Couldn’t add {file}.",
+    uploadPartsFailed: "{count} files uploaded. Couldn’t add {file}.",
+    uploadShellClosed: "The shell closed before the files were added.",
+    uploadPaused: "The terminal was paused, so the files weren’t added. Choose them again.",
+    showKeyboard: "Show keyboard",
+    hideKeyboard: "Hide keyboard",
+    noSessionsHeading: "No terminal sessions",
     sessionsLabel: "Sessions",
     addFilesLabel: "Add files",
     copiedToClipboard: "Copied to clipboard",
@@ -23,7 +46,7 @@ const enTerminal = {
     addFiles: "Add files to terminal",
     dropFiles: "Drop files to add them",
     uploadProgress: "Uploading {current} of {total}",
-    uploadFailed: "Couldn’t add the file.",
+    uploadFailed: "Couldn’t finish adding files to the terminal.",
     retryUpload: "Retry",
     insertUploadedPaths: "Insert uploaded paths",
     uploadExpired: "Uploaded files may have expired. Cancel this batch and choose the files again.",
@@ -38,10 +61,11 @@ const enTerminal = {
     attachFailed: "Couldn’t connect to this terminal session. Try again.",
     deliveryFailed:
       "Couldn’t confirm input delivery. Check the terminal before reconnecting and trying again.",
-    inputPaused: "Couldn’t send input while disconnected. Reconnect to try again.",
+    inputPaused:
+      "Terminal input is paused. Wait for the connection to recover before sending input.",
     startCancelled: en.terminal.startCancelled,
     connecting: "Connecting to session…",
-    connectionTimedOut: "Session did not connect within 30 seconds.",
+    connectionTimedOut: "The terminal session didn’t become ready in time.",
     refreshRequired: "OpenClaw updated. Reload this page to continue the terminal action.",
     tabLabel: "shell {n}",
     tabHint: "{agent} · {cwd}",
@@ -56,12 +80,14 @@ const enTerminal = {
     dockMode: "Terminal panel position",
     unavailable: en.terminal.unavailable,
     unusableSession:
-      "The Gateway returned an unusable terminal session (missing {field}). The Gateway is likely older than this web app — update it, then retry.",
+      "The Gateway didn’t provide the information needed to open this terminal session.",
     uploadTooLarge: "Couldn’t upload {file}. Choose a file no larger than 16 MiB.",
     uploadUnsafeCmdPath:
-      "Couldn’t insert the file path into cmd.exe. Rename the file without % or ! and try again.",
-    uploadUnsupportedShell: "Couldn’t insert the file path into {shell}. Use a supported shell.",
-    uploadInvalidNativePath: "Couldn’t insert the file path. Check the path and try again.",
+      "OpenClaw can’t insert this path into Command Prompt because it contains % or !. Select Cancel to clear the batch.",
+    uploadUnsupportedShell:
+      "OpenClaw can’t insert uploaded file paths into {shell}. Select Cancel to clear the batch.",
+    uploadInvalidNativePath:
+      "OpenClaw can’t use the path returned for this file. Select Cancel to clear the batch.",
   },
 } satisfies TranslationMap;
 

@@ -1,0 +1,22 @@
+.chat-group--inter-session > .chat-avatar,
+.chat-group--inter-session > .chat-avatar-slot {
+  margin-top: 22px;
+}
+
+.chat-group.chat-group--sent-message {
+  padding-block-start: var(--space-3);
+}
+
+.chat-inter-session-message {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.chat-inter-session-message > .muted {
+  margin-top: var(--space-1);
+  font-size: var(--control-ui-text-sm);
+}
+
+.chat-group--inter-session .chat-reply-attribution {
+  max-width: 100%;
+}

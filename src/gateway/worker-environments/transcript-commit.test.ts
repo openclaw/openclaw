@@ -37,7 +37,6 @@ import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner
 import {
   onInternalSessionTranscriptUpdate,
   onSessionTranscriptUpdate,
-  type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -64,7 +63,6 @@ import {
   createTranscriptCommitIdentity,
   createTurnMessages,
   messageIdempotencyKey,
-  PROVIDER_REPLAY,
   RUN_EPOCH,
   SESSION_ID,
   ZERO_USAGE,
@@ -76,6 +74,10 @@ type WorkerTranscriptCommitter = ReturnType<typeof createWorkerTranscriptCommitt
 const SESSION_KEY = "agent:main:worker-transcript";
 
 const IDENTITY = createTranscriptCommitIdentity(SESSION_ID, RUN_EPOCH);
+
+function userMessage(text: string, timestamp: number) {
+  return { role: "user" as const, content: [{ type: "text" as const, text }], timestamp };
+}
 
 function requireAppendableWorkerMessage(
   message: unknown,
@@ -100,7 +102,13 @@ describe("worker transcript commit application", () => {
   let cfg: OpenClawConfig;
   let committer: WorkerTranscriptCommitter;
   let ledgerStore: WorkerTranscriptCommitStore;
-  let unsubscribe: (() => void) | undefined;
+  const subscriptions: (() => void)[] = [];
+
+  function captureUpdates<T>(subscribe: (listener: (update: T) => void) => () => void) {
+    const updates: T[] = [];
+    subscriptions.push(subscribe((update) => updates.push(update)));
+    return updates;
+  }
 
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-turn-"));
@@ -136,14 +144,14 @@ describe("worker transcript commit application", () => {
     const database = openOpenClawStateDatabase();
     stateDatabasePath = database.path;
     ledgerStore = createWorkerTranscriptCommitStore({ database });
-    committer = createWorkerTranscriptCommitter({
-      getConfig: () => cfg,
-      store: ledgerStore,
-    });
+    committer = createWorkerTranscriptCommitter({ store: ledgerStore });
   });
 
   afterEach(async () => {
-    unsubscribe?.();
+    for (const unsubscribe of subscriptions) {
+      unsubscribe();
+    }
+    subscriptions.length = 0;
     clearRuntimeConfigSnapshot();
     try {
       await waitForSessionTranscriptIndexReconcilesInStateDir(root);
@@ -188,13 +196,7 @@ describe("worker transcript commit application", () => {
           expectedLifecycleRevision: "worker-original-revision",
         },
         request: createRequest({
-          messages: [
-            {
-              role: "user",
-              content: [{ type: "text", text: "Persist through the admitted owner" }],
-              timestamp: 100,
-            },
-          ],
+          messages: [userMessage("Persist through the admitted owner", 100)],
         }),
       });
 
@@ -219,19 +221,8 @@ describe("worker transcript commit application", () => {
   });
 
   it("commits a global session for an explicitly selected agent", async () => {
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onSessionTranscriptUpdate);
     const workStorePath = path.join(root, "agents", "work", "sessions", "sessions.json");
-    cfg = {
-      agents: {
-        ownership: "explicit",
-        entries: { main: {}, work: {} },
-      },
-      session: {
-        scope: "global",
-        store: path.join(root, "agents", "{agentId}", "sessions", "sessions.json"),
-      },
-    };
     await upsertSessionEntryCore(
       { agentId: "work", sessionKey: "global", storePath: workStorePath },
       { sessionId: SESSION_ID, updatedAt: 20 },
@@ -246,13 +237,7 @@ describe("worker transcript commit application", () => {
       ...ADMITTED_OWNER,
       sessionTarget: workTarget,
       request: createRequest({
-        messages: [
-          {
-            role: "user",
-            content: [{ type: "text", text: "Persist in the owning agent" }],
-            timestamp: 100,
-          },
-        ],
+        messages: [userMessage("Persist in the owning agent", 100)],
       }),
     });
 
@@ -280,12 +265,8 @@ describe("worker transcript commit application", () => {
     ]);
   });
 
-  it("preserves a tool-result suffix after an already persisted prefix despite logging patterns", async () => {
-    const prefixMessage = {
-      role: "user" as const,
-      content: [{ type: "text" as const, text: "Already persisted worker input" }],
-      timestamp: 50,
-    };
+  it("preserves a tool-result suffix after an already persisted prefix", async () => {
+    const prefixMessage = userMessage("Already persisted worker input", 50);
     const request = createRequest({
       messages: [prefixMessage, ...createTurnMessages()],
     });
@@ -298,9 +279,7 @@ describe("worker transcript commit application", () => {
     };
     await manager.appendMessageAsync(persistedMessage);
     const entriesBefore = structuredClone(manager.getEntries());
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
-    cfg = { ...cfg, logging: { redactPatterns: ["^toolResult$"] } };
+    const updates = captureUpdates(onSessionTranscriptUpdate);
 
     const outcome = await committer.commit({ ...ADMITTED_OWNER, request });
     expect(outcome.ok).toBe(true);
@@ -353,8 +332,6 @@ describe("worker transcript commit application", () => {
       throw new Error("expected the active worker's canonical user input");
     }
 
-    // Admission happens before the next turn can take the session lane. It must
-    // not move the active worker's base while that worker is still producing output.
     const second = await admit("next-worker-run", "Second input");
     expect(onUserTurnMediaPersisted).not.toHaveBeenCalled();
     const completed = await committer.commit({
@@ -389,8 +366,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("rejects a commit when lifecycle ownership changes in the writer queue", async () => {
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const { promise: ownerChangeGate, resolve: releaseOwnerChange } = createDeferred();
     const { promise: ownerChangeStarted, resolve: markOwnerChangeStarted } = createDeferred();
     const ownerChange = updateSessionEntry(
@@ -444,10 +420,8 @@ describe("worker transcript commit application", () => {
   });
 
   it("recovers an interrupted terminal write after later transcript activity", async () => {
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const interruptedCommitter = createInterruptedCommitter(
-      () => cfg,
       ledgerStore,
       "simulated commit-result interruption",
     );
@@ -463,11 +437,9 @@ describe("worker transcript commit application", () => {
     const afterInterruption = await SessionManager.openAsync(sessionTarget);
     const committedEntryIds = afterInterruption.getEntries().map((entry) => entry.id);
     expect(committedEntryIds).toHaveLength(request.messages.length);
-    const laterLeafId = await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Later local activity" }],
-      timestamp: 400,
-    });
+    const laterLeafId = await afterInterruption.appendMessageAsync(
+      userMessage("Later local activity", 400),
+    );
     updates.length = 0;
 
     const replay = await committer.commit({ ...ADMITTED_OWNER, request });
@@ -494,19 +466,45 @@ describe("worker transcript commit application", () => {
     expect(updates).toHaveLength(1);
   });
 
+  it("publishes a fully recovered reply at its visible history seq after a displayed note", async () => {
+    const manager = await SessionManager.openAsync(sessionTarget);
+    const noteId = await manager.appendCustomMessageEntryAsync("plugin-note", "Visible note", true);
+    const request = createRequest({ baseLeafId: noteId });
+    expectDefined(
+      request.messages.find((message) => message.role === "assistant"),
+      "assistant occurrence",
+    ).itemId = "worker-assistant-after-note";
+    await expect(
+      createInterruptedCommitter(ledgerStore, "simulated commit-result interruption").commit({
+        ...ADMITTED_OWNER,
+        request,
+      }),
+    ).rejects.toThrow("simulated commit-result interruption");
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
+
+    const replay = await committer.commit({ ...ADMITTED_OWNER, request });
+
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) {
+      throw new Error(`expected recovered commit, received ${replay.reason}`);
+    }
+    expect(updates).toEqual([
+      expect.objectContaining({
+        assistantItemIds: ["worker-assistant-after-note"],
+        messageId: replay.result.entryIds[1],
+        messageSeq: 3,
+        anchor: expect.objectContaining({ entryId: replay.result.entryIds[1], displaySeq: 3 }),
+      }),
+    ]);
+  });
+
   it("replays an interrupted terminal write after its branch is abandoned", async () => {
-    cfg = { ...cfg };
     const initialManager = await SessionManager.openAsync(sessionTarget);
     const baseLeafId = expectDefined(
-      await initialManager.appendMessageAsync({
-        role: "user",
-        content: [{ type: "text", text: "Local base" }],
-        timestamp: 50,
-      }),
+      await initialManager.appendMessageAsync(userMessage("Local base", 50)),
       "Expected the fixture's persisted base message",
     );
     const interruptedCommitter = createInterruptedCommitter(
-      () => cfg,
       ledgerStore,
       "simulated off-branch terminal interruption",
     );
@@ -541,33 +539,17 @@ describe("worker transcript commit application", () => {
       requireAppendableWorkerMessage(firstCommitted.message),
       { idempotencyLookup: "caller-checked" },
     );
-    await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Incomplete duplicate branch" }],
-      timestamp: 350,
-    });
+    await afterInterruption.appendMessageAsync(userMessage("Incomplete duplicate branch", 350));
     await afterInterruption.branchAsync(baseLeafId);
-    const localLeafId = await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Local branch wins" }],
-      timestamp: 400,
-    });
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    const internalUpdates: InternalSessionTranscriptUpdate[] = [];
-    const offPublic = onSessionTranscriptUpdate((update) => updates.push(update));
-    const offInternal = onInternalSessionTranscriptUpdate((update) => internalUpdates.push(update));
-    unsubscribe = () => {
-      offPublic();
-      offInternal();
-    };
+    const localLeafId = await afterInterruption.appendMessageAsync(
+      userMessage("Local branch wins", 400),
+    );
+    const updates = captureUpdates(onSessionTranscriptUpdate);
+    const internalUpdates = captureUpdates(onInternalSessionTranscriptUpdate);
     const entriesBeforeReplay = structuredClone(afterInterruption.getEntries());
     const sessionEntryBeforeReplay = structuredClone(
       loadSessionEntry({ agentId: "main", sessionKey: SESSION_KEY, storePath }),
     );
-    cfg = {
-      ...cfg,
-      logging: { redactPatterns: ["^user$", "^assistant$", "^toolResult$"] },
-    };
 
     let recovered = false;
     const begin = ledgerStore.begin.bind(ledgerStore);
@@ -632,8 +614,7 @@ describe("worker transcript commit application", () => {
       }
       admit(request, grant);
     });
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const request = createRequest();
     const entryBeforeFailure = loadSessionEntry({
       agentId: "main",
@@ -668,11 +649,9 @@ describe("worker transcript commit application", () => {
     expect(entryAfterFailure).toEqual(entryBeforeFailure);
 
     const manager = await SessionManager.openAsync(sessionTarget);
-    const localLeafId = await manager.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Local activity after interruption" }],
-      timestamp: 400,
-    });
+    const localLeafId = await manager.appendMessageAsync(
+      userMessage("Local activity after interruption", 400),
+    );
     const retry = await committer.commit({ ...ADMITTED_OWNER, request });
 
     expect(retry).toEqual({ ok: false, reason: "stale-base-leaf" });
@@ -701,23 +680,13 @@ describe("worker transcript commit application", () => {
     };
     const abandonedId = await manager.appendMessageAsync(abandonedMessage);
     await manager.branchAsync(first.result.newLeafId);
-    const activeLeafId = await manager.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Active local row" }],
-      timestamp: 500,
-    });
+    const activeLeafId = await manager.appendMessageAsync(userMessage("Active local row", 500));
 
     const outcome = await committer.commit({
       ...ADMITTED_OWNER,
       request: createRequest({
         baseLeafId: activeLeafId,
-        messages: [
-          {
-            role: "user",
-            content: [{ type: "text", text: "Fresh worker row" }],
-            timestamp: 600,
-          },
-        ],
+        messages: [userMessage("Fresh worker row", 600)],
         seq: 2,
       }),
     });
@@ -736,15 +705,8 @@ describe("worker transcript commit application", () => {
   });
 
   it("persists run and delivery facts while only the terminal envelope completes it", async () => {
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
-    const internalUpdates: InternalSessionTranscriptUpdate[] = [];
-    const offPublic = unsubscribe;
-    const offInternal = onInternalSessionTranscriptUpdate((update) => internalUpdates.push(update));
-    unsubscribe = () => {
-      offPublic();
-      offInternal();
-    };
+    const updates = captureUpdates(onSessionTranscriptUpdate);
+    const internalUpdates = captureUpdates(onInternalSessionTranscriptUpdate);
     const literalUserText = "Keep [[reply_to_current]] as user text";
     const image = {
       type: "image" as const,
@@ -824,11 +786,7 @@ describe("worker transcript commit application", () => {
     expect(reopened.getEntries()).toMatchObject([
       { message: { role: "user", content: [{ type: "text", text: literalUserText }] } },
       {
-        message: {
-          role: "assistant",
-          __openclaw: { runId: IDENTITY.runId },
-          providerReplay: PROVIDER_REPLAY,
-        },
+        message: { role: "assistant", __openclaw: { runId: IDENTITY.runId } },
       },
       {
         message: {
@@ -852,7 +810,6 @@ describe("worker transcript commit application", () => {
       runId: IDENTITY.runId,
     });
     expect(updates[0]?.message).not.toHaveProperty("openclawDelivery");
-    expect(updates[1]?.message).not.toHaveProperty("providerReplay");
     expect(updates[1]?.message).not.toHaveProperty("itemId");
     expect(updates[1]).not.toHaveProperty("assistantItemIds");
     expect(reopened.getEntries()[1]).not.toHaveProperty("message.itemId");
@@ -874,23 +831,15 @@ describe("worker transcript commit application", () => {
     if (message.role !== "user") {
       throw new Error("expected a user input");
     }
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const text = "Sender: <operator>\nActive exec sessions: none";
-    const carrier = buildRuntimeContextCustomMessage(
-      text,
-      [{ kind: "conversation-data", text }],
-      true,
-    );
+    const fragments = [{ kind: "conversation-data" as const, text }];
+    const carrier = buildRuntimeContextCustomMessage(text, fragments);
     if (!Value.Check(WorkerTranscriptMessageSchema, carrier)) {
       throw new Error("Worker schema rejected the runtime-owned context message");
     }
-    const quoted = JSON.stringify(text);
-    const content = String(carrier.content);
-    expect(carrier.details).toMatchObject({
-      dataRanges: [{ start: content.indexOf(quoted), end: content.length }],
-    });
-    // A fallback written before quote labels had the append marker but no ranges.
+    expect(carrier.content).toBe(text);
+    expect(carrier.details).toMatchObject({ fragments, runtimeContextCarrier: true });
     const legacy = buildSystemUpdateMessage(
       "Earlier runtime update",
       "runtime-context",
@@ -925,9 +874,10 @@ describe("worker transcript commit application", () => {
 
     const reopened = await SessionManager.openAsync(sessionTarget);
     expect(reopened.getEntries()).toHaveLength(3);
-    expect(reopened.buildSessionContext().messages[0]).toMatchObject(message);
-    expect(reopened.buildSessionContext().messages[1]).toMatchObject(legacy);
-    expect(reopened.buildSessionContext().messages[2]).toEqual({
+    const { messages } = reopened.buildSessionContext();
+    expect(messages[0]).toMatchObject(message);
+    expect(messages[1]).toMatchObject(legacy);
+    expect(messages[2]).toEqual({
       ...carrier,
       display: false,
       idempotencyKey: expect.any(String),
@@ -1020,13 +970,7 @@ describe("worker transcript commit application", () => {
         assertCurrent: () => undefined,
         request: {
           ...request,
-          messages: [
-            {
-              role: "user",
-              content: [{ type: "text", text: "Fresh request after cancellation" }],
-              timestamp: 101,
-            },
-          ],
+          messages: [userMessage("Fresh request after cancellation", 101)],
         },
       }),
     ).resolves.toMatchObject({ ok: true });

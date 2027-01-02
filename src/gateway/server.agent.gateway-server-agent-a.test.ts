@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
@@ -10,7 +12,10 @@ import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import * as mediaStore from "../media/store.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  captureGatewayRootWorkReleaseObserver,
+  getActiveGatewayRootWorkCount,
+} from "../process/gateway-work-admission.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -18,6 +23,9 @@ import {
   waitForAgentCommandCall,
 } from "./agent-command.test-helpers.js";
 import { openTrackedWs, pairDeviceIdentity } from "./device-authz.test-helpers.js";
+import { resolveEventNotificationIntent } from "./notification-intent.js";
+import { captureNotificationRunFacts } from "./notification-run-facts.js";
+import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { setRegistry } from "./server.agent.gateway-server-agent.mocks.js";
 import { createRegistry } from "./server.e2e-registry-helpers.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
@@ -87,9 +95,8 @@ async function setVisionModel(models = [VISION_AGENT_MODEL]) {
 }
 async function setExplicitOwnership() {
   testState.agentsConfig = { ownership: "explicit", entries: { ops: {}, research: {} } };
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await import("../config/io.js");
+  const { clearRuntimeConfigSnapshot } = await import("../config/io.js");
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
 }
 
 async function setGatewayModelCatalogForTest(
@@ -167,6 +174,72 @@ describe("gateway server agent", () => {
     });
   });
 
+  test.each([
+    { name: "hidden helper", key: "subagent", fields: { deliver: false }, alert: "none" },
+    {
+      name: "hidden helper on the subagent lane",
+      key: "subagent",
+      fields: { lane: "subagent", deliver: false },
+      alert: "none",
+    },
+    {
+      name: "helper that answers in its own thread",
+      key: "subagent",
+      fields: { deliver: true, bestEffortDeliver: true },
+      alert: "agent-finished",
+    },
+    {
+      name: "helper started as its own chat",
+      key: "dashboard",
+      fields: { deliver: false, sessionEffects: "visible" },
+      alert: "agent-finished",
+    },
+    {
+      name: "message written in a helper's chat",
+      key: "subagent",
+      fields: { deliver: false },
+      ordinary: true,
+      alert: "agent-finished",
+    },
+  ])("completion alert for a $name: $alert", async ({ name, key, fields, ordinary, alert }) => {
+    await prepareGatewayReplyRuntimeForTest();
+    await setTestSessionStore({});
+    const runId = `idem-alert-${name.replace(/[^a-z]+/g, "-")}`;
+    const sessionKey = `agent:main:${key}:${runId}`;
+    let category = "run not started";
+    agentCommandMock.mockImplementationOnce(async () => {
+      const intent = resolveEventNotificationIntent(
+        "chat",
+        {
+          state: "final",
+          runId,
+          sessionKey,
+          message: { role: "assistant", content: [{ type: "text", text: "Final answer." }] },
+        },
+        {
+          agentId: "main",
+          sessionKeys: [sessionKey],
+          notificationRun: captureNotificationRunFacts(runId),
+        },
+      );
+      category = intent?.category ?? "none";
+      return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+    });
+    const { kernel } = gatewaySuite;
+    await kernel.connectionWork.track(() =>
+      dispatchGatewayMethodInProcess(
+        "agent",
+        { sessionKey, message: "task", idempotencyKey: runId, ...fields },
+        {
+          ...(ordinary ? {} : { agentRunTracking: "native_subagent" as const }),
+          resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext,
+        },
+      ),
+    );
+    await waitForAgentCommandCall(runId);
+    expect(category).toBe(alert);
+  });
+
   test("agent rejects an ownerless bare key before session preparation", async () => {
     await setExplicitOwnership();
     await rejectedAgent(
@@ -181,7 +254,6 @@ describe("gateway server agent", () => {
     async (kind) => {
       const runId = `agent-bound-identity-${kind}`;
       const sessionKey = `agent:main:bound-identity-${kind}`;
-      // Expired under the one-minute reset, but not old enough for archival.
       const expiredAt = Date.now() - 120_000;
       testState.sessionConfig = { reset: { mode: "idle", idleMinutes: 1 } };
       const execution = await observeGatewayRunExecution({ method: "agent", runId });
@@ -239,9 +311,19 @@ describe("gateway server agent", () => {
     },
   );
 
-  test("discards sessionless offloaded media without a transcript owner", async () => {
+  test("discards sessionless offloaded media without a transcript owner", async ({
+    onTestFinished,
+    signal,
+  }) => {
     await setVisionModel();
-    vi.mocked(agentCommandMock).mockResolvedValueOnce(undefined);
+    const rootReleased = createDeferred<"settled" | "reset">();
+    vi.mocked(agentCommandMock).mockImplementationOnce(async () => {
+      const observeRelease = expectDefined(
+        captureGatewayRootWorkReleaseObserver(),
+        "sessionless agent root",
+      );
+      onTestFinished(observeRelease(rootReleased.resolve));
+    });
     const inboundBefore = await listInboundMedia();
     const runId = "sessionless-media-success";
     const attachments = [
@@ -262,7 +344,7 @@ describe("gateway server agent", () => {
     expect(call.sessionKey).toBeUndefined();
     expect(call.media).toHaveLength(2);
     expect(call.images).toHaveLength(1);
-    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(await withinTest(rootReleased.promise, signal)).toBe("settled");
     await expectNoNewInboundMedia(inboundBefore);
   });
 
@@ -338,8 +420,6 @@ describe("gateway server agent", () => {
     }
     await storeDeviceAuthToken({ deviceId: identity.deviceId, ...token });
     const provenance = stamped ? { kind: "external_user" } : undefined;
-    // Same read-only client storage and default scope selection as `gateway call agent`.
-    // Select a real fixture key; the CLI loads its token, not the server's shared secret.
     const request = withEnvAsync({ OPENCLAW_SHELL: undefined }, () =>
       callGatewayFromCliWithTransport(
         "agent",
@@ -522,7 +602,6 @@ describe("gateway server agent", () => {
               message: "system provenance fields require admin scope",
             },
           });
-          // The declared mode alone still admits ordinary turns.
           const visibleRunId = `remote-write-visible-${mode}`;
           const visible = await rpcReq(ws, "agent", {
             message: "an ordinary turn",

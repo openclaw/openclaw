@@ -1,7 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { writeJsonFile } from "../../../test/helpers/temp-repo.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -19,10 +18,12 @@ import { steerSessionControllerOperation } from "../../sessions/session-controll
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { STEERING_CLI as CLI } from "./execute-plugin.steering.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
@@ -54,8 +55,6 @@ it.for(["opener", "other participant"] as const)(
         configSchema: { type: "object" },
         contracts: { tools: toolNames },
       });
-      // A factory remembers the direct owner's identity tuple. The hook does
-      // not get input provenance; clearing only a later factory's provenance is insufficient.
       await writeFile(
         entry,
         `module.exports = { id: "steering-proof", register(api) {
@@ -102,13 +101,12 @@ it.for(["opener", "other participant"] as const)(
       await writeFile(program, CLI);
       await writeFile(path.join(root, "note.txt"), "incumbent workspace permission");
       const claude = buildAnthropicCliBackend();
-      // Real provider adapter, but no installed Claude binary, subscription or warm process.
       setRawCliBackendForPrepareTest({
         ...claude,
         pluginId: "anthropic",
         normalizeConfig: undefined,
         config: {
-          command: process.execPath,
+          command: resolveTestNodeExecPath(),
           args: [program],
           output: "jsonl",
           input: "stdin",
@@ -155,7 +153,7 @@ it.for(["opener", "other participant"] as const)(
         undefined,
         opener,
       );
-      const ready = createDeferred();
+      const ready = createTestCheckpoint();
       const results = async (
         file: string,
       ): Promise<Record<"factory" | "guarded" | "ordinary", mcp.McpToolResultPayload>> =>
@@ -193,11 +191,7 @@ it.for(["opener", "other participant"] as const)(
         });
         operation.setPhase("running");
         running = executePreparedCliRun(prepared);
-        await awaitGateBeforeSettlement(
-          ready.promise,
-          running,
-          "Claude did not process the opener",
-        );
+        await ready.waitBefore(running, "Claude did not process the opener");
         const opening = await results("opener.json");
         mcp.expectMcpResultText(opening.factory, "direct owner", false);
         mcp.expectMcpResultText(opening.guarded, "guard accepted", false);
@@ -228,7 +222,6 @@ it.for(["opener", "other participant"] as const)(
         await running;
         expect(recorder.hasPersisted()).toBe(true);
         const after = await results("steer.json");
-        // 'read' is on the incumbent's surface but absent from the participant's cap.
         expect(after.ordinary.result).toMatchObject({
           isError: false,
           content: [{ text: expect.stringContaining("incumbent workspace permission") }],

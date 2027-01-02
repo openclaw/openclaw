@@ -11,6 +11,7 @@ import { resolveToolSearchConfig } from "./tool-search-config.js";
 import {
   buildRunGrantedToolDirectory,
   buildToolSchemaDirectoryPrompt,
+  NO_RUN_GRANTED_TOOLS,
 } from "./tool-search-directory.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchCatalogRef } from "./tool-search-types.js";
@@ -53,7 +54,7 @@ describe("run-granted tools in the Tool Search directory", () => {
 
       expect(buildToolSchemaDirectoryPrompt({ catalogRef: grantedRef })).toBe(withoutGrant);
       expect(buildRunGrantedToolDirectory(grantedRef)).toContain(`- ${name} (core)`);
-      expect(buildRunGrantedToolDirectory(catalogRef(base))).toBeUndefined();
+      expect(buildRunGrantedToolDirectory(catalogRef(base))).toBe(NO_RUN_GRANTED_TOOLS);
     },
   );
 
@@ -64,7 +65,7 @@ describe("run-granted tools in the Tool Search directory", () => {
       tools: [createStubTool("skill_library")],
       catalogRef: ref,
     });
-    const listing = buildRunGrantedToolDirectory(ref) ?? "";
+    const listing = buildRunGrantedToolDirectory(ref);
     const listed = /^- (\S+): /m.exec(listing)?.[1];
 
     expect(listed).toBeDefined();
@@ -118,7 +119,6 @@ describe("Tool Search directory omission count", () => {
 
     const baselineText = buildToolSchemaDirectoryPrompt({ catalogRef: baseline });
     const expandedText = buildToolSchemaDirectoryPrompt({ catalogRef: expanded });
-    // MCP tools follow in their own directory; the native rows and count are unchanged.
     expect(expandedText.startsWith(baselineText)).toBe(true);
     expect(expandedText.includes("external_mcp_")).toBe(count > 1);
     expect(expandedText).not.toContain("more found by tool_search");

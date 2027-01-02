@@ -1,4 +1,3 @@
-// Implements session abort commands and active-run stop targeting.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
@@ -11,7 +10,6 @@ import {
   stopSubagentsForRequester,
 } from "./abort-operation.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
-import { isAbortTrigger } from "./abort-trigger-text.js";
 import { formatAbortReplyText, resolveAbortReplyOutcome } from "./abort.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import {
@@ -92,6 +90,8 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
   }
   const stop = abortSessionRunTargetWithOutcome({
     capture,
+    commandTarget: capture,
+    onTargetStopped: params.opts?.isCommandTargetCurrent?.onTargetStopped,
     retirements,
     assertCurrent,
     hookContext: {
@@ -113,7 +113,6 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
         abortCutoff: recordCutoff ? abortCutoff : undefined,
       });
     },
-    // The controller invokes this adapter only for sources whose policy stops children.
     stopChildren: (applyParentStop) =>
       stopSubagentsForRequester({
         cfg: params.cfg,
@@ -148,13 +147,5 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
 
 export const handleStopCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/stop", match: (body) => (body === "/stop" ? true : null) },
-  executeChannelUserStop,
-);
-
-export const handleAbortTrigger: CommandHandler = defineAuthorizedTextCommand(
-  {
-    label: "abort trigger",
-    match: (_body, params) => (isAbortTrigger(params.command.rawBodyNormalized) ? true : null),
-  },
   executeChannelUserStop,
 );

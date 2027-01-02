@@ -6,7 +6,7 @@ import Foundation
 /// reads as "Opus 5.5". Only the visible text changes: ids, selection, search and accessible names keep
 /// the full name. The Control UI (ui/src/lib/model-compact-name.ts) follows the same rule, and both run
 /// the cases in Tests/OpenClawKitTests/Fixtures/model-compact-names.json.
-public enum ChatModelCompactName {
+enum ChatModelCompactName {
     /// Makers and the model family their names start with.
     private static let makerFamilies: [String: String] = [
         "anthropic": "claude",
@@ -16,7 +16,7 @@ public enum ChatModelCompactName {
 
     /// The name without its family word when `maker` is the visible maker and more than a version remains.
     /// `maker` is the provider whose mark sits beside the name; nil when none does.
-    public static func name(_ name: String, modelID: String, maker: String?) -> String {
+    static func name(_ name: String, modelID: String, maker: String?) -> String {
         // "Claude Opus 5.5 · anthropic": detail added to tell apart equal names stays as it is.
         var parts = name.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: " · ")
         parts[0] = self.compact(parts[0], modelID: modelID, maker: maker)

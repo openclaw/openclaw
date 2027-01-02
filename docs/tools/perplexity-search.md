@@ -6,9 +6,13 @@ read_when:
 title: "Perplexity search"
 ---
 
-OpenClaw supports the Perplexity Search API as a `web_search` provider. It returns structured results with `title`, `url`, and `snippet` fields.
+Perplexity is a `web_search` provider that returns results with `title`, `url`, and `snippet`.
 
-For compatibility, OpenClaw also supports legacy Perplexity Sonar/OpenRouter setups. If you use `OPENROUTER_API_KEY`, an `sk-or-...` key in `plugins.entries.perplexity.config.webSearch.apiKey`, or set `plugins.entries.perplexity.config.webSearch.baseUrl` / `model`, the provider switches to the chat-completions path and returns AI-synthesized answers with citations instead of structured Search API results.
+It can also use Perplexity Sonar, directly or through OpenRouter. Sonar returns one AI-written answer with citations instead of a result list. OpenClaw switches to Sonar when you do any of these:
+
+- set `OPENROUTER_API_KEY`
+- use an `sk-or-...` key in `plugins.entries.perplexity.config.webSearch.apiKey`
+- set `plugins.entries.perplexity.config.webSearch.baseUrl` or `model`
 
 ## Install plugin
 
@@ -25,16 +29,9 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 1. Create a Perplexity account at [perplexity.ai/settings/api](https://www.perplexity.ai/settings/api).
 2. Generate an API key in the dashboard.
-3. Store the key in config or set `PERPLEXITY_API_KEY` in the Gateway environment.
+3. [Store the key](#where-to-set-the-key).
 
-## OpenRouter compatibility
-
-If you were already using OpenRouter for Perplexity Sonar, keep `provider: "perplexity"` and set `OPENROUTER_API_KEY` in the Gateway environment, or store an `sk-or-...` key in `plugins.entries.perplexity.config.webSearch.apiKey`.
-
-Optional compatibility controls:
-
-- `plugins.entries.perplexity.config.webSearch.baseUrl`
-- `plugins.entries.perplexity.config.webSearch.model`
+<a id="openrouter-compatibility" />
 
 ## Config examples
 
@@ -92,15 +89,13 @@ Optional compatibility controls:
 
 ## Where to set the key
 
-**Via config:** run `openclaw configure --section web`. It stores the key in `~/.openclaw/openclaw.json` under `plugins.entries.perplexity.config.webSearch.apiKey`. That field also accepts SecretRef objects.
+**Via config:** run `openclaw configure --section web`. It stores the key under `plugins.entries.perplexity.config.webSearch.apiKey`, which also accepts SecretRef objects. If the SecretRef cannot be resolved and no environment key exists, startup fails.
 
-**Via environment:** set `PERPLEXITY_API_KEY` or `OPENROUTER_API_KEY` in the Gateway process environment. For a gateway install, put it in `~/.openclaw/.env` (or your service environment). See [Env vars](/help/faq#env-vars-and-env-loading).
-
-If `provider: "perplexity"` is configured and the Perplexity key SecretRef is unresolved with no env fallback, startup/reload fails fast.
+**Via environment:** set `PERPLEXITY_API_KEY` or `OPENROUTER_API_KEY` in the Gateway environment. For a gateway install, put it in `~/.openclaw/.env`. See [Env vars](/help/faq#env-vars-and-env-loading).
 
 ## Tool parameters
 
-These parameters apply to the native Perplexity Search API path.
+These parameters apply to the Perplexity Search API.
 
 <ParamField path="query" type="string" required>
 Search query.
@@ -131,7 +126,7 @@ Only results published before this date (`YYYY-MM-DD`).
 </ParamField>
 
 <ParamField path="domain_filter" type="string[]">
-Domain allowlist/denylist array (max 20).
+Domains to include, or to exclude with a `-` prefix (such as `-reddit.com`). Max 20. You cannot mix the two in one request.
 </ParamField>
 
 <ParamField path="max_tokens" type="number" default="25000">
@@ -142,28 +137,13 @@ Total content budget (max 1000000).
 Per-page token limit.
 </ParamField>
 
-For the legacy Sonar/OpenRouter compatibility path:
+Sonar accepts only `query`, `count`, and `freshness`. It ignores `count`, because it returns one answer. The other parameters return an error.
 
-- `query`, `count`, and `freshness` are accepted.
-- `count` is compatibility-only there; the response is still one synthesized answer with citations rather than an N-result list.
-- Search API-only filters (`country`, `language`, `date_after`, `date_before`, `domain_filter`, `max_tokens`, `max_tokens_per_page`) return explicit errors.
+Results are cached for 15 minutes by default (`cacheTtlMinutes`).
 
 **Examples:**
 
 ```javascript
-// Country and language-specific search
-await web_search({
-  query: "renewable energy",
-  country: "DE",
-  language: "de",
-});
-
-// Recent results (past week)
-await web_search({
-  query: "AI news",
-  freshness: "week",
-});
-
 // Date range search
 await web_search({
   query: "AI developments",
@@ -171,38 +151,22 @@ await web_search({
   date_before: "2024-06-30",
 });
 
-// Domain filtering (allowlist)
+// Include only these domains
 await web_search({
   query: "climate research",
   domain_filter: ["nature.com", "science.org", ".edu"],
 });
 
-// Domain filtering (denylist - prefix with -)
+// Exclude these domains
 await web_search({
   query: "product reviews",
   domain_filter: ["-reddit.com", "-pinterest.com"],
 });
-
-// More content extraction
-await web_search({
-  query: "detailed AI research",
-  max_tokens: 50000,
-  max_tokens_per_page: 4096,
-});
 ```
 
-### Domain filter rules
+<a id="domain-filter-rules" />
 
-- Maximum 20 domains per filter.
-- Cannot mix allowlist and denylist entries in the same request.
-- Use a `-` prefix for denylist entries (e.g., `["-reddit.com"]`).
-
-## Notes
-
-- Perplexity Search API returns structured web search results (`title`, `url`, `snippet`).
-- OpenRouter, or an explicit `plugins.entries.perplexity.config.webSearch.baseUrl` / `model`, switches Perplexity back to Sonar chat completions for compatibility.
-- Sonar/OpenRouter compatibility returns one synthesized answer with citations, not structured result rows.
-- Results are cached for 15 minutes by default (configurable via `cacheTtlMinutes`).
+<a id="notes" />
 
 ## Related
 

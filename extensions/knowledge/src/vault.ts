@@ -21,7 +21,6 @@ import { temporalPredicate, type TimeFilter } from "./temporal-query.js";
 import { VaultScanner } from "./vault-scan.js";
 export { digest, type ScanResult, type ScanCache } from "./vault-scan.js";
 
-// Scope is selected by the service from trusted authority, never from operation inputs.
 export class SampleVault extends VaultScanner {
   async list(
     input: TimeFilter & {
@@ -73,7 +72,6 @@ export class SampleVault extends VaultScanner {
       limit = input.limit ?? 50;
     type Row = ReturnType<typeof summary> & { card?: ReturnType<typeof claimCard> };
     const envelope = (records: Row[], compactEndpoints = false) => {
-      // Resolve only the returned page's endpoints within this authorized scan.
       const endpointIds = new Set(
         records.flatMap((r) => (r.kind === "relationship" ? [r.from, r.to] : [])),
       );
@@ -106,7 +104,6 @@ export class SampleVault extends VaultScanner {
         if (result.records.length) {
           break;
         }
-        // Keep oversized records reachable; full prose/provenance stays in detail.
         candidate = envelope([compactSummary(summary(record))], true);
         if (!withinBudget(candidate)) {
           throw new Error("Record summary exceeds the response budget; inspect the record by ID.");
@@ -116,68 +113,12 @@ export class SampleVault extends VaultScanner {
     }
     return result;
   }
-  async inspectOntology() {
-    const data = await this.scan(),
-      o = data.ontology;
-    return {
-      available: Boolean(o),
-      name: o?.name ?? "",
-      version: o?.version ?? "",
-      fingerprint: o?.fingerprint ?? "",
-      chain: o?.chain ?? [],
-      definitions: (o?.definitions ?? []).map((d) => ({
-        name: d.definition.name,
-        label: d.definition.label,
-        kind: d.definition.kind,
-        primitive: d.definition.primitive ?? "",
-        description: d.definition.description,
-        fields: d.definition.fields,
-        fromTypes: d.definition.from_types ?? [],
-        toTypes: d.definition.to_types ?? [],
-        directory: d.definition.directory,
-        aliases: d.definition.aliases ?? [],
-        source: d.source,
-        ontology: d.ontology,
-        version: d.version,
-        effective: JSON.stringify(d.definition, null, 2),
-        affectedRecords: eligible(data, undefined, false)
-          .filter((r) => r.kind === d.definition.kind && r.type === d.definition.name)
-          .map(summary),
-      })),
-      sources: data.sources.map((s) => ({
-        path: s.path,
-        raw: s.raw,
-        valid: s.valid,
-        name: s.manifest?.name ?? "",
-        version: s.manifest?.version ?? "",
-      })),
-      affectedRecords: data.records
-        .filter((r) =>
-          data.issues.some(
-            (i) =>
-              i.path === r.path &&
-              [
-                "ontology-unavailable",
-                "required-field",
-                "field-type",
-                "endpoint-type",
-                "filing",
-              ].includes(i.code),
-          ),
-        )
-        .map(summary),
-      issues: data.issues.slice(0, 1000),
-      totalIssues: data.issues.length,
-      truncated: data.issues.length > 1000,
-    };
-  }
   async detail(id: string, evidenceOffset = 0, evidenceLimit = 20) {
     const data = await this.scan(),
       matches = data.records.filter((r) => r.id === id);
     if (matches.length !== 1) {
       return { record: null, issues: [], references: [], evidence: [] };
     }
-    // Authored references to merged pages are shown as their survivors.
     const redirects = mergeRedirects(data.records),
       resolved = (x: string) => redirects.get(x) ?? x;
     const r = matches[0]!,
@@ -217,8 +158,6 @@ export class SampleVault extends VaultScanner {
         return { excerpt: "", excerptTruncated: false, verified: false };
       }
     };
-    // Inspection may measure a file whose descriptor deliberately omits its size.
-    // Only preview fields supplement a writable citation.
     const inspectCitation = (citation: Evidence, limit: number) => {
       const { excerpt, excerptTruncated, verified } = inspect(citation, limit);
       return { ...citation, excerpt, excerptTruncated, verified };
@@ -300,7 +239,6 @@ export class SampleVault extends VaultScanner {
       evidenceSourceTotal: sourceCount(r.metadata.evidence),
     };
   }
-  /** Resolve the referenced source within this scope on every passage request. */
   async evidenceRead(input: EvidenceReadInput, withdrawn = new Set<string>()) {
     if (!Check(EvidenceReadInput, input)) {
       throw new Error("Invalid evidence passage input.");

@@ -1,5 +1,3 @@
-// Rows whose committed changes revoke a prepared placement grant. Each column listed is one the
-// grant validation reads; other columns (heartbeats, cursors, turn claims) leave it valid.
 export const placementGrantWatchedRows = [
   {
     table: "operator_approvals",
@@ -29,6 +27,10 @@ export const placementGrantWatchedRows = [
     columns: ["state", "node_device_id", "owner_epoch", "attached_session_ids_json"],
   },
 ] as const;
+
+export function sqliteWatchedRowScope(table: string, key: string): string {
+  return JSON.stringify([table, key]);
+}
 
 export type OpenClawStateWatchedRow = readonly [
   table: (typeof placementGrantWatchedRows)[number]["table"],

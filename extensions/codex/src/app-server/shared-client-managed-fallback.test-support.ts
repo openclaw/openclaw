@@ -19,7 +19,6 @@ import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 type ClientHarness = ReturnType<typeof createClientHarness>;
 
-/** Registers version-driven fallback between managed start candidates. */
 export function registerSharedClientManagedFallbackTests(params: {
   configureManagedDesktopFallback: () => CodexAppServerStartOptions;
   resolveManagedStart: Mock;
@@ -59,12 +58,12 @@ export function registerSharedClientManagedFallbackTests(params: {
   describe("selected installed Codex", () => {
     const installedCommand = "/usr/local/lib/node_modules/@openai/codex/bin/codex.js";
     const installedVersion = new SemVer(CODEX_APP_SERVER_VERSION).inc("minor").version;
-    // Same slot test/setup.shared.ts seeds; managed-binary.ts captured this object.
     const installedState = (globalThis as Record<PropertyKey, unknown>)[
       Symbol.for("openclaw.codexInstalledAppServer")
     ] as {
       selection?: Promise<unknown>;
       selected?: { command: string; nativeCommand: string; version: string };
+      skipped?: { reason: string };
     };
 
     function selectCommand(command: string, managedFallbackCommandPaths?: string[]) {
@@ -95,19 +94,29 @@ export function registerSharedClientManagedFallbackTests(params: {
       vi.useRealTimers();
       installedState.selection = Promise.resolve(undefined);
       delete installedState.selected;
+      delete installedState.skipped;
     });
 
     it.each([
-      { failure: "spawn EACCES", installed: "spawn" },
-      { failure: "initialize refused", installed: "initialize" },
-      { failure: `app-server reported ${CODEX_APP_SERVER_VERSION}`, installed: "version" },
-      // The generic version fallback must not skip dropping the installed selection.
-      { failure: "Codex app-server 0.149.0 or newer is required", installed: "unsupported" },
-      // Never answers initialize: a deadline-bound start keeps half for the bundled binary,
-      { failure: "codex app-server initialize timed out", installed: "deadline hang" },
-      // and a shared startup, which has no deadline of its own, stops waiting after a cap.
-      { failure: "codex app-server initialize timed out", installed: "hang" },
-      { failure: "another start failed", installed: "rejected hang" },
+      { failure: "spawn EACCES", installed: "spawn", skipped: "unknown" },
+      { failure: "initialize refused", installed: "initialize", skipped: "unknown" },
+      {
+        failure: `app-server reported ${CODEX_APP_SERVER_VERSION}`,
+        installed: "version",
+        skipped: "unknown",
+      },
+      {
+        failure: "Codex app-server 0.149.0 or newer is required",
+        installed: "unsupported",
+        skipped: "unknown",
+      },
+      {
+        failure: "codex app-server initialize timed out",
+        installed: "deadline hang",
+        skipped: "timed-out",
+      },
+      { failure: "codex app-server initialize timed out", installed: "hang", skipped: "timed-out" },
+      { failure: "another start failed", installed: "rejected hang", skipped: "unknown" },
     ] as const)("falls back to the bundled package on $installed failure", async (scenario) => {
       const isolated = scenario.installed === "deadline hang";
       const installed = createClientHarness();
@@ -151,11 +160,10 @@ export function registerSharedClientManagedFallbackTests(params: {
         "/cache/openclaw/codex",
       ]);
       expect(params.warn).toHaveBeenCalledWith(expect.stringContaining("failed to start"));
-      // Later managed starts and model discovery in this process use the bundled package.
       await expect(installedState.selection).resolves.toBeUndefined();
       expect(installedState.selected).toBeUndefined();
+      expect(installedState.skipped?.reason).toBe(scenario.skipped);
       if (!isolated) {
-        // Fresh acquisitions now resolve to the bundled package and share this client.
         selectCommand("/cache/openclaw/codex");
         await expect(
           getSharedCodexAppServerClient({ startOptions: requested, timeoutMs: 1_000 }),
@@ -164,6 +172,34 @@ export function registerSharedClientManagedFallbackTests(params: {
       }
       await bundled.client.closeAndWait({ exitTimeoutMs: 25, forceKillDelayMs: 5 });
       await clearSharedCodexAppServerClientAndWait({ exitTimeoutMs: 25, forceKillDelayMs: 5 });
+    });
+
+    it("keeps the installed binary when its caller goes stale only during startup", async () => {
+      let stale = false;
+      const cancelled = new Error("caller lifecycle changed");
+      const startSpy = vi
+        .spyOn(CodexAppServerClient, "start")
+        .mockImplementationOnce(async (_options, assertCurrent) => {
+          stale = true;
+          await assertCurrent?.();
+          throw new Error("unexpected startup");
+        });
+
+      const acquire = createIsolatedCodexAppServerClient({
+        startOptions: selectInstalledCodex(),
+        timeoutMs: 1_000,
+        assertCurrent: () => {
+          if (stale) {
+            stale = false;
+            throw cancelled;
+          }
+        },
+      });
+
+      await expect(acquire).rejects.toThrow("caller lifecycle changed");
+      expect(startSpy).toHaveBeenCalledOnce();
+      expect(params.warn).not.toHaveBeenCalledWith(expect.stringContaining("failed to start"));
+      expect(installedState.selected?.command).toBe(installedCommand);
     });
 
     it("keeps the installed binary when its handshake matches the selection", async () => {

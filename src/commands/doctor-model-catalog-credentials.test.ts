@@ -1,4 +1,3 @@
-// Doctor migrates model credentials before removing plaintext from generated catalogs.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,6 +36,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -145,7 +145,6 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   for (const dir of tempDirs.splice(0)) {
-    // Physical admissions outlive native handles; retire them before deleting fixture files.
     const root = `${fs.realpathSync(dir)}${path.sep}`;
     closeAuthProfileReadPool({ kind: "root", rootPath: root });
     for (const { location } of captureSqliteDatabaseAdmissions()) {
@@ -449,4 +448,47 @@ describe("doctor model catalog credential migration", () => {
       key: "child-secret",
     });
   });
+
+  it("still checks an unused agent folder for keys, but not its database", async () => {
+    const state = createState();
+    const dirOf = (folder: string) => path.join(state.stateDir, "agents", folder, "agent");
+    for (const folder of ["ext", "formerext"]) {
+      const database = path.join(dirOf(folder), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "ext", env: state.env, path: database });
+    }
+    await closeOpenClawAgentDatabasesAsync();
+    const agents = agentConfig(state, "ext", dirOf("ext"));
+    expect(await state.migrate({ agents })).toEqual(migrationResult());
+    writeCatalog(dirOf("formerext"), "second-folder-key");
+    expect((await state.migrate({ agents })).detected).toBe(1);
+  });
 });
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+] as const)(
+  "keeps the CLI context %j in the pending credential migration note and fixHint",
+  async (extraEnv, expectedCommand) => {
+    const state = createState();
+    writeCatalog(state.agentDir, "sk-plaintext-profile-proof-123");
+    const reportFindings = vi.fn();
+    await maybeMigrateModelCatalogCredentials({
+      ...migrationParams({ env: { ...state.env, ...extraEnv } }, {}),
+      prompter: {
+        shouldRepair: false,
+        confirmAutoFix: vi.fn(async () => false),
+      } as unknown as DoctorPrompter,
+      reportFindings,
+    });
+    expect(note).toHaveBeenCalledWith(
+      expect.stringContaining(`Run ${expectedCommand} to copy and verify them in agent SQLite`),
+      "Model catalog credentials",
+    );
+    expect(reportFindings.mock.calls.at(-1)?.[0]).toEqual([
+      expect.objectContaining({ fixHint: expect.stringContaining(expectedCommand) }),
+    ]);
+  },
+);

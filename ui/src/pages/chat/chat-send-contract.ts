@@ -3,7 +3,12 @@ import type { ChatSendIntent } from "../../../../packages/gateway-protocol/src/s
 import type { ApplicationChatSubmissions } from "../../app/chat-submissions.ts";
 import type { CommandClientPresentationAction } from "../../app/command-client-presentation.ts";
 import type { UiSettings } from "../../app/settings.ts";
-import type { ChatAttachment, ChatGoalDraftMode, HumanMention } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatGoalDraftMode,
+  ChatQueueItem,
+  HumanMention,
+} from "../../lib/chat/chat-types.ts";
 import type { ControlUiFollowUpMode } from "../../lib/chat/follow-up-mode.ts";
 import type { SessionRefreshTarget } from "../../lib/sessions/index.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
@@ -17,40 +22,55 @@ export type ChatComposerRecoveryOwner = {
 };
 
 export type ChatSendSubmitOptions = {
+  recoveryRunId?: string;
   asyncQuestionItemId?: string;
   intent?: ChatSendIntent;
   attachmentsOverride?: readonly ChatAttachment[];
   mentionsOverride?: readonly HumanMention[];
   replyTargetOverride?: ChatHost["chatReplyTarget"];
-  /** Ordinary message admission transfers retry custody, including volatile sends. */
+  contextOverride?: Pick<ChatQueueItem, "workContext" | "appContext">;
+  autoRetryEligible?: true;
+  widgetPrompt?: true;
   onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
-  /** Only the inline queued-row submit may resume and replace an edited row. */
   resumeQueuedMessageEditId?: string;
+  replacesQueued?: string;
+};
+
+export type ChatQueueControlHost = ChatHost & {
+  handleSendChat: (
+    messageOverride?: string,
+    options?: ChatSendSubmitOptions,
+    submissionAction?: Event,
+  ) => Promise<boolean | void>;
+  editQueuedChatMessage: (id: string, source?: "transcript") => void;
+  updateQueuedChatMessageEdit: (draftText: string, mentions?: readonly HumanMention[]) => void;
+  submitQueuedChatMessageEdit: () => void;
+  cancelQueuedChatMessageEdit: () => void;
 };
 
 export type ChatHost = ToolStreamHost &
   ChatCommandHost & {
     chatSubmissions: ApplicationChatSubmissions;
+    onChatSendDispatched?: (client: NonNullable<ChatHost["client"]>, runId: string) => void;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
-    /** Captures this composer's identity while its presentation may hand ownership off. */
+    autoRetryRunId?: string;
+    cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;
-    /** Captured once at submit; queued delivery never re-reads the current page. */
     getWorkContext?: () => ChatWorkContext | undefined;
     chatGoalDraftMode?: ChatGoalDraftMode | null;
     selectedChatSessionIncognito?: boolean;
-    /** Pane-local row draft while a queued message remains held in the outbox. */
     chatQueuedEdit?: QueuedMessageEdit | null;
     chatSendingScopeKey?: string | null;
     refreshSessionsAfterChat: Map<string, SessionRefreshTarget>;
     chatSubmitGuards?: Set<string>;
     settings: Pick<UiSettings, "lastActiveSessionKey"> & Partial<UiSettings>;
     applySettings: (patch: Partial<UiSettings>) => void;
-    /** Prepared from the browser override and current Gateway effective queue mode. */
     chatFollowUpMode?: ControlUiFollowUpMode;
-    /** Control UI route for /btw and /side; server/TUI command handling remains unchanged. */
-    openSessionCompanion?: (question: string) => Promise<void> | void;
-    /** Handles a recognized catalog action only when this client can complete it. */
+    openSessionCompanion?: (
+      question: string,
+      attachments?: ChatAttachment[],
+    ) => Promise<boolean> | boolean;
     dispatchClientPresentation?: (action: CommandClientPresentationAction) => Promise<boolean>;
   };

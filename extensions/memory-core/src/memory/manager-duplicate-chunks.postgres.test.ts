@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllMemorySearchManagers, getMemorySearchManager } from "./index.js";
 import { createPostgresIndexFixture } from "./postgres-index.test-support.js";
 
-// Keep file preparation, publication and retrieval real; only replace the embedding service.
 vi.mock("./embeddings.js", async (original) => ({
   ...(await original<typeof import("./embeddings.js")>()),
   resolveEmbeddingProviderIndexIdentity: () => ({
@@ -52,7 +51,7 @@ describe.each(["sqlite", "postgres"] as const)("%s repeated memory chunks", (eng
   afterEach(() => fixture.run(() => closeAllMemorySearchManagers()));
 
   it.skipIf(fixture.unavailable).each(scenarios)(
-    "indexes repeat.md with 3,200 identical characters through %s sync",
+    "indexes repeat.md with 4,160 identical characters through %s sync",
     async (scenario) =>
       fixture.run(async () => {
         const memory = path.join(fixture.workspace, scenario, "memory");
@@ -77,12 +76,11 @@ describe.each(["sqlite", "postgres"] as const)("%s repeated memory chunks", (eng
             files: 1,
             chunks: 1,
           });
-          // Reopen the same index; serving managers schedule an incremental memory scan.
           await closeAllMemorySearchManagers();
         }
-        await fs.writeFile(filename, "x".repeat(3200));
+        await fs.writeFile(filename, "x".repeat(4160));
         const manager = await index(scenario === "shadow");
-        expect(await readMemorySearchManagerStatus(manager)).toMatchObject({ files: 1, chunks: 1 });
+        expect(await readMemorySearchManagerStatus(manager)).toMatchObject({ files: 1, chunks: 2 });
         const results = await manager.search("x".repeat(32), { minScore: 0, maxResults: 1 });
         expect(results).toMatchObject([{ path: "memory/repeat.md" }]);
         expect(results[0]?.snippet).toContain("x".repeat(32));

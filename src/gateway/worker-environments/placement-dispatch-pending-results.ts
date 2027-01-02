@@ -22,6 +22,8 @@ import {
   recoverSessionWorkspaceCheckpoint,
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
+import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
+import { hasAppliedWorkspaceSave } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
@@ -42,6 +44,7 @@ import {
   hasWorkerWorkspaceResultRef,
   isWorkerWorkspaceResultCleanupRef,
   preparedWorkerWorkspaceResultRef,
+  publishAppliedWorkerWorkspaceResult,
   restoreStagedWorkerWorkspaceResultFromCleanup,
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
@@ -73,8 +76,6 @@ export async function recoverPendingWorkspaceResults(
   ) => {
     assertCurrent();
     const current = environments.get(placement.environmentId);
-    // Drain advances the epoch, but store.requestDestroy is monotonic and forbids
-    // reattachment. Retry its cleanup; a live replacement still needs the exact epoch.
     if (
       current &&
       current.state !== "destroyed" &&
@@ -100,9 +101,6 @@ export async function recoverPendingWorkspaceResults(
       continue;
     }
     if (projection.moves.get(pending.sessionId)?.abandonSource) {
-      // Move recovery owns forced abandonment for this session. Preserve the
-      // pending result fence so recoverPlacementMoves can retire it under
-      // FORCED_WORKER_ABANDONMENT_ERROR and return to local placement.
       continue;
     }
     try {
@@ -126,14 +124,11 @@ export async function recoverPendingWorkspaceResults(
         !matchesWorkspaceResultClaim(pendingPlacement, pending, turnClaim)
       ) {
         if (pending.repositoryDiskAuthority) {
-          // Losing the claim does not transfer or discard the only repository copy.
           throw new Error(
             "Disk-authoritative workspace result lost its placement; recovery is held",
           );
         }
         if (pending.stagedResultRef && pending.workspaceAcceptedAtMs === null) {
-          // A staged unaccepted result outlives stale placement ownership. Only
-          // explicit operator abandonment may delete its durable Git ref.
           continue;
         }
         if (pending.stagedResultRef) {
@@ -196,8 +191,6 @@ export async function recoverPendingWorkspaceResults(
               return;
             }
             if (workspace.kind === "device-folder") {
-              // A restart revokes the old turn, but not this device's authoritative files.
-              // Join process cleanup without capturing or reconciling the folder.
               await environments.stopTunnel(active.environmentId, active.activeOwnerEpoch);
               recovery.assertCurrent();
               await placements.acceptWorkspaceResult(turnClaim, recovery.assertCurrent);
@@ -224,22 +217,30 @@ export async function recoverPendingWorkspaceResults(
             );
             const canonicalStagedResultRef = workerWorkspaceResultRef(turnClaim.claimId);
             let stagedResultRef = pending.stagedResultRef;
+            const appliedResultRef =
+              !stagedResultRef &&
+              workspace.kind === "local" &&
+              (await hasAppliedWorkspaceSave(placements, pending))
+                ? await publishAppliedWorkerWorkspaceResult({
+                    root,
+                    claimId: turnClaim.claimId,
+                    assertCurrent: recovery.assertCurrent,
+                  })
+                : undefined;
+            const publishedResultRef = appliedResultRef ?? canonicalStagedResultRef;
             if (
               !stagedResultRef &&
-              (await hasWorkerWorkspaceResultRef({
-                root,
-                stagedResultRef: canonicalStagedResultRef,
-              }))
+              (await hasWorkerWorkspaceResultRef({ root, stagedResultRef: publishedResultRef }))
             ) {
               recovery.assertCurrent();
               await placements.recordStagedWorkspaceResult(
                 turnClaim,
-                canonicalStagedResultRef,
+                publishedResultRef,
                 workspace.kind === "repository" ? workspace.repository.workspaceId : undefined,
                 recovery.assertCurrent,
               );
               recovery.assertCurrent();
-              stagedResultRef = canonicalStagedResultRef;
+              stagedResultRef = publishedResultRef;
               stagedResultOwners.add(pending.sessionId);
             }
             if (
@@ -270,16 +271,12 @@ export async function recoverPendingWorkspaceResults(
               (environment.attachedSessionIds.length !== 1 ||
                 environment.attachedSessionIds[0] !== active.sessionId)
             ) {
-              // This result cannot own teardown unless the environment is attached
-              // exclusively to this session. Preserve the fence until ownership is exact.
               return;
             }
             const blockedMove = projection.moves.get(pending.sessionId);
             const preserveBlockedMove =
               blockedMove?.target.kind === "gateway" &&
               Boolean(getRuntimeConfig().cloudWorkers?.requiredProfile);
-            // Source destruction is committed; settle its accepted result without
-            // authorizing the rejected destination or reopening local placement.
             const finishBlockedMove =
               preserveBlockedMove &&
               pending.workspaceAcceptedAtMs !== null &&
@@ -290,9 +287,6 @@ export async function recoverPendingWorkspaceResults(
             ) => {
               const currentEnvironment = environments.get(pending.environmentId);
               if (preserveBlockedMove) {
-                // Result acceptance does not authorize its persisted Move destination.
-                // Release the claim without teardown; the Move or serialized Stop
-                // still owns the exact drained source and its accepted checkpoint.
                 return (
                   current?.state === "draining" &&
                   isCurrentWorkerWorkspacePendingResultOwner(current, pending) &&
@@ -391,7 +385,6 @@ export async function recoverPendingWorkspaceResults(
                 report: recovery.reportConflict,
               });
               await deps.publishAcceptedWorkspace?.(turnClaim);
-              // Recovery may drain an ordinary turn; only a reclaim owns commit adoption.
               if (reclaimResult) {
                 await adoptReclaimedWorkspaceHistory({
                   ...recovery,
@@ -413,11 +406,21 @@ export async function recoverPendingWorkspaceResults(
               preserveEnvironment &&
               (!sameGatewayInstance || pending.recoveryRequestedAtMs !== null)
             ) {
-              // Restart revokes the previous turn, not its machine. Confirm the old
-              // node runtime stopped before accepting a result or reconnecting it.
               recovery.assertCurrent();
               await environments.stopTunnel(active.environmentId, active.activeOwnerEpoch);
               assertPreservedEnvironment();
+            }
+            if (
+              reclaimResult &&
+              !stagedResultRef &&
+              pending.workspaceAcceptedAtMs === null &&
+              deps.runnerAvailability.read(active)?.status === "offline"
+            ) {
+              throw new WorkerTunnelOwnerDisconnectedError(
+                getRuntimeConfig().cloudWorkers?.requiredProfile
+                  ? "The device is disconnected. Reconnect it to save this chat's files."
+                  : "The device is disconnected. Reconnect it to save this chat's files, or choose Continue on Gateway.",
+              );
             }
             const teardownRequired =
               !preserveEnvironment &&
@@ -453,12 +456,8 @@ export async function recoverPendingWorkspaceResults(
                 );
               }
               if (pending.workspaceAcceptedAtMs === null) {
-                // An unaccepted result with a missing ref has no proof of apply.
-                // Preserve its fence for operator inspection instead of guessing.
                 return;
               }
-              // Clean refs are deleted while their accepted fence still exists. A
-              // crash after deletion resumes here and can safely finish ownership.
               if (acceptedUnstaged) {
                 await prepareAcceptedPublication(deps, turnClaim);
                 await settleRecoveredResult({
@@ -493,8 +492,6 @@ export async function recoverPendingWorkspaceResults(
             });
             if (stagedResultRef) {
               let ownedStagedResultRef = stagedResultRef;
-              // A staged result must never be destroyed by environment lifecycle.
-              // Keep its fence and placement until the local apply is durably accepted.
               await deps.workspaceOperations.run(active.environmentId, async () => {
                 assertPreservedEnvironment();
                 if (!placements.validateWorkspaceResultClaim(turnClaim)) {
@@ -564,11 +561,8 @@ export async function recoverPendingWorkspaceResults(
               });
               return;
             }
-            // File custody depends on the exact attachment, not launch compatibility.
             if (!isExactAttachedEnvironment(environment, active)) {
               if (hasPreparedResult) {
-                // Verification did not publish this prepared snapshot before the
-                // crash. Preserve the fence for retry or operator inspection.
                 return;
               }
               if (pending.workspaceAcceptedAtMs !== null && environment?.state === "destroyed") {
@@ -705,10 +699,20 @@ export async function recoverPendingWorkspaceResults(
             });
           } catch (error) {
             try {
-              await reportPendingWorkspaceResultFailure({ placements, pending, recovery, error });
-            } catch {
-              // Reporting failure cannot revive a retired result; its durable
-              // failed placement still records why the preserved ref was refused.
+              if (error instanceof WorkerTunnelOwnerDisconnectedError) {
+                await environments.recoverDisconnectedNode(
+                  pendingPlacement.environmentId,
+                  pendingPlacement.activeOwnerEpoch,
+                );
+              }
+            } finally {
+              await reportPendingWorkspaceResultFailure({
+                placements,
+                environments,
+                pending,
+                recovery,
+                error,
+              });
             }
           }
         },

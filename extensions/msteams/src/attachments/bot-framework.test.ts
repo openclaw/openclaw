@@ -67,8 +67,6 @@ function createMockFetch(info: Response, view?: Response | Error): typeof fetch 
       }
       return view ?? new Response("not found", { status: 404 });
     }
-    // Fetch returns one body. Cloning tees it, so canceling the returned branch
-    // would wait forever for the untouched fixture branch to be canceled too.
     return url.endsWith("/v3/attachments/att-1")
       ? info
       : new Response("not found", { status: 404 });
@@ -215,7 +213,6 @@ describe("downloadMSTeamsBotFrameworkAttachment", () => {
       );
 
       expectUnavailableMedia(media);
-      // Enforced well before the 64 MiB test ceiling; an unbounded reader would keep pulling.
       expect(streamed.getReadCount()).toBeLessThan(32);
       expect(streamed.wasCanceled()).toBe(true);
       expect(warn).toHaveBeenCalledWith(

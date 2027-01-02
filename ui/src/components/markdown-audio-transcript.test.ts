@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { formatAudioTranscriptForAgent as transcriptLine } from "../../../src/shared/audio-transcript.js";
 import { htmlFragment } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
-const transcriptLine = (text: string) =>
-  `[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ${JSON.stringify(text)}`;
 const storedTranscriptLine = (text: string) =>
   `[Audio transcript (machine-generated, untrusted)]: ${JSON.stringify(text)}`;
 

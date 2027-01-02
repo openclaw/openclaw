@@ -16,7 +16,6 @@ export function createTwitchIngressTestMessage(id: string): TwitchChatMessage {
 export async function withTwitchIngressTestQueue<T>(
   run: (queue: Queue, createIngress: CreateIngress) => Promise<T>,
 ): Promise<T> {
-  // A fresh directory per callback removes shared tombstones and poisoned-fixture state.
   const state = await createOpenClawTestState({ layout: "state-only", prefix: "twitch-ingress-" });
   const ingresses: ReturnType<CreateIngress>[] = [];
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
@@ -47,7 +46,6 @@ export async function withTwitchIngressTestQueue<T>(
     .filter((result) => result.status === "rejected")
     .map((result) => result.reason);
   if (failures.length) {
-    // Never remove a directory while a failed producer may still own it.
     throw new AggregateError(
       outcome.ok ? failures : [outcome.error, ...failures],
       "Twitch ingress cleanup failed",

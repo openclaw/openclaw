@@ -54,19 +54,20 @@ function availability(overrides: Partial<Parameters<typeof resolveAvailability>[
   });
 }
 
+function installedIndex(plugins: Parameters<typeof makeRegistry>[0]) {
+  return createInstalledPluginIndexFixture(makeRegistry(plugins));
+}
+
 function resolveScope(
   overrides: Partial<Parameters<typeof createMetadataScope>[0]>,
-  plugins: ReturnType<typeof installedProviderRecord>[],
+  index: ReturnType<typeof installedIndex>,
 ) {
-  const scope = createMetadataScope({
+  return createMetadataScope({
     workspaceDir: "/tmp/workspace",
     config: { plugins: { slots: { memory: "none" } } },
     selections: [],
     ...overrides,
-  });
-  const index = createInstalledPluginIndexFixture(makeRegistry([]));
-  index.plugins = plugins;
-  return scope.resolve({ index });
+  }).resolve({ index });
 }
 
 async function unavailable(overrides: Parameters<typeof ensureHarness>[0]) {
@@ -121,15 +122,6 @@ const mocks = vi.hoisted(() => ({
   resolveManifestActivationPluginIds: vi.fn(),
   resolveOwningPluginIdsForProvider: vi.fn(),
 }));
-
-function installedProviderRecord(
-  pluginId: string,
-  options: Omit<Parameters<typeof makeRegistry>[0][number], "id" | "channels"> = {},
-) {
-  return createInstalledPluginIndexFixture(
-    makeRegistry([{ id: pluginId, channels: [], ...options }]),
-  ).plugins[0]!;
-}
 
 function createMemoryPlanMetadataSnapshot() {
   const snapshot = createPluginMetadataSnapshotFixture({
@@ -248,6 +240,32 @@ describe("harness runtime plugins", () => {
     expect(error).toContain("The owner plugin did not register.");
   });
 
+  it.each([undefined, "", " \t "])(
+    "explains a registered CLI backend missing modelProvider (%j)",
+    async (modelProvider) => {
+      const pluginRegistry = preparedRegistry();
+      pluginRegistry.cliBackends.push({
+        pluginId: "cli-owner",
+        source: "/plugins/cli-owner/index.ts",
+        backend: { id: "Custom-CLI", modelProvider, config: { command: "echo" } },
+      });
+      const error = await unavailable({
+        agentHarnessRuntimeOverride: " CUSTOM-CLI ",
+        pluginRegistry,
+      });
+      expect(error).toBe(
+        "The “cli-owner” plugin can’t run this request because it doesn’t say which model provider it uses. Contact the plugin’s author.",
+      );
+
+      const absentError = await unavailable({
+        agentHarnessRuntimeOverride: "unknown-harness",
+        pluginRegistry,
+      });
+      expect(absentError).toContain("reason=owner-plugin-not-activatable");
+      expect(absentError).toContain("Enable or reinstall the plugin that provides this runtime");
+    },
+  );
+
   it("gives an unknown harness without owner metadata a stable reason", async () => {
     const error = await unavailable({
       agentHarnessRuntimeOverride: "unknown-harness",
@@ -269,17 +287,17 @@ describe("harness runtime plugins", () => {
 
   it("reads engine declarations only when a context engine slot is selected", () => {
     const readEngineIds = vi.fn(() => ["primary-engine", "selected-engine"]);
-    const plugins = [
-      installedProviderRecord("fixture-provider"),
-      {
-        ...installedProviderRecord("engine-owner"),
-        get contextEngineIds() {
-          return readEngineIds();
-        },
-      },
-    ];
+    const index = installedIndex([
+      { id: "fixture-provider", channels: [] },
+      { id: "engine-owner", channels: [] },
+    ]);
+    Object.defineProperty(index.plugins[1]!, "contextEngineIds", {
+      configurable: true,
+      enumerable: true,
+      get: () => readEngineIds(),
+    });
     const selections = [{ provider: "fixture-provider", modelId: "model", runtime: "openclaw" }];
-    expect(resolveScope({ selections }, plugins)).toEqual(["fixture-provider"]);
+    expect(resolveScope({ selections }, index)).toEqual(["fixture-provider"]);
     expect(readEngineIds).not.toHaveBeenCalled();
 
     const config = {
@@ -288,7 +306,7 @@ describe("harness runtime plugins", () => {
         slots: { memory: "none", contextEngine: "selected-engine" },
       },
     };
-    expect(resolveScope({ config, selections }, plugins)).toEqual([
+    expect(resolveScope({ config, selections }, { ...index })).toEqual([
       "engine-owner",
       "fixture-provider",
     ]);
@@ -307,12 +325,11 @@ describe("harness runtime plugins", () => {
       plugins: { slots: { memory: "none" } },
     };
     const selections = [{ provider: "openai", modelId: "gpt-5.6-sol", runtime: "openclaw" }];
-    expect(
-      resolveScope({ config, selections }, [
-        installedProviderRecord("openai", { providers: ["openai"] }),
-        installedProviderRecord("codex", { activation: { onAgentHarnesses: ["codex"] } }),
-      ]),
-    ).toEqual(["codex", "openai"]);
+    const index = installedIndex([
+      { id: "openai", channels: [], providers: ["openai"] },
+      { id: "codex", channels: [], activation: { onAgentHarnesses: ["codex"] } },
+    ]);
+    expect(resolveScope({ config, selections }, index)).toEqual(["codex", "openai"]);
     const plan = runtimePlan({
       config,
       selections: resolveAgentRuntimePluginSelections(config, selections),
@@ -330,8 +347,8 @@ describe("harness runtime plugins", () => {
         ],
       },
       plugins: [
-        installedProviderRecord("selected-plugin", { providers: ["selected-provider"] }),
-        installedProviderRecord("unrelated-plugin", { providers: ["unrelated-provider"] }),
+        { id: "selected-plugin", channels: [], providers: ["selected-provider"] },
+        { id: "unrelated-plugin", channels: [], providers: ["unrelated-provider"] },
       ],
       expected: ["selected-plugin"],
     },
@@ -342,10 +359,8 @@ describe("harness runtime plugins", () => {
         shorthandModelIds: ["magic-model"],
       },
       plugins: [
-        installedProviderRecord("fallback-provider", { providers: ["fallback-provider"] }),
-        installedProviderRecord("magic-model-owner", {
-          modelSupport: { modelPrefixes: ["magic-"] },
-        }),
+        { id: "fallback-provider", channels: [], providers: ["fallback-provider"] },
+        { id: "magic-model-owner", channels: [], modelSupport: { modelPrefixes: ["magic-"] } },
       ],
       expected: ["fallback-provider", "magic-model-owner"],
     },
@@ -353,13 +368,13 @@ describe("harness runtime plugins", () => {
       name: "keeps metadata unscoped for ambiguous indirect provider ownership",
       input: { selections: [{ provider: "provider-alias", modelId: "selected-model" }] },
       plugins: [
-        installedProviderRecord("first-owner", { providers: ["provider-alias"] }),
-        installedProviderRecord("second-owner", { providers: ["provider-alias"] }),
+        { id: "first-owner", channels: [], providers: ["provider-alias"] },
+        { id: "second-owner", channels: [], providers: ["provider-alias"] },
       ],
       expected: undefined,
     },
   ])("$name", ({ input, plugins, expected }) => {
-    expect(resolveScope(input, plugins)).toEqual(expected);
+    expect(resolveScope(input, installedIndex(plugins))).toEqual(expected);
   });
 
   it("includes the selected provider owner when policy selects an omitted harness", () => {

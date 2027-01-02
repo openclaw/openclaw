@@ -1,4 +1,3 @@
-// Snapshot/include fixtures and reversible publication faults for mutation tests.
 import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";

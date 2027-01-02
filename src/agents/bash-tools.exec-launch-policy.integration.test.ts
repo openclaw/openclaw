@@ -86,7 +86,6 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
   });
   afterEach(async () => {
     try {
-      // A refusal before native launch must not leave cleanup uncertified at close.
       await supervisor.shutdown();
     } finally {
       resetProcessRegistryForTests();
@@ -116,7 +115,7 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
     const script = path.join(root, "command.cjs");
     fs.writeFileSync(
       script,
-      'require("node:fs").writeFileSync("completed", "yes"); process.stdout.write("completed\\n");',
+      'if (process.argv.at(-1) === "--version") { process.stdout.write("2.1.299 (Claude Code)\\n"); } else { require("node:fs").writeFileSync("completed", "yes"); process.stdout.write("completed\\n"); }',
     );
     const env = { PATH: "/usr/bin:/bin", HOME: root };
     if (route === "Claude node") {
@@ -132,7 +131,7 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
         },
         frame: { id: "launch-policy", nodeId: "fixture", command: "agent.cli.claude.run.v1" },
         request: { argv: ["-p"], idleTimeoutMs: 5_000, timeoutMs: 10_000 },
-        argv: [process.execPath, script],
+        argv: [process.execPath, script, "-p"],
         cwd: root,
         env,
         timeoutMs: 10_000,
@@ -149,9 +148,6 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
       if (timing === "before") {
         await expect(pending).rejects.toThrow(/^exec approval changed before execution$/);
         if (route === "Gateway retained child") {
-          // The retained relay refuses at its launch frame; its anchor's startup-error
-          // receipt certifies cleanup, so the shutdown join in afterEach stays clean.
-          // Other routes reach the relay only where the host owns their process tree.
           expect(boundary.retainedLaunchAttempted).toBe(true);
         }
       } else {

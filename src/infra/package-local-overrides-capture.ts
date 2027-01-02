@@ -24,7 +24,8 @@ import {
 } from "./package-local-overrides-shared.js";
 
 const BEST_EFFORT_LOCAL_PATH_LITERAL_PATTERN = /["'`]([^"'`\r\n]+)["'`]/gu;
-const CONTENT_HASHED_DIST_ARTIFACT_PATTERN = /-([A-Za-z0-9_]{8,})\.(?:cjs|css|js|mjs)(?:\.map)?$/u;
+const CONTENT_HASHED_DIST_ARTIFACT_PATTERN =
+  /-(?:[A-Za-z0-9_-]{8}|[A-Za-z0-9_]{9,})\.(?:cjs|css|js|mjs)(?:\.map)?$/u;
 
 function isLikelyContentHashedDistArtifact(relativePath: string): boolean {
   const filename = path.posix.basename(normalizeDistPath(relativePath));
@@ -90,8 +91,6 @@ export async function captureLocalPackageOverrides(params: {
 
   try {
     if (baseline === null) {
-      // Shipped filename-only packages cannot distinguish vendor bytes from local edits.
-      // Preserve its dist artifact (excluding dependency trees), without claiming a classified/replayable delta.
       const snapshotDir = await ensureRecoveryDir();
       for (const relativePath of actualFiles) {
         await copyOverridePayload(snapshotDir, relativePath);
@@ -194,8 +193,6 @@ export async function captureLocalPackageOverrides(params: {
       );
 
       for (const current of queue) {
-        // Shared added files are rescanned per override root to retain each
-        // importer's complete dependency closure in the recovery manifest.
         const scanKey = `${current.rootPath}\0${current.path}`;
         if (scannedPathsByRoot.has(scanKey)) {
           continue;

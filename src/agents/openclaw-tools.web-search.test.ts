@@ -32,7 +32,7 @@ vi.mock("../plugins/web-search-providers.runtime.js", () => ({
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const unconfigured = "Web search is supported but not configured.";
+const unconfigured = "`web_search` is unavailable until web search is configured";
 async function expectSearch(
   expected: boolean,
   fact: boolean | undefined,
@@ -170,6 +170,13 @@ it.each([
   },
 );
 
+it("constructs tools when excluded search providers cannot initialize", async () => {
+  resolveProviders.mockImplementation(() => {
+    throw new Error("Search provider failed to initialize");
+  });
+  await expectSearch(false, undefined, { config: { tools: { allow: ["automations"] } } });
+});
+
 it.each([true, false])(
   "uses the prepared auth owner (available=%s) without standalone admission",
   async (prepared) => {
@@ -214,9 +221,14 @@ it.each([true, false])(
 );
 
 it("gives missing-setup context in minimal prompts without a callable", async () => {
-  const render = (webSearchUnconfigured: boolean, capabilityToolNames: string[] = []) =>
+  const render = (
+    webSearchUnconfigured: boolean,
+    capabilityToolNames: string[] = [],
+    publicOrigin?: string,
+    enabled = true,
+  ) =>
     buildConfiguredAgentSystemPrompt({
-      config: {},
+      config: { gateway: { publicOrigin, controlUi: { basePath: "/control/", enabled } } },
       workspaceDir: "/workspace",
       tools: [],
       capabilityToolNames,
@@ -226,7 +238,16 @@ it("gives missing-setup context in minimal prompts without a callable", async ()
   const prompt = await render(true);
   expect(prompt).toContain(unconfigured);
   expect(prompt).toContain("openclaw configure --section web");
-  expect(prompt).toContain("Settings → Ask OpenClaw");
+  const disabled = await render(true, [], "https://gateway.example", false);
+  expect(disabled).toContain("openclaw configure --section web");
+  expect(disabled).not.toContain("Control UI Plugins page");
+  expect(disabled).not.toContain("/plugins?");
+  expect(prompt).toContain("Control UI Plugins page");
+  expect(prompt).not.toContain("/plugins?");
+  expect(await render(true, [], "https://gateway.example")).toContain(
+    "https://gateway.example/control/plugins?category=web&capabilities=web-search",
+  );
+  expect(await render(true, [], "http://127.0.0.1:18789")).not.toContain("127.0.0.1");
   expect(prompt).not.toContain("- web_search:");
   expect(await render(false)).not.toContain(unconfigured);
   expect(await render(true, ["web_search"])).not.toContain(unconfigured);

@@ -93,9 +93,19 @@ describe("codex session control commands", () => {
     expect(configuredEntry?.modelOverride).toBeUndefined();
   });
 
-  it.each([false, true])(
-    "requires admin authority for full permissions (admin: %s)",
-    async (admin) => {
+  const needsAdmin =
+    "Full Codex permissions require operator.admin. Choose Admin in the permission picker in the OpenClaw app, or use an admin-authenticated CLI.";
+  const noGrant =
+    "This command can't change Codex permissions here. Open this chat in Control UI as an admin and choose Permissions → Full access.";
+  it.each([
+    { entry: "admin Gateway client", scopes: ["operator.admin"], grant: true },
+    { entry: "write Gateway client", scopes: ["operator.write"], grant: true, refusal: needsAdmin },
+    { entry: "Gateway client with no scopes", scopes: [], grant: false, refusal: needsAdmin },
+    { entry: "verified channel owner", scopes: undefined, grant: true },
+    { entry: "channel owner without a grant", scopes: undefined, grant: false, refusal: noGrant },
+  ])(
+    "requires an admin grant for full permissions ($entry)",
+    async ({ scopes, grant, refusal }) => {
       const sessionKey = "agent:main:test:permissions-yolo";
       const storePath = path.join(tempDir, "permission-sessions.json");
       await seedSession(storePath, sessionKey, { sessionRoot: tempDir });
@@ -103,31 +113,40 @@ describe("codex session control commands", () => {
       const before = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
       const setPermissionModeV1 = vi.fn(async () => {});
       await expectCommand(
-        admin
-          ? "Codex permissions set to full access."
-          : "Full Codex permissions require operator.admin. Choose Admin in the permission picker in the OpenClaw app, or use an admin-authenticated CLI.",
+        refusal ?? "Codex permissions set to full access. The change applies from the next turn.",
         "permissions yolo",
         {},
         {
           config: { session: { store: storePath } },
           sessionKey,
-          senderIsOwner: !admin,
-          gatewayClientScopes: [admin ? "operator.admin" : "operator.write"],
-          runtimeContext: { setPermissionModeV1 },
+          senderIsOwner: true,
+          ...(scopes ? { gatewayClientScopes: scopes } : {}),
+          ...(grant ? { runtimeContext: { setPermissionModeV1 } } : {}),
         },
       );
       const after = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
-      expect(setPermissionModeV1).toHaveBeenCalledTimes(admin ? 1 : 0);
-      if (admin) {
-        expect(setPermissionModeV1).toHaveBeenCalledWith({
-          permissionMode: "full",
-        });
+      expect(setPermissionModeV1).toHaveBeenCalledTimes(refusal ? 0 : 1);
+      if (refusal) {
+        expect(after).toEqual(before);
+      } else {
+        expect(setPermissionModeV1).toHaveBeenCalledWith({ permissionMode: "full" });
       }
       expect(after?.permissionMode).toBeUndefined();
       expect(after?.sessionRoot).toBe(tempDir);
-      if (!admin) {
-        expect(after).toEqual(before);
-      }
     },
   );
+
+  it("refuses a permission change from an owner whose channel cannot verify them", async () => {
+    const sessionKey = "agent:main:test:permissions-unverified";
+    const storePath = path.join(tempDir, "permission-sessions.json");
+    await seedSession(storePath, sessionKey, { sessionRoot: tempDir });
+    const before = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
+    await expectCommand(
+      "OpenClaw did not change Codex permissions. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
+      "permissions default",
+      {},
+      { config: { session: { store: storePath } }, sessionKey, senderIsOwner: true },
+    );
+    expect(getSessionEntry({ sessionKey, storePath, readConsistency: "latest" })).toEqual(before);
+  });
 });

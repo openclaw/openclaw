@@ -5,7 +5,12 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.node.DeviceNotificationListenerService
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.Manifest
@@ -24,14 +29,18 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onChildren
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import org.junit.After
@@ -175,17 +184,98 @@ class NotificationSettingsScreenTest {
     prefs.setNotificationForwardingPackages(listOf(packageName))
     showNotificationSettings()
 
-    composeRule.onNodeWithText("Open App Picker").performScrollTo().performClick()
-    val appRow = composeRule.onNodeWithText(packageName)
+    composeRule.onNodeWithText("Choose apps").performScrollTo().performClick()
+    composeRule.onNodeWithText("1 app selected · Blocklist").assertExists()
+    val appRow = composeRule.onNodeWithText("Example Alerts")
     appRow
       .performScrollTo()
       .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
-      .assertTextEquals("Example Alerts", packageName)
+      .assertTextEquals("Example Alerts")
       .assertIsOn()
     appRow.onChildren().filter(hasClickAction()).assertCountEquals(0)
     appRow.performClick()
 
     composeRule.runOnIdle { assertFalse(packageName in prefs.notificationForwardingPackages.value) }
+    appRow.assertIsOff().performClick()
+    composeRule.onNodeWithContentDescription("Search apps").performTextReplacement("nothing matches this")
+    composeRule.onNodeWithText("No matching apps").assertExists()
+    composeRule.onNodeWithText("1 app selected · Blocklist").assertExists()
+    composeRule.runOnIdle { assertTrue("a search never deselects hidden apps", packageName in prefs.notificationForwardingPackages.value) }
+  }
+
+  @Test
+  fun revokedListenerAccessAsksForSetupWhileForwardingStaysOn() {
+    prefs.setNotificationForwardingEnabled(true)
+    showNotificationSettings()
+
+    composeRule.onNodeWithText("Notification access required").assertExists()
+    composeRule.onNodeWithText("Set up").performClick()
+    composeRule.onNodeWithText("Read notifications").assertTextEquals("Read notifications", "Special access", "Required")
+    composeRule.onNodeWithText("Post OpenClaw alerts").assertTextEquals("Post OpenClaw alerts", "Allowed")
+  }
+
+  @Test
+  fun alertDestinationCanBeChosenAndClearedForTheActiveGateway() {
+    val gateway = GatewayEndpoint.manual("alerts.example", 18789)
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = gateway.stableId, kind = GatewayRegistryEntryKind.MANUAL, name = gateway.name, host = gateway.host, port = gateway.port),
+    )
+    prefs.gatewayRegistry.setActive(gateway.stableId)
+    showNotificationSettings()
+
+    openDestinations()
+    composeRule.onNodeWithText("Android QA").performScrollTo().performClick()
+    composeRule.onNodeWithContentDescription("Back").performClick()
+    composeRule.runOnIdle { assertNull("leaving without Done keeps the saved destination", prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+
+    openDestinations()
+    composeRule.onNodeWithText("Main session").assertIsSelected()
+    composeRule.onNodeWithText("Android QA").performScrollTo().performClick()
+    composeRule.onNodeWithText("Done").performClick()
+    composeRule.runOnIdle { assertEquals("discord:android", prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+    composeRule.onNodeWithText("Android QA").assertExists()
+
+    openDestinations()
+    composeRule.onNodeWithText("Main session").performScrollTo().performClick()
+    composeRule.onNodeWithText("Done").performClick()
+    composeRule.runOnIdle { assertNull(prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+  }
+
+  @Test
+  fun unnamedAlertDestinationsAreToldApartByKey() {
+    val gateway = GatewayEndpoint.manual("alerts.example", 18789)
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = gateway.stableId, kind = GatewayRegistryEntryKind.MANUAL, name = gateway.name, host = gateway.host, port = gateway.port),
+    )
+    prefs.gatewayRegistry.setActive(gateway.stableId)
+    showNotificationSettings()
+    composeRule.waitForIdle()
+    val first = "agent:main:subagent:0f69d5ae-43ea-4a1b-9c2d-1b2c3d4e5f60"
+    val second = "agent:main:subagent:7a1c9e02-58bd-4f3a-8e11-6d5c4b3a2910"
+    val channel = "discord:channel:unnamed"
+    composeRule.runOnIdle {
+      publishSessions(listOf("agent:main:main", first, second, channel).map { ChatSessionEntry(key = it, updatedAtMs = null) })
+    }
+
+    openDestinations()
+    composeRule.onAllNodesWithText("Main session").assertCountEquals(1)
+    composeRule.onNodeWithText("Subagent · 0F69D5AE").assertExists()
+    composeRule.onNodeWithText(channel).assertExists()
+    composeRule.onNodeWithText("Subagent · 7A1C9E02").performScrollTo().performClick()
+    composeRule.onNodeWithText("Done").performClick()
+    composeRule.runOnIdle { assertEquals(second, prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+    composeRule.onNodeWithText("Subagent · 7A1C9E02").assertExists()
+  }
+
+  private fun openDestinations() {
+    composeRule.onNodeWithText("Send alerts to").performScrollTo().performClick()
+  }
+
+  private fun publishSessions(sessions: List<ChatSessionEntry>) {
+    ChatController::class.java
+      .getDeclaredMethod("publishSessions", List::class.java, Boolean::class.javaPrimitiveType)
+      .apply { isAccessible = true }
+      .invoke(runtime.chat, sessions, true)
   }
 
   private fun showNotificationSettings() {
@@ -203,13 +293,13 @@ class NotificationSettingsScreenTest {
   }
 
   private fun clickForwarding() {
-    composeRule.onNodeWithText("Forward Notifications").performClick()
+    composeRule.onNodeWithText("Forward previews to Gateway").performClick()
     composeRule.waitForIdle()
   }
 
   private fun assertListenerSetupRequired() {
     assertFalse(prefs.notificationForwardingEnabled.value)
-    composeRule.onNodeWithText("Forward Notifications").assertIsOff()
+    composeRule.onNodeWithText("Forward previews to Gateway").assertIsOff()
     assertEquals(
       Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
       shadowOf(activity).nextStartedActivity?.action,

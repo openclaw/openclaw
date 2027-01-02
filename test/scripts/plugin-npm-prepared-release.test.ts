@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createReleaseEvidenceReplay } from "../../scripts/lib/release-evidence-replay.mjs";
 import {
   authenticatePreparedNpmArtifact,
+  awaitCoreStartVisibility,
   consumePreparedNpmPackage,
   createPreparedNpmRelease,
   createPreparedNpmCapacityObserver,
@@ -72,8 +73,8 @@ it("reports validation errors after the authorize CLI loads its cyclic imports",
   expect(result.stderr).not.toContain("unsettled top-level await");
 });
 
-function digest(bytes: Buffer, algorithm = "sha256") {
-  return createHash(algorithm).update(bytes).digest("hex");
+function digest(bytes: Buffer) {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function plugin(extensionId: string, alreadyPublished = false) {
@@ -313,9 +314,8 @@ function artifactFetch(artifact: ReturnType<typeof metadata>, bytes: Buffer): ty
   };
 }
 
-async function packedPluginFixture() {
+async function packedPluginFixture(entry = plugin("demo")) {
   const root = tempRoot();
-  const entry = plugin("demo");
   const source = sourcePackage(root, entry);
   const evidence = join(root, "evidence");
   const tarballName = "openclaw-demo.tgz";
@@ -580,9 +580,10 @@ it.each([false, true])(
   },
 );
 
-it("consumes the original qualified package in another run without a source install or pack", async () => {
-  const { root, entry, source, evidence, tarballName, tarballPath } = await packedPluginFixture();
-  const artifactName = `plugin-npm-package-demo-${version}-npm-oidc-${producer.runId}-${producer.runAttempt}`;
+async function preparedRegistryFixture(pluginEntry = plugin("demo")) {
+  const { root, entry, source, evidence, tarballName, tarballPath } =
+    await packedPluginFixture(pluginEntry);
+  const artifactName = `plugin-npm-package-demo-${entry.version}-npm-oidc-${producer.runId}-${producer.runAttempt}`;
   const created = createPluginPublicationArtifact({
     artifactDir: evidence,
     artifactName,
@@ -615,26 +616,29 @@ it("consumes the original qualified package in another run without a source inst
     outputDir: join(root, "verified"),
     fetchImpl: artifactFetch(artifact, bytes),
   };
-  const result = await consumePreparedNpmPackage(consumeParams);
-  expect(readFileSync(result.tarballPath)).toEqual(readFileSync(tarballPath));
-  expect(result.producerRunId).toBe(producer.runId);
-  expect(result.producerRunAttempt).toBe(producer.runAttempt);
-  const registry = npmRegistryPackument(entry.packageName, version, readFileSync(tarballPath));
+  const registry = npmRegistryPackument(
+    entry.packageName,
+    entry.version,
+    readFileSync(tarballPath),
+  );
   let verificationAttempt = 0;
   let firstPackumentRead: (() => void) | undefined;
-  const deferral = { packageName: entry.packageName, version, sourceSha };
+  const deferral = { packageName: entry.packageName, version: entry.version, sourceSha };
   const verify = (
     requirePublished: boolean,
     corePluginDeferrals: (typeof deferral)[] = [],
     childPublication?: Awaited<ReturnType<typeof createNpmPublicationReadbackFixture>>["options"],
+    authDeferred?: string[],
   ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
+      cacheDir: childPublication?.cacheDir ?? consumeParams.cacheDir,
       outputDir: join(root, `registry-verification-${++verificationAttempt}`),
       sourceRoot: root,
       packages: [consumeParams.package],
       requirePublished,
       corePluginDeferrals,
+      authDeferred,
       childPublication: childPublication && { ...childPublication, npmDistTag: "beta" },
       fetchImpl: async (url: string) => {
         if (childPublication && /\/artifacts\/(43|44)(?:\/zip)?$/u.test(url)) {
@@ -654,11 +658,52 @@ it("consumes the original qualified package in another run without a source inst
         return Response.json(registry);
       },
     });
+  return {
+    root,
+    entry,
+    registry,
+    verify,
+    deferral,
+    consumeParams,
+    tarballPath,
+    onFirstRead: (fn: () => void) => {
+      firstPackumentRead = fn;
+    },
+  };
+}
+
+it("prunes a qualified stable plugin with lagging beta only after exact latest and byte checks", async () => {
+  const stableVersion = "2026.9.2";
+  const { registry, verify } = await preparedRegistryFixture({
+    ...plugin("demo"),
+    version: stableVersion,
+    channel: "stable",
+    publishTag: "latest",
+  });
+  const tags = Object.assign(registry["dist-tags"], {
+    latest: stableVersion,
+    beta: "2026.9.2-beta.1",
+  });
+  expect(await verify(false)).toEqual([]);
+  expect(await verify(true)).toEqual([]);
+  tags.latest = "2026.9.1";
+  await expect(verify(false)).rejects.toThrow("latest differs from the prepared version");
+  tags.latest = stableVersion;
+  registry.versions[stableVersion]!.dist.integrity = "sha512-conflicting";
+  await expect(verify(false)).rejects.toThrow("registry bytes conflict");
+});
+
+it("consumes the original qualified package in another run without a source install or pack", async () => {
+  const { root, entry, registry, verify, deferral, consumeParams, tarballPath, onFirstRead } =
+    await preparedRegistryFixture();
+  const result = await consumePreparedNpmPackage(consumeParams);
+  expect(readFileSync(result.tarballPath)).toEqual(readFileSync(tarballPath));
+  expect(result.producerRunId).toBe(producer.runId);
+  expect(result.producerRunAttempt).toBe(producer.runAttempt);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const firstRead = Promise.withResolvers<void>();
-  firstPackumentRead = firstRead.resolve;
+  onFirstRead(firstRead.resolve);
   const finalRoster = verify(true).catch((error: unknown) => error);
-  // Let real artifact I/O finish before advancing the registry polling timer.
   await firstRead.promise;
   await vi.advanceTimersByTimeAsync(10_000);
   expect(await finalRoster).toEqual([]);
@@ -668,17 +713,21 @@ it("consumes the original qualified package in another run without a source inst
   expect(await verify(false)).toEqual([consumeParams.package]);
   vi.stubEnv("OPENCLAW_NPM_READBACK_TIMEOUT_MS", "25");
   await expect(verify(true)).rejects.toThrow(
-    `Plugin npm child completed; final roster readback for @openclaw/demo@${version}: ` +
-      `@openclaw/demo@${version}: exact version is not visible at https://registry.npmjs.org/%40openclaw%2Fdemo; verification pending. Retry readback, not publication.`,
+    `Plugin npm child completed; final roster readback: 0/1 readable, core start needs 1; ` +
+      `pending @openclaw/demo@${version}. Retry readback, not publication.`,
   );
-  expect(await verify(true, [deferral])).toEqual([]);
+  const operatorDeferred: string[] = [];
+  expect(await verify(true, [deferral], undefined, operatorDeferred)).toEqual([]);
+  expect(operatorDeferred).toEqual([]);
   const child = await createNpmPublicationReadbackFixture(join(root, "child"), "deferred-auth");
-  expect(await verify(true, [], child.options)).toEqual([]);
+  const authDeferred: string[] = [];
+  expect(await verify(true, [], child.options, authDeferred)).toEqual([]);
+  expect(authDeferred).toEqual([entry.packageName]);
   const childWithoutCheckpoint = await createNpmPublicationReadbackFixture(
     join(root, "no-checkpoint"),
   );
   await expect(verify(true, [], childWithoutCheckpoint.options)).rejects.toThrow(
-    "exact version is not visible",
+    "0/1 readable, core start needs 1",
   );
   await expect(
     verify(true, [], { ...child.options, parentRunAttempt: child.options.parentRunAttempt + 1 }),
@@ -745,6 +794,57 @@ it("rejects a zero readback timeout", async () => {
   vi.stubEnv("OPENCLAW_NPM_READBACK_TIMEOUT_MS", "0");
   const { verify } = registryFixture();
   await expect(verify({ allowMissing: false })).rejects.toThrow("OPENCLAW_NPM_READBACK_TIMEOUT_MS");
+});
+
+it("starts core once every publish is accepted and 90% of plugins read back", async () => {
+  const root = tempRoot();
+  const packages = Array.from({ length: 10 }, (_, index) => {
+    const bytes = Buffer.from(`plugin ${index}`);
+    const tarballPath = join(root, `plugin-${index}.tgz`);
+    writeFileSync(tarballPath, bytes);
+    const entry = {
+      extensionId: `plugin-${index}`,
+      packageName: `@openclaw/plugin-${index}`,
+      version,
+      publishTag: "beta",
+      route: "npm-oidc",
+    };
+    return { entry, tarballPath, bytes };
+  });
+  const missing = new Set<string>();
+  const conflicting = new Set<string>();
+  const fetchImpl = async (url: string) => {
+    const item = packages.find(({ entry }) => url.includes(entry.extensionId));
+    if (!item) {
+      throw new Error(`unexpected fetch ${url}`);
+    }
+    if (url.endsWith(".tgz")) {
+      return new Response(new Uint8Array(item.bytes));
+    }
+    const packument = npmRegistryPackument(item.entry.packageName, version, item.bytes);
+    if (missing.has(item.entry.extensionId)) {
+      return new Response("missing", { status: 404 });
+    }
+    if (conflicting.has(item.entry.extensionId)) {
+      packument.versions[version]!.dist.integrity = "sha512-conflicting";
+    }
+    return Response.json(packument);
+  };
+  const run = () => awaitCoreStartVisibility(packages, { fetchImpl });
+  vi.stubEnv("OPENCLAW_NPM_READBACK_TIMEOUT_MS", "25");
+  const summary = join(root, "summary.md");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
+
+  missing.add("plugin-9");
+  await expect(run()).resolves.toBeUndefined();
+  expect(readFileSync(summary, "utf8")).toContain(
+    `Starting core with 9/10 accepted plugin publications readable; still propagating: @openclaw/plugin-9@${version}.`,
+  );
+  missing.add("plugin-8");
+  await expect(run()).rejects.toThrow("8/10 readable, core start needs 9");
+  missing.clear();
+  conflicting.add("plugin-3");
+  await expect(run()).rejects.toThrow("registry bytes conflict");
 });
 
 it("refuses to bootstrap a removed OIDC package", async () => {

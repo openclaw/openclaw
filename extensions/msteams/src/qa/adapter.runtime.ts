@@ -54,8 +54,6 @@ function activityText(activity: Record<string, unknown>) {
 function createMSTeamsQaBotToken() {
   const encode = (value: Record<string, unknown>) =>
     Buffer.from(JSON.stringify(value)).toString("base64url");
-  // Teams SDK decodes custom tokens before attaching them to Connector requests.
-  // The private QA Gateway and nonce-protected Connector require this per-run value.
   return [
     encode({ alg: "none", typ: "JWT" }),
     encode({ appid: APP_ID, jti: randomUUID(), tid: TENANT_ID }),
@@ -81,7 +79,6 @@ async function waitForMSTeamsChannelReady(
     const accounts = payload.channelAccounts?.msteams ?? [];
     lastAccounts = accounts;
     const account = accounts.find((entry) => entry.accountId === DEFAULT_ACCOUNT_ID);
-    // Gateway task admission sets running before the Teams monitor registers its route.
     if (
       account?.running === true &&
       account.lifecycle === "ready" &&
@@ -260,8 +257,10 @@ export async function createMSTeamsQaTransportAdapter(
     }),
     createRuntimePreloads: () => [bootstrapUrl],
     prepareFlow: async ({ gateway }) => {
-      // createGatewayConfig receives the Lab origin; flow preparation owns the actual Gateway URL.
       webhookUrl = new URL("/api/messages", gateway.baseUrl).toString();
+      // Flow messages use bus IDs; send receipts and explicit thread targets use
+      // Connector IDs. Keep that translation with the adapter that records it.
+      return { msteamsNativeMessageId: (busId: string) => nativeByBusMessageId.get(busId) };
     },
     waitReady: ({ gateway, timeoutMs, pollIntervalMs }) =>
       waitForMSTeamsChannelReady(gateway, timeoutMs, pollIntervalMs),

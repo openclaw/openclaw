@@ -118,12 +118,12 @@ it("replays transcript text and thinking with current session controls and usage
   })) {
     expectConfigOption(result.configOptions, id, { currentValue });
   }
-  for (const [kind, text] of [
-    ["user_message_chunk", "Question"],
-    ["agent_thought_chunk", "Internal loop about NO_REPLY"],
-    ["agent_message_chunk", "Answer"],
+  for (const [kind, text, messageId] of [
+    ["user_message_chunk", "Question", "openclaw-replay-1"],
+    ["agent_thought_chunk", "Internal loop about NO_REPLY", "openclaw-replay-2"],
+    ["agent_message_chunk", "Answer", "openclaw-replay-2"],
   ] as const) {
-    expectUpdate({ sessionUpdate: kind, content: { type: "text", text } });
+    expectUpdate({ sessionUpdate: kind, content: { type: "text", text }, messageId });
   }
   expectSessionUpdate(sessionUpdate, sessionId, "available_commands_update");
   expectUpdate({
@@ -190,6 +190,31 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([false, true])("reloads a single clipped page unless it changes: %s", async (changed) => {
+  const user = { role: "user", __openclaw: { id: "paste", truncated: true } };
+  let expanded = false;
+  const { agent, sessionUpdate } = createPromptScenario({
+    request: (method) => {
+      if (method === "chat.message.get") {
+        expanded = true;
+        return { ok: true, message: { role: "user", content: "complete paste" } };
+      }
+      const reply = { role: "assistant", content: changed && expanded ? "Replaced" : "OK" };
+      return method === "chat.history" ? { messages: [user, reply] } : {};
+    },
+  });
+  const load = agent.loadSession(createLoadSessionRequest(sessionId));
+  if (changed) {
+    await expect(load).rejects.toThrow(/reload/i);
+    expect(sessionUpdate).not.toHaveBeenCalled();
+  } else {
+    await load;
+    expect(expectSessionUpdate(sessionUpdate, sessionId, "user_message_chunk")).toMatchObject({
+      content: { type: "text", text: "complete paste" },
+    });
+  }
+});
 
 it("reports a failed history read instead of loading an empty chat", async () => {
   const { agent, sessionUpdate } = harness({

@@ -26,7 +26,6 @@ it("takes the repair's write path for a registry no connection holds, leaving no
   await closeOpenClawStateDatabaseAsync();
   expect(listSqliteSidecars(root)).toEqual([]);
 
-  // A read-only look would create the WAL sidecars and could not remove them.
   expect(noteDoctorAgentDatabasePathHealth({ env, shouldRepair: true })).toEqual([]);
   closeOpenClawStateDatabaseForTest();
 

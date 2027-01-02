@@ -7,11 +7,15 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureMirrorBaseline,
+  containsMirrorHostOnlyPath,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isMirrorHostOnlyPath,
+  isMirrorWorkdir,
   replaceDirectoryContents,
   stageDirectoryContents,
 } from "./mirror.js";
@@ -22,7 +26,6 @@ let source: string;
 let target: string;
 let outside: string;
 beforeEach(async () => {
-  // Keep nested socket paths within macOS's 104-byte sockaddr_un.sun_path.
   fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "oc-mir-"));
   source = path.join(fixtureRoot, "src");
   target = path.join(fixtureRoot, "dst");
@@ -43,9 +46,59 @@ afterEach(async () => {
 });
 
 describe("replaceDirectoryContents", () => {
+  it.each([
+    ["hookſ", "hooks"],
+    ["git-hookſ", "git-hooks"],
+    ["ｈooks", "hooks"],
+    [".g\u200cit", ".git"],
+    ["nested/.g\u200cit", "nested/.git"],
+  ])("uses host filename equivalence for %j", async (spelling, protectedPath) => {
+    await writeFiles(source, { [`${spelling}/file.txt`]: "sandbox", "allowed.txt": "allowed" });
+    const entry = await fs.lstat(path.join(source, spelling));
+    const protectedEntry = await fs
+      .lstat(path.join(source, protectedPath))
+      .catch((error: unknown) => {
+        if (!hasNodeErrorCode(error, "ENOENT")) {
+          throw error;
+        }
+        return undefined;
+      });
+    const aliases = entry.dev === protectedEntry?.dev && entry.ino === protectedEntry?.ino;
+
+    await stageDirectoryContents({
+      sourceDir: source,
+      targetDir: outside,
+      excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+    });
+    const baseline = new Map<string, string>();
+    await captureMirrorBaseline(target, { entries: baseline }, target);
+    await replaceDirectoryContents({
+      sourceDir: source,
+      targetDir: target,
+      excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+      merge: { baseline, recoveryRoot: fixtureRoot },
+    });
+    for (const destination of [outside, target]) {
+      await expectFiles(destination, { "allowed.txt": "allowed" });
+      if (aliases) {
+        await expectPathMissing(path.join(destination, spelling));
+      } else {
+        await expectFiles(destination, { [`${spelling}/file.txt`]: "sandbox" });
+      }
+    }
+    expect(await isMirrorWorkdir(source, spelling.split("/"), false)).toBe(!aliases);
+
+    await writeFiles(target, { [`${protectedPath}/host.txt`]: "host" });
+    await fs.rm(path.join(source, spelling), { recursive: true });
+    await replace(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
+    await expectFiles(target, { [`${protectedPath}/host.txt`]: "host" });
+    if (!aliases) {
+      await expectPathMissing(path.join(target, spelling));
+    }
+  });
+
   it("protects a physical shadow alias but publishes deletions of distinct siblings", async () => {
     const shadow = ".openclaw/sandbox-skills";
-    // ext4 casefold treats the Unicode long s as s; ordinary ext4 keeps both names.
     const spelling = ".openclaw/ſandbox-skills";
     await writeFiles(target, { [spelling + "/note"]: "host" });
     await writeFiles(target, { [shadow + "/protected"]: "host" });
@@ -53,7 +106,7 @@ describe("replaceDirectoryContents", () => {
     await stageDirectoryContents({ sourceDir: target, targetDir: outside });
     const isShadow = await createMirrorShadowMatcher(target, [shadow]);
     const baseline = new Map<string, string>();
-    await captureMirrorBaseline(outside, { entries: baseline, isShadow });
+    await captureMirrorBaseline(outside, { entries: baseline, isShadow }, target);
     await replaceDirectoryContents({
       sourceDir: source,
       targetDir: target,
@@ -102,7 +155,7 @@ describe("replaceDirectoryContents", () => {
     const targetFile = path.join(target, "report");
     await writeFiles(target, { report: "original" });
     const baseline = new Map<string, string>();
-    await captureMirrorBaseline(target, { entries: baseline });
+    await captureMirrorBaseline(target, { entries: baseline }, target);
     await writeFiles(source, { report: "sandbox edit" });
     const savedFile = path.join(outside, "editor-save");
     await fs.writeFile(savedFile, "host edit");
@@ -124,6 +177,79 @@ describe("replaceDirectoryContents", () => {
     await expectFiles(target, { report: "host edit" });
   });
 
+  it.each<{
+    change: string;
+    file: string;
+    save: "before" | "after";
+    sandbox: Record<string, string>;
+    recovered?: string;
+  }>([
+    {
+      change: "replaces the file with a folder",
+      file: "report",
+      save: "before",
+      sandbox: { "report/new.txt": "sandbox" },
+      recovered: "sandbox-version/new.txt",
+    },
+    {
+      change: "replaces the file with a folder",
+      file: "report",
+      save: "after",
+      sandbox: { "report/new.txt": "sandbox" },
+      recovered: "sandbox-version/new.txt",
+    },
+    { change: "deletes the file", file: "report", save: "before", sandbox: {} },
+    { change: "deletes the file", file: "report", save: "after", sandbox: {} },
+    { change: "deletes its folder", file: "dir/report", save: "before", sandbox: {} },
+    {
+      change: "replaces its folder with a file",
+      file: "dir/report",
+      save: "before",
+      sandbox: { dir: "sandbox" },
+      recovered: "sandbox-version",
+    },
+  ])(
+    "keeps a host save just $save removal when the sandbox $change",
+    async ({ file, save, sandbox, recovered }) => {
+      const report = path.join(target, file);
+      await writeFiles(target, { [file]: "original" });
+      const baseline = new Map<string, string>();
+      await captureMirrorBaseline(target, { entries: baseline }, target);
+      await writeFiles(source, sandbox);
+      const { rename, rm } = fs;
+      const saveAround = async (removed: unknown, remove: () => Promise<void>) => {
+        if (removed === report && save === "before") {
+          await fs.writeFile(report, "host edit");
+        }
+        await remove();
+        if (removed === report && save === "after") {
+          await fs.writeFile(report, "host edit");
+        }
+      };
+      using renameSpy = vi.spyOn(fs, "rename");
+      renameSpy.mockImplementation((...args) => saveAround(args[0], () => rename(...args)));
+      using rmSpy = vi.spyOn(fs, "rm");
+      rmSpy.mockImplementation((...args) => saveAround(args[0], () => rm(...args)));
+
+      await expect(
+        replaceDirectoryContents({
+          sourceDir: source,
+          targetDir: target,
+          merge: { baseline, recoveryRoot: outside },
+        }),
+      ).rejects.toThrow(`OpenShell mirror conflict at "${file}": kept the host version`);
+
+      await expectFiles(target, { [file]: "host edit" });
+      expect(await fs.readdir(path.dirname(report))).toEqual(["report"]);
+      const [recovery] = await fs.readdir(outside);
+      if (recovered) {
+        await expectFiles(outside, { [`${recovery}/${recovered}`]: "sandbox" });
+      } else {
+        expect(recovery).toBeUndefined();
+      }
+    },
+  );
+
   it.runIf(process.platform !== "win32").each(["symlink", "fifo"] as const)(
     "recovers a sandbox edit when the host replaces its uploaded file with a %s",
     async (kind) => {
@@ -131,7 +257,7 @@ describe("replaceDirectoryContents", () => {
       await writeFiles(target, { report: "original" });
       await writeFiles(source, { report: "original" });
       const baseline = new Map<string, string>();
-      await captureMirrorBaseline(target, { entries: baseline });
+      await captureMirrorBaseline(target, { entries: baseline }, target);
       await fs.unlink(report);
       const marker = path.join(outside, "marker");
       await fs.writeFile(marker, "untouched");
@@ -170,7 +296,7 @@ describe("replaceDirectoryContents", () => {
     async (merge) => {
       await writeFiles(target, { "config.json": "original", "deleted.txt": "obsolete" });
       const baseline = new Map<string, string>();
-      await captureMirrorBaseline(target, { entries: baseline });
+      await captureMirrorBaseline(target, { entries: baseline }, target);
       await fs.symlink("missing", path.join(source, "config.json"));
       await expect(
         replaceDirectoryContents({
@@ -321,7 +447,7 @@ describe("replaceDirectoryContents", () => {
     await writeFiles(target, { "nested/file": "host preimage" });
     await writeFiles(source, { "nested/file": "sandbox edit" });
     const initial = new Map<string, string>();
-    await captureMirrorBaseline(target, { entries: initial });
+    await captureMirrorBaseline(target, { entries: initial }, target);
     const rm = fs.rm.bind(fs);
     const cleanup = vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
       if (path.basename(String(file)) === "previous") {
@@ -353,7 +479,7 @@ describe("replaceDirectoryContents", () => {
     });
     await expectPathMissing(path.join(source, stage));
     const baseline = new Map<string, string>();
-    await captureMirrorBaseline(source, { entries: baseline });
+    await captureMirrorBaseline(source, { entries: baseline }, target);
     const lookalike = "nested/.openclaw-mirror-config";
     await writeFiles(source, {
       [lookalike + "/" + marker]: "",
@@ -496,4 +622,208 @@ it.each([
   await expectFiles(target, files);
   await expectPathMissing(path.join(target, "escaped-link"));
   await expectPathMissing(path.join(target, "nested", "escaped-dir"));
+});
+
+describe("mirror path exclusions", () => {
+  it("matches root hooks, root git-hooks and .git at any depth", async () => {
+    await writeFiles(source, {
+      ".git/config": "host",
+      "nested-repo/.git/config": "host",
+      "hooks/pre-commit": "host",
+      "git-hooks/pre-commit": "host",
+      "nested/hooks/allowed.txt": "allowed",
+      "nested/git-hooks/allowed.txt": "allowed",
+      "allowed.txt": "allowed",
+    });
+    await expect(isMirrorHostOnlyPath(source, [".git", "config"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["nested-repo", ".git", "config"])).resolves.toBe(
+      true,
+    );
+    await expect(isMirrorHostOnlyPath(source, ["hooks"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["git-hooks", "pre-commit"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["nested", "hooks", "allowed.txt"])).resolves.toBe(
+      false,
+    );
+    await expect(
+      isMirrorHostOnlyPath(source, ["nested", "git-hooks", "allowed.txt"]),
+    ).resolves.toBe(false);
+    await expect(isMirrorHostOnlyPath(source, ["allowed.txt"])).resolves.toBe(false);
+    await expect(isMirrorHostOnlyPath(source, ["..", "allowed.txt"])).resolves.toBe(true);
+  });
+
+  it("detects excluded descendants for recursive mutation checks", async () => {
+    await writeFiles(source, {
+      "repo/src/file.txt": "ok",
+      "repo/sub/.git/config": "host",
+    });
+    await expect(containsMirrorHostOnlyPath(source, ["repo"])).resolves.toBe(true);
+    await expect(containsMirrorHostOnlyPath(source, ["repo", "src"])).resolves.toBe(false);
+    await expect(containsMirrorHostOnlyPath(source, ["missing"])).resolves.toBe(false);
+    await expect(containsMirrorHostOnlyPath(source, [])).resolves.toBe(true);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "keeps literal POSIX filename components in exclusion checks",
+    async () => {
+      await writeFiles(source, { "hooks\\notes.txt": "literal" });
+      await expect(isMirrorHostOnlyPath(source, ["hooks\\notes.txt"])).resolves.toBe(false);
+      await expect(containsMirrorHostOnlyPath(source, ["hooks\\notes.txt"])).resolves.toBe(false);
+    },
+  );
+
+  it("observes host filename aliases without filesystem probing", async () => {
+    await writeFiles(source, {
+      "hooks/trusted.txt": "trusted",
+      "hookſ/alternate.txt": "alternate",
+    });
+    const [protectedStats, alternateStats] = await Promise.all([
+      fs.lstat(path.join(source, "hooks")),
+      fs.lstat(path.join(source, "hookſ")),
+    ]);
+    const aliases =
+      protectedStats.dev === alternateStats.dev && protectedStats.ino === alternateStats.ino;
+    await expect(isMirrorHostOnlyPath(source, ["hookſ"])).resolves.toBe(aliases);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "treats multiply linked files as ambiguous rather than protected aliases",
+    async () => {
+      await writeFiles(source, { hooks: "host" });
+      await fs.link(path.join(source, "hooks"), path.join(source, "report.txt"));
+      await expect(isMirrorHostOnlyPath(source, ["hooks"])).resolves.toBe(true);
+      await expect(isMirrorHostOnlyPath(source, ["report.txt"])).resolves.toBe(false);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps separately listed hardlinked entries when the protected spelling differs",
+    async () => {
+      await writeFiles(source, { HOOKS: "host" });
+      await fs.link(path.join(source, "HOOKS"), path.join(source, "report.txt"));
+      const canonicalSource = await fs.realpath(source);
+      const originalLstat = fs.lstat.bind(fs);
+      using lstat = vi.spyOn(fs, "lstat");
+      lstat.mockImplementation(async (file, options) => {
+        if (String(file) === path.join(canonicalSource, "hooks")) {
+          return originalLstat(path.join(canonicalSource, "HOOKS"), options);
+        }
+        return originalLstat(file, options);
+      });
+      await expect(isMirrorHostOnlyPath(source, ["report.txt"])).resolves.toBe(false);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "requires a separate listed entry before allowing a same-inode alias",
+    async () => {
+      await writeFiles(source, { hookſ: "host" });
+      const canonicalSource = await fs.realpath(source);
+      const originalLstat = fs.lstat.bind(fs);
+      using lstat = vi.spyOn(fs, "lstat");
+      lstat.mockImplementation(async (file, options) => {
+        if (String(file) === path.join(canonicalSource, "hooks")) {
+          return originalLstat(path.join(canonicalSource, "hookſ"), options);
+        }
+        return originalLstat(file, options);
+      });
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"])).resolves.toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "stops exclusion lookups at a symlink ancestor before inspecting its target",
+    async () => {
+      await writeFiles(outside, { "hooks/host.txt": "host" });
+      await fs.symlink(outside, path.join(source, "alias"));
+      await expect(isMirrorHostOnlyPath(source, ["alias", "hooks", "host.txt"])).resolves.toBe(
+        false,
+      );
+      await expect(containsMirrorHostOnlyPath(source, ["alias", "hooks"])).resolves.toBe(false);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "applies exclusions through an admitted symlinked workspace root",
+    async () => {
+      await writeFiles(source, { "hooks/host.txt": "host", "allowed.txt": "allowed" });
+      const linkedRoot = path.join(fixtureRoot, "linked-root");
+      await fs.symlink(source, linkedRoot);
+      await expect(isMirrorHostOnlyPath(linkedRoot, ["hooks", "host.txt"])).resolves.toBe(true);
+      await expect(isMirrorHostOnlyPath(linkedRoot, ["allowed.txt"])).resolves.toBe(false);
+      await expect(containsMirrorHostOnlyPath(linkedRoot, [])).resolves.toBe(true);
+    },
+  );
+
+  it("classifies literal protected suffixes through a regular-file parent", async () => {
+    await writeFiles(source, { "README.md": "readme" });
+    await expect(isMirrorHostOnlyPath(source, ["README.md", ".git"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["README.md", "child"])).resolves.toBe(false);
+  });
+
+  it.runIf(process.platform === "linux")(
+    "refuses missing alias-like names without destination-local evidence",
+    async () => {
+      await writeFiles(source, { "visible.txt": "visible" });
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
+      await expectPathMissing(path.join(source, "hookſ"));
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "reports ambiguity when an empty destination has no case sample",
+    async () => {
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "reports ambiguity for an alias-like name below a missing parent",
+    async () => {
+      await expect(
+        isMirrorHostOnlyPath(source, ["new-project", ".g\u200cit"], 0, true),
+      ).rejects.toThrow(/creation alias lookup was inconclusive/u);
+      await expectPathMissing(path.join(source, "new-project"));
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "refuses missing alias-like names alongside non-ASCII siblings",
+    async () => {
+      await writeFiles(source, { é: "non-ascii" });
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
+    },
+  );
+
+  it("uses bulk mirror whitespace rules at the root but literal nested names", async () => {
+    await writeFiles(source, {
+      " hooks /note.txt": "host",
+      "nested/ .git /note.txt": "ordinary",
+    });
+    await expect(isMirrorHostOnlyPath(source, [" hooks "])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["nested", " .git "])).resolves.toBe(false);
+  });
+
+  it("treats marked mirror recovery directories as host-only but keeps similar names visible", async () => {
+    await writeFiles(source, {
+      "recovered/.openclaw-mirror-owner/.git": "",
+      "recovered/payload.txt": "only-copy",
+      "ordinary-recovery-copy/notes.txt": "visible",
+    });
+    await expect(isMirrorHostOnlyPath(source, ["recovered"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["recovered", "payload.txt"])).resolves.toBe(true);
+    await expect(isMirrorHostOnlyPath(source, ["ordinary-recovery-copy"])).resolves.toBe(false);
+    await expect(
+      isMirrorHostOnlyPath(source, ["ordinary-recovery-copy", "notes.txt"]),
+    ).resolves.toBe(false);
+    await expect(containsMirrorHostOnlyPath(source, [])).resolves.toBe(true);
+    await expect(containsMirrorHostOnlyPath(source, ["ordinary-recovery-copy"])).resolves.toBe(
+      false,
+    );
+  });
 });

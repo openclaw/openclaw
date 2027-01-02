@@ -69,7 +69,7 @@ describe("native lazy renderer failures", () => {
     expect(pet.querySelector(".lobster-pet")).toBe(sprite);
   });
 
-  it("keeps a failed native lightbox closable through its existing event", async () => {
+  it.each(["page", "dialog"])("keeps a failed lightbox closable in a %s", async (root) => {
     const lightbox = document.createElement("openclaw-image-lightbox");
     lightbox.imageTitle = "Synthetic image";
     const close = vi.fn();
@@ -77,16 +77,25 @@ describe("native lazy renderer failures", () => {
     const preview = document.createElement("div");
     preview.style.cssText = "height:0;overflow:hidden";
     preview.append(lightbox);
-    document.body.append(preview);
+    const dialog = document.createElement("dialog");
+    dialog.open = true;
+    const parent = root === "dialog" ? document.body.appendChild(dialog) : document.body;
+    parent.append(preview);
     await vi.dynamicImportSettled();
-    await waitForSolid(() => expect(document.querySelector('[role="alert"]')).not.toBeNull());
+    await waitForSolid(() => expect(parent.querySelector('[role="alert"]')).not.toBeNull());
     expect(preview.querySelector('[role="alert"]')).toBeNull();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Synthetic image");
+    expect(parent.querySelector('[role="alert"]')?.textContent).toContain("Synthetic image");
     const button = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="alert"] button'),
+      parent.querySelectorAll<HTMLButtonElement>('[role="alert"] button'),
     ).find((item) => item.textContent === "Close");
     expect(button).toBeDefined();
-    button!.click();
+    if (root === "dialog") {
+      const cancel = new Event("cancel", { cancelable: true });
+      dialog.dispatchEvent(cancel);
+      expect(cancel.defaultPrevented).toBe(true);
+    } else {
+      button!.click();
+    }
     expect(close).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledWith(expect.objectContaining({ bubbles: true, composed: true }));
     expect(document.querySelector("openclaw-image-lightbox")).toBe(lightbox);

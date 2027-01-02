@@ -1,23 +1,3 @@
-// Measure warm ordinary reads over 5,000 synthetic sessions in isolated baseline/candidate processes.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-reader-preparation-measure.mjs
-//   --checkout <checkout> --root <new-synthetic-directory> --iterations 1000 --serve
-// Each server accepts one JSON command per line: {"warmup":true}, {"mode":"count"}, {"mode":"timing"},
-// {"mode":"allocation"}, or {"stop":true}. Alternate A1/B/A2 for five rounds per mode.
-// --alias exercises a symlink locator. Initial setup is excluded; no real state is read or copied.
-// This is source-mode: worker/loader startup reached inside a measured cycle remains included.
-// --operation source retains a physical reader; transcript uses its admitted reader; reaction writes.
-// detached-transcript reads watermark + stats without an ambient admitted reader, then joins cleanup.
-// reply prepares a fingerprint asynchronously, then checks its retained caller authority five times.
-// sharing acquires mutation facts under a real Gateway owner, checks the row and releases custody.
-// hydration consumes bounded anchors through its admitted reader and the real cohort/FIFO owner.
-// auth-health/store/inline exercise real writes; count mode covers every path in their synthetic state root.
-// admission reserves an unadmitted copy through the real writer owner without running SQL.
-// trajectory persists one runtime event per flush; final verification checks every durable row.
-// descriptor reopens a native reader through the existing task pool and admission exchange.
-// native-open prepares and retires a fresh agent generation under a real Gateway owner.
-// page-prune measures one 256 KiB archive/pass; reset and verification stay outside windows.
-// Timing has no FS wrappers or Inspector; allocation is a separate sampled main-isolate observation.
-// state-read measures the first cached read after a real owner scope; use --iterations 1.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -203,7 +183,6 @@ const source = [
   "src/trajectory/runtime-retention.ts",
   "src/infra/sqlite-readonly-worker.ts",
   "src/infra/node-sqlite.ts",
-  "src/infra/sqlite-clean-close-seal.ts",
   "src/infra/sqlite-staging-token.ts",
   "src/infra/sqlite-database-admission-descriptor.ts",
   "src/infra/sqlite-database-admission-turn.ts",
@@ -223,7 +202,6 @@ const source = [
   "src/infra/sqlite-database-admission.ts",
   "src/infra/sqlite-database-admission-record.ts",
   "src/infra/sqlite-database-admission-context.ts",
-  "src/infra/sqlite-database-admission-seal.ts",
   "src/infra/sqlite-worker-database-admission-relay.ts",
   "src/infra/sqlite-worker-operation-admission.ts",
   "src/infra/sqlite-worker-operation-scope.ts",
@@ -642,7 +620,6 @@ if (values.operation.startsWith("auth-")) {
   const saveOptions = { filterExternalAuthProfiles: false, syncExternalCli: false };
   saveAuthProfileStore(store, agentDir, saveOptions);
   setRuntimeAuthProfileStoreSnapshot(store, agentDir);
-  // Keep idle server setup inside the existing ten-minute failure window.
   cycle = async () => {
     if (values.operation === "auth-health") {
       await markAuthProfileFailure({

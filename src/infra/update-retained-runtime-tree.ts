@@ -28,18 +28,10 @@ const linkUnsupportedCode = (error: unknown) =>
 
 export type RetainedRuntimeCounts = {
   linked: number;
-  /** Published without a hard link; the copy requests a clone, and the two are not told apart. */
   copied: number;
-  /** Files the filesystem refused to hard-link, with the first refusal's errno. */
   linkFallback?: { count: number; code: string };
 };
 
-/**
- * Retain the admitted tree by hard-linking its files into the private directory.
- *
- * Same-inode source edits remain best effort. Changed identities (including
- * filesystem copy-up) must match inventory before this generation can be used.
- */
 export async function linkUpdateCandidatePluginTrees(
   plan: UpdateCandidatePluginTreePlan,
   params: {
@@ -91,7 +83,6 @@ export async function linkUpdateCandidatePluginTrees(
   const materialize = async (entry: UpdateCandidatePluginEntry) => {
     const destination = destinationFor(entry.path);
     const directory = entry.kind === "directory" ? destination : path.dirname(destination);
-    // A file may precede its parent's inventory entry; reuse only completed creation.
     await prepareDirectory(directory, entry.kind === "directory" ? entry.mode | 0o700 : 0o700);
     if (entry.kind === "directory") {
       directories.push(entry);
@@ -111,8 +102,6 @@ export async function linkUpdateCandidatePluginTrees(
         { privateRoot, candidateRoot },
       );
     } else {
-      // Recovery objects can also live in dist. Retaining owner-private bytes
-      // must not change the source's link count or sealed recovery fingerprint.
       let copy =
         (entry.mode & 0o077) === 0 ||
         pluginFiles.has(entry.path) ||

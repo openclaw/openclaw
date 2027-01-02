@@ -17,7 +17,6 @@ const identity = z.strictObject({
   ino: z.string().regex(/^\d+$/u),
   manifestSha256: z.string().regex(/^[a-f0-9]{64}$/u),
 });
-// Prior installs may be damaged before the update; the cohort restores them unchanged.
 const priorIdentity = identity.extend({ manifestSha256: identity.shape.manifestSha256.nullable() });
 const installRecord = StrictPluginInstallRecordSchema.passthrough();
 const configPathSnapshot = z.strictObject({
@@ -171,7 +170,6 @@ export type PluginCohortRecoveryWriteBinding = z.infer<
   typeof PluginCohortRecoveryWriteBindingSchema
 >;
 
-/** This exact old-reader shape reserves the operation; it never claims full-state recovery. */
 function assertPluginCohortReservation(reservation: UpdateRecoveryRecord): void {
   if (!reservation.source) {
     throw new Error("Plugin cohort reservation requires its original state source");

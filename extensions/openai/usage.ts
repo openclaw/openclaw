@@ -43,8 +43,6 @@ export async function fetchOpenAIUsage(
     if (snapshot.error) {
       return snapshot;
     }
-    // ChatGPT access tokens carry the account email as a JWT claim; the auth
-    // profile stores no email for these logins.
     const { token: accessToken, email: profileEmail } = ctx;
     const accountEmail =
       resolveOpenAICodexAuthIdentity({ access: accessToken, email: profileEmail }).email ??
@@ -131,12 +129,13 @@ export async function fetchOpenAIUsage(
           continue;
         }
         const requests = parseProviderUsageNonNegativeInteger(result.num_model_requests);
-        // Organization usage totals already include text, audio, images, and cache writes.
         const totalInputTokens = parseProviderUsageNonNegativeInteger(result.input_tokens);
         const cacheReadTokens = parseProviderUsageNonNegativeInteger(result.input_cached_tokens);
         const cacheWriteTokens =
-          parseProviderUsageNonNegativeInteger(result.input_cache_write_tokens) +
-          parseProviderUsageNonNegativeInteger(result.input_cache_write_12h_tokens);
+          parseProviderUsageNumber(result.input_cache_write_tokens) === undefined
+            ? parseProviderUsageNonNegativeInteger(result.input_cache_write_30m_tokens) +
+              parseProviderUsageNonNegativeInteger(result.input_cache_write_12h_tokens)
+            : parseProviderUsageNonNegativeInteger(result.input_cache_write_tokens);
         const inputTokens = Math.max(0, totalInputTokens - cacheReadTokens - cacheWriteTokens);
         const outputTokens = parseProviderUsageNonNegativeInteger(result.output_tokens);
         const totalTokens = totalInputTokens + outputTokens;
@@ -184,13 +183,10 @@ export async function resolveOpenAIUsageAuth(
   }
   const oauth = await ctx.resolveOAuthToken();
   if (oauth && isSIWCAuthFlow(oauth.authFlow)) {
-    // ChatPass has no supported usage endpoint. Never send its scoped bearer to WHAM.
     return { handled: true };
   }
   if (oauth) {
     return oauth;
   }
-  // Inference keys may belong to custom, Azure, or agent-local endpoints. Only
-  // the dedicated admin credential may cross to api.openai.com organization APIs.
   return { handled: true };
 }

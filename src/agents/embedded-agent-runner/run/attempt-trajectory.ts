@@ -1,6 +1,6 @@
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isBuiltInOpenClawAgentHarness } from "../../harness/builtin-openclaw.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { resolveAttemptTrajectoryAttribution } from "./runtime-resolution.js";
 import { projectTrajectorySessionTarget } from "./shared-run-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -10,7 +10,7 @@ export async function prepareEmbeddedHarnessTrajectory(input: {
     EmbeddedRunAttemptParams,
     "config" | "runId" | "disableTrajectory" | "sessionPersistence"
   >;
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   model: { api?: string; provider?: string };
   modelId: string;
   provider: string;

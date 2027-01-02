@@ -1,5 +1,6 @@
 import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import {
@@ -9,18 +10,44 @@ import {
 import { addTestHook } from "../plugins/hooks.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
+import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
-import { buildCodeModeCatalogPrompt, runCodeModeScriptHeadless } from "./code-mode.js";
-import { resetCodeModeTestState } from "./code-mode.test-support.js";
+import {
+  applyCodeModeCatalog,
+  buildCodeModeCatalogPrompt,
+  runCodeModeScriptHeadless,
+} from "./code-mode.js";
+import {
+  createCodeModeHarness,
+  resetCodeModeTestState,
+  runUntilCompleted,
+} from "./code-mode.test-support.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionToolSurface,
+  readSessionPinnedTools,
+} from "./embedded-agent-runner/session-prompt-state.js";
+import { describeSessionToolDefinition } from "./embedded-agent-runner/session-tool-definition.js";
+import { collectPluginToolRoutes } from "./harness/prompt-tool-policy.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { normalizeMcpToolCatalog } from "./mcp-tool-metadata.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
-import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
+import * as schemaHints from "./tool-schema-hints.js";
+import {
+  addClientToolsToToolCatalog,
+  clearToolSearchCatalog,
+  registerHeadlessToolSearchCatalog,
+} from "./tool-search-catalog.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
-import { resolveToolSearchConfig } from "./tool-search.js";
+import { createToolSearchCatalogRef, resolveToolSearchConfig } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import {
   getGatewayToolCallerIdentity,
@@ -29,6 +56,123 @@ import {
 
 describe("catalog reuse across run lifetimes", () => {
   afterEach(resetCodeModeTestState);
+
+  it("walks each rendered schema once across fresh runs and never walks it for callable names", () => {
+    const config = { tools: { codeMode: { enabled: true } } };
+    const hints = vi.spyOn(schemaHints, "compactToolInputHint");
+    const parameters = publishRuntimeToolInputSchema({
+      type: "object",
+      properties: { value: { type: "string" } },
+    }).schema as AnyAgentTool["parameters"];
+    const target = {
+      ...fakeTool("count_catalog_hint", "Synthetic oversized catalog metadata.".repeat(33_000)),
+      parameters,
+    };
+    let firstPrompt: string | undefined;
+    try {
+      for (const [run, agentId] of ["main", "other", "main", "other"].entries()) {
+        const surface = createAgentHarnessToolSurfaceRuntimeCore({
+          config,
+          modelToolsEnabled: true,
+          sessionKey: `agent:${agentId}:hint-count-${run % 3}`,
+          runId: `hint-count-${run}`,
+        });
+        try {
+          const prepared = surface.compactTools([{ ...target }]);
+          const ref = expectDefined(surface.toolSearchCatalogRef, "Code Mode catalog ref");
+          const entries = expectDefined(ref.current, "Code Mode catalog").entries;
+          expect(prepared.catalog.catalogReused).toBe(false);
+          collectPluginToolRoutes(prepared.tools, entries);
+          expect(hints).toHaveBeenCalledTimes(run === 0 ? 0 : 1);
+          const prompt = prepared.promptToolPolicy.apply().toolSchemaDirectoryPrompt;
+          expect(prompt).toContain("- count_catalog_hint { value?: string } -> ?");
+          firstPrompt ??= prompt;
+          expect(prompt).toBe(firstPrompt);
+        } finally {
+          surface.cleanup();
+        }
+      }
+      expect(hints).toHaveBeenCalledExactlyOnceWith(parameters);
+    } finally {
+      hints.mockRestore();
+    }
+  });
+
+  it("keeps a restored Code Mode exec bound to JavaScript while retaining direct tools", async () => {
+    const h = createCodeModeHarness();
+    const shell = fakeTool("exec", "Run a shell command.");
+    shell.parameters = Type.Object({ command: Type.String() });
+    shell.execute = async () =>
+      jsonResult({ status: "completed", exitCode: 0, aggregated: "shell-result", durationMs: 0 });
+    const retained = fakeTool("retained", "A previously direct tool.");
+    retained.execute = async () => jsonResult({ retained: true });
+    const pin = {
+      state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+      routeKey: "code-mode-pin",
+      toolPolicy: "same-policy",
+      entries: [],
+    };
+    try {
+      const initial = prepareSessionToolSurface({
+        ...pin,
+        tools: applyCodeModeCatalog({
+          ...h.ctx,
+          tools: [...h.tools, shell, { ...retained, catalogMode: "direct-only" }],
+        }).tools,
+      });
+      const pinnedTools = readSessionPinnedTools(pin);
+      h.catalogRef.sessionPinnedToolNames =
+        pinnedTools && new Set(pinnedTools.map((tool) => tool.name));
+      const restored = prepareSessionToolSurface({
+        ...pin,
+        tools: applyCodeModeCatalog({ ...h.ctx, tools: [...h.tools, shell, retained] }).tools,
+      });
+      expect(restored.map(describeSessionToolDefinition)).toEqual(
+        initial.map(describeSessionToolDefinition),
+      );
+      expect(
+        await runUntilCompleted({
+          execTool: expectDefined(
+            restored.find((tool) => tool.name === "exec"),
+            "Code Mode exec",
+          ),
+          waitTool: expectDefined(
+            restored.find((tool) => tool.name === "wait"),
+            "Code Mode wait",
+          ),
+          code: 'return "javascript:" + (await exec({ command: "nested" })).aggregated;',
+        }),
+      ).toMatchObject({ status: "completed", value: "javascript:shell-result" });
+      expect(
+        await expectDefined(
+          restored.find((tool) => tool.name === "retained"),
+          "Pinned tool",
+        ).execute("direct", {}),
+      ).toMatchObject({ details: { retained: true } });
+    } finally {
+      clearToolSearchCatalog({ catalogRef: h.catalogRef });
+    }
+  });
+
+  it("the catalog keeps the gated executor when rebinding its hook context", async () => {
+    const source = fakeTool("gated_catalog", "Read a synthetic record.");
+    const execute = vi.spyOn(source, "execute");
+    const wrapped = wrapToolWithBeforeToolCallHook(source);
+    const refusal = "This tool is unavailable for this turn.";
+    const gated = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(wrapped, gateAgentToolExecution(wrapped, refusal)),
+    );
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [gated], hookContext: {} });
+    const entry = expectDefined(catalogRef.current?.entries[0], "Refused catalog entry");
+    // SAFETY: This catalog registers only the native fixture tool.
+    const tool = entry.tool as AnyAgentTool;
+
+    expect(await tool.execute("refused-catalog", {})).toMatchObject({
+      content: [{ type: "text", text: refusal }],
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
 
   it("reuses the published hook wrapper across repeated Code Mode calls", async () => {
     const config = { tools: { codeMode: { enabled: true } } };
@@ -272,6 +416,85 @@ describe("catalog reuse across run lifetimes", () => {
       }
     },
   );
+
+  it("refreshes automatic small-model callables without losing policy or cache reuse", async () => {
+    const config = { tools: { toolSearch: false } };
+    const prompts: string[] = [];
+    const calls: number[] = [];
+    const forbidden = vi.fn(async () => jsonResult({ forbidden: true }));
+
+    for (const [turn, suffix] of ["alpha", "beta", "alpha"].entries()) {
+      const name = `selected_${suffix}`;
+      const stale = suffix === "alpha" ? "selected_beta" : "selected_alpha";
+      const modelId = `catalog-small-${suffix}`;
+      const { modelProfile } = prepareCandidateModelProfile({
+        config,
+        provider: "fixture",
+        modelId,
+        wireModelId: modelId,
+        runtime: "embedded",
+        selectedModel: { parameterCount: 7_000_000_000 },
+      });
+      expect(modelProfile.resolved.context.modelSizeClass).toBe("small");
+
+      const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+        config,
+        runtimePlan: { modelProfile },
+        modelProvider: "fixture",
+        modelId,
+        model: { id: modelId, compat: { codeMode: "preferred" } },
+        modelToolsEnabled: true,
+        sessionKey: "agent:main:catalog-small-switch",
+        runId: `catalog-small-switch-${turn}`,
+      });
+      try {
+        expect(runtime.plan.codeModeConfig.enabled).toBe("auto");
+        expect(runtime.codeModeControlsEnabled).toBe(true);
+        const target = fakeTool(name, "Synthetic model-switch target");
+        target.execute = async () => {
+          calls.push(turn);
+          return jsonResult({ turn });
+        };
+        const denied = fakeTool("refused_target", "Synthetic denied effect");
+        denied.execute = forbidden;
+        const surface = runtime.compactTools(
+          [target, gateAgentToolExecution(denied, "Fixture policy denies execution.")],
+          { localModelLeanApplied: true },
+        );
+        expect(surface.tools.map((tool) => tool.name)).toEqual(["exec", "wait"]);
+        expect(surface.catalog.catalogReused).toBe(turn === 2);
+        const policy = surface.promptToolPolicy.apply();
+        expect(policy.callableToolNames).toContain(name);
+        expect(policy.callableToolNames).not.toContain(stale);
+        expect(policy.callableToolNames).not.toContain("refused_target");
+
+        prompts.push(expectDefined(policy.toolSchemaDirectoryPrompt, "Code Mode directory"));
+        const control = (toolName: string) =>
+          expectDefined(
+            surface.tools.find((tool) => tool.name === toolName),
+            toolName,
+          );
+        const result = await runUntilCompleted({
+          execTool: control("exec"),
+          waitTool: control("wait"),
+          code: `
+          try { await refused_target({}); } catch {}
+          return { value: await ${name}({}), stale: typeof ${stale} };
+        `,
+        });
+        expect(result).toMatchObject({
+          status: "completed",
+          value: { value: { turn }, stale: "undefined" },
+        });
+        expect(calls).toEqual(Array.from({ length: turn + 1 }, (_, index) => index));
+        expect(forbidden).not.toHaveBeenCalled();
+      } finally {
+        runtime.cleanup();
+      }
+    }
+    expect(prompts[0]).not.toBe(prompts[1]);
+    expect(prompts[2]).toBe(prompts[0]);
+  });
 
   it("keeps interleaved schema revisions separate without a plugin generation change", () => {
     const prompts: string[] = [];

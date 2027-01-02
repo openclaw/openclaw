@@ -6,13 +6,27 @@ import {
 } from "./system-run-approval-context.js";
 
 const identity = { cwd: "/tmp", agentId: "main", sessionKey: "agent:main:main" };
-// Shared input/expectation fixtures must not hide mutations by the normalizer.
 const preparedPlan = Object.freeze({
   argv: Object.freeze(["jq", "--version"]),
   commandText: "jq --version",
   cwd: "/tmp",
 });
 const jqPlan = Object.freeze({ ...preparedPlan, ...identity });
+
+test("rejects incomplete prepared launcher evidence without treating it as a legacy reply", () => {
+  const allowAlwaysCoverage = { complete: true, patterns: [] };
+  for (const entry of [null, {}, { invocation: "env", target: "/usr/bin/env", binding: "x" }]) {
+    expect(
+      parsePayload({
+        plan: jqPlan,
+        allowAlwaysCoverage: { ...allowAlwaysCoverage, dispatch: [entry] },
+      }),
+    ).toBeNull();
+  }
+  expect(parsePayload({ plan: jqPlan, allowAlwaysCoverage })?.allowAlwaysCoverage).toEqual(
+    allowAlwaysCoverage,
+  );
+});
 
 describe("resolveSystemRunApprovalRequestContext", () => {
   test("derives preview from fallback command for older node plans", () => {
@@ -81,6 +95,14 @@ describe("parsePreparedSystemRunPayload", () => {
       ).toBeNull();
     },
   );
+
+  test.each([
+    ["app", "app"],
+    ["other", undefined],
+    [undefined, undefined],
+  ])("recognizes only the app exec host in prepare metadata (%s)", (execHost, expected) => {
+    expect(parsePayload({ plan: preparedPlan, execHost })?.execHost).toBe(expected);
+  });
 
   test("parses prepared exec policy metadata", () => {
     const execPolicy = { security: "allowlist", ask: "always" };

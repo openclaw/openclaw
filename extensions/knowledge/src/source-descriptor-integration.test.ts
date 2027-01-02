@@ -24,7 +24,6 @@ import { SampleVault, digest, type ScanCache } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
 
-// Keep every publication local to the fixture, without invoking Git or workers.
 class NoGit extends GitHistory {
   override checkpoint(): never {
     throw new GitUnavailable("Git deliberately disabled in descriptor tests.");
@@ -39,7 +38,6 @@ const draft = (title: any, attachments: any[] = []) => ({
   attachments,
 });
 
-// Temporary stores use the real storage journal and scoped vault reader.
 async function fixture() {
   const base = tempDirs.make("knowledge-descriptor-integration-");
 
@@ -61,7 +59,6 @@ async function fixture() {
   };
 }
 
-// Retain predictable originals; distinct origins never rely on random hashes.
 async function original(root: any, name = "meeting") {
   const text = name + " first line\n" + name + " second line\n";
   const evidence = {
@@ -77,8 +74,6 @@ async function original(root: any, name = "meeting") {
   return evidence;
 }
 
-// Authored records let tests exercise raw YAML and the scanner independently.
-// Metadata keeps unknown authored fields, so tests can read them back.
 function authored(
   evidence: any,
   overrides = {},
@@ -115,7 +110,6 @@ function authored(
   };
 }
 
-// Install only a compact record and its immutable descriptor in this partition.
 async function install(root: any, evidence: any, overrides = {}) {
   const source = describeSource(evidence),
     record = authored({ source: source.id }, overrides);
@@ -126,14 +120,12 @@ async function install(root: any, evidence: any, overrides = {}) {
   return { source, record };
 }
 
-// Return the actual journal accepted plan, not an inferred list of files.
 function planFor(f: any, requestId: any) {
   return f.store.withDatabase((db: any) =>
     JSON.parse(db.prepare("SELECT plan FROM mutations WHERE request=?").get(requestId).plan),
   );
 }
 
-// Read the fully hydrated domain record through the same scope as publication.
 async function recordFor(f: any, id: any) {
   return f.writer.run(f.access, async (vault: any) =>
     (await vault.scan()).records.find((record: any) => record.id === id),
@@ -262,7 +254,6 @@ it("descriptor tamper, deletion and reappearance invalidate whole-scan and parse
     vault = new SampleVault(f.scoped, f.access.scope, false, undefined, cache);
   const recordStamp = fileStamp(f.scoped, record.path),
     descriptorFile = path.join(f.scoped, source.path);
-  // Advance the cache clock beyond the filesystem race window instead of sleeping.
   const clock = vi.spyOn(Date, "now").mockImplementation(() => 4102444800000);
   afterTest(() => clock.mockRestore());
   const initial = await vault.scan();
@@ -325,7 +316,6 @@ it("scope is checked before hydration and a descriptor cannot resolve from a sib
     "no descriptor was consulted for a foreign-scope record",
   ).toBe(0);
   expect(cache.entry!.evidence.size).toBe(0);
-  // A correctly scoped record still cannot borrow an identically named sibling sidecar.
   const conversation = path.join(f.root, "conversations/22222222-2222-2222-2222-222222222222");
   await mkdir(path.join(conversation, "artifacts/sources"), { recursive: true });
   await writeFile(path.join(conversation, source.path), source.raw);
@@ -345,7 +335,6 @@ it("guarded descriptor reads reject hard links, file symlinks and directory syml
     outside = path.join(f.base, "descriptor.json");
   await writeFile(outside, source.raw);
   expect(readSourceDescriptor(f.scoped, source.path)).toBe(source.raw);
-  // Each unsafe replacement has identical bytes: rejection must come from the guard.
   for (const kind of ["hard", "symbolic"]) {
     await rm(target);
     if (kind === "hard") {

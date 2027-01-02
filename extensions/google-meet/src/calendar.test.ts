@@ -1,4 +1,3 @@
-// Google Meet tests cover Calendar API request behavior.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listGoogleMeetCalendarEvents } from "./calendar.js";
 
