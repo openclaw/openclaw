@@ -59,7 +59,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
-import { sanitizeModelSpecialTokens } from "../security/external-content.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import {
@@ -394,7 +394,8 @@ function prepareExecExitWake(
   const text = textLines.join("\n").trimEnd();
   const recent = text ? tail(text) : session.tail;
   const imageChars = text ? session.aggregated.length - text.length : 0;
-  const present = (value: string) => (session.mcpTask ? sanitizeModelSpecialTokens(value) : value);
+  const present = (value: string) =>
+    value && session.mcpTask ? wrapExternalContent(value, { source: "api" }) : value;
   const output = present(recent.trim());
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (!output && session.hasNonWhitespaceOutput) {
@@ -695,7 +696,6 @@ async function notifyOnExit(
           sourceRunId: session.startedByRunId,
           execDelivery,
           mcpTask: session.mcpTask,
-          ...(session.mcpTask ? { mcpTaskImages: session.mcpTaskImages ?? "" } : {}),
         },
       };
       await runOutsideAsyncWorkScope(() =>

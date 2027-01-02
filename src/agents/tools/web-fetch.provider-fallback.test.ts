@@ -44,6 +44,7 @@ type FetchDetails = {
   contentType?: string;
   rawLength?: number;
   length?: number;
+  externalContent?: Record<string, unknown>;
   extractor?: string;
   spill?: { path: string; chars: number; truncated?: true };
   url?: string;
@@ -160,9 +161,7 @@ function requireDetails(result: { details?: unknown }): FetchDetails {
   if (!details || typeof details !== "object" || Array.isArray(details)) {
     throw new Error("expected web_fetch details");
   }
-  const { externalContent, ...modelDetails } = details as Record<string, unknown>;
-  expect(externalContent).toMatchObject({ untrusted: true, source: "web_fetch", wrapped: true });
-  expect(Value.Check(fallbackTool()!.outputSchema!, modelDetails)).toBe(true);
+  expect(Value.Check(fallbackTool()!.outputSchema!, details)).toBe(true);
   const payload = details as FetchDetails;
   if (payload.spill) {
     spillPaths.add(payload.spill.path);
@@ -376,9 +375,9 @@ describe("web_fetch", () => {
     const firstDetails = await executeWithProvider("firecrawl");
     const secondDetails = await executeWithProvider("perplexity-fetch");
 
-    expect(firstDetails.extractor).toBe("firecrawl");
+    expect(firstDetails.externalContent?.provider).toBe("firecrawl");
     expect(firstDetails.text).toContain("firecrawl fallback body");
-    expect(secondDetails.extractor).toBe("perplexity-fetch");
+    expect(secondDetails.externalContent?.provider).toBe("perplexity-fetch");
     expect(secondDetails.text).toContain("perplexity-fetch fallback body");
     expect(secondDetails.cached).toBeUndefined();
   });

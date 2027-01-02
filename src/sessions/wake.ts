@@ -462,17 +462,9 @@ async function gather(
     const sharedRuns =
       facts.some((fact) => fact?.sharedRuns) ||
       new Set(facts.map((fact) => fact?.sourceRunId)).size > 1;
-    const images = facts.map((fact) => fact?.mcpTaskImages).filter(Boolean);
-    const originFacts = { ...head.owed.originFacts };
-    if (sharedRuns) {
-      originFacts.sharedRuns = true;
-    }
-    if (images.length > 0) {
-      originFacts.mcpTaskImages = images.join("\n");
-    }
     const combined = {
       ...head.owed,
-      ...(sharedRuns || images.length > 0 ? { originFacts } : {}),
+      ...(sharedRuns ? { originFacts: { ...head.owed.originFacts, sharedRuns } } : {}),
       text,
       restartTraceparent,
     };
@@ -535,7 +527,6 @@ export function enqueueOwedTurn(
             sharedRuns: owed.originFacts?.sharedRuns,
             restartTraceparent: owed.restartTraceparent,
             mcpTask: owed.originFacts?.mcpTask,
-            mcpTaskImages: owed.originFacts?.mcpTaskImages,
             execResultStored: stored,
             suppressErrorDelivery: FAILED_TURN_RETRY_ID.test(owed.id) || undefined,
             execDelivery: owed.originFacts?.execDelivery,

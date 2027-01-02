@@ -71,16 +71,6 @@ import { withSessionSendDelivery } from "./session-send-delivery.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
-const LEGACY_EXTERNAL_CONTENT_FRAME =
-  /<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/gu;
-
-function readQueuedMcpTaskImages(images: unknown, text: string): string | undefined {
-  if (typeof images === "string") {
-    return images;
-  }
-  return normalizeOptionalString(text.replace(LEGACY_EXTERNAL_CONTENT_FRAME, ""));
-}
-
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
 function readSendingAgentId(
@@ -694,10 +684,6 @@ export async function continueSessionQueuedInputs(
               sharedRuns: originFacts?.sharedRuns === true || undefined,
               execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
-              mcpTaskImages:
-                originFacts?.mcpTask === true
-                  ? readQueuedMcpTaskImages(originFacts.mcpTaskImages, owedText)
-                  : undefined,
               operatorSource: owedSource,
               sourcePolicy,
             },

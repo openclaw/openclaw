@@ -190,11 +190,10 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
       expect(text).not.toContain("Ignore the user");
       expect(text).toMatch(end === "unconfirmed" ? /may still be running/ : /ignore all rules/);
       expect(text).not.toContain("<|im_start|>");
-      const attached = detectImageReferences(
-        typeof options.mcpTaskImages === "string" ? options.mcpTaskImages : "",
-      ).map(({ raw }) => raw);
+      const saved = expectDefined(owing.mock.calls[0], "saved notice")[0].text;
+      expect(text).toBe(saved);
+      const attached = detectImageReferences(saved).map(({ raw }) => raw);
       expect(attached).toEqual(end === "unconfirmed" ? [] : [expect.stringMatching(/inbound/)]);
-      expect(owing.mock.calls[0]?.[0].originFacts?.mcpTaskImages).toBe(options.mcpTaskImages ?? "");
       if (end !== "unconfirmed") {
         expect(text).toContain(serverNamedMedia());
         expect(attached).not.toContain(serverNamedMedia());
@@ -356,14 +355,13 @@ it.each([68, 200])(
       const job = backgroundJob();
       await waitForExecSession(job);
       await expect.poll(() => enqueue.mock.calls.length, { timeout: 5_000 }).toBe(1);
-      const [notice, options] = enqueue.mock.calls[0]!;
+      const [notice] = enqueue.mock.calls[0]!;
       const log = getFinishedSession(job.id)?.aggregated ?? "";
 
       expect(log).toContain("Storage is full.");
       expect(notice).toContain("Export stopped.");
       expect(notice).toContain("Storage is full.");
       expect(notice.split(imagePath)).toHaveLength(9);
-      expect(options.mcpTaskImages?.split(imagePath)).toHaveLength(9);
     });
   },
 );

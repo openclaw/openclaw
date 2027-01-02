@@ -2066,7 +2066,7 @@ describe("capability cli", () => {
       const result = {
         title: "Example Domain",
         text: "Example content",
-        ...(provider ? { provider } : {}),
+        externalContent: { untrusted: true, source: "web_fetch", wrapped: true, provider },
       };
       const execute = vi.fn(async () => {
         if (interrupted) {

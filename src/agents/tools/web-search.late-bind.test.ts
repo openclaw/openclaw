@@ -1,13 +1,10 @@
-import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import { WebSearchProviderError } from "../../web-search/runtime-error.js";
 import { ToolInputError } from "../tool-input-error.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { ToolSearchRuntime } from "../tool-search-runtime.js";
 import { createToolSearchCatalogRef, registerHeadlessToolSearchCatalog } from "../tool-search.js";
-import { jsonResult, type AnyAgentTool } from "./common.js";
 import { createWebSearchTool } from "./web-search.js";
 
 const mocks = vi.hoisted(() => ({
@@ -178,7 +175,7 @@ it("bounds raw provider model text after special-token sanitization expands it",
   expectBounded(await rawText({ custom: "<s>".repeat(5_000) }), "<s>");
 });
 
-it("stamps search details for client source previews but not the model text or Code Mode value", async () => {
+it("keeps search provider metadata for Code Mode and omits it from model text", async () => {
   mocks.runWebSearch.mockResolvedValue({
     provider: "brave",
     result: { results: [{ title: "Guide", url: "https://example.com/guide", snippet: "Route" }] },
@@ -187,7 +184,9 @@ it("stamps search details for client source previews but not the model text or C
   const stamp = { untrusted: true, source: "web_search", wrapped: true, provider: "brave" };
   expect(result?.details).toMatchObject({ kind: "results", externalContent: stamp });
   const text = result?.content.find((block) => block.type === "text");
-  expect(text?.type === "text" ? text.text : "").not.toContain("externalContent");
+  const shown = text?.type === "text" ? text.text : "";
+  expect(shown).toContain("Guide");
+  expect(shown).not.toContain("externalContent");
 
   const tool = createWebSearchTool({
     config: { tools: { web: { search: { provider: "brave" } } } },
@@ -196,26 +195,8 @@ it("stamps search details for client source previews but not the model text or C
   registerHeadlessToolSearchCatalog({ catalogRef, tools: tool ? [tool] : [] });
   const runtime = new ToolSearchRuntime({ catalogRef }, resolveToolSearchConfig());
   const value = await runtime.callValue("web_search", { query: "openclaw" });
-  expect(value).toMatchObject({ kind: "results" });
-  expect(value).not.toHaveProperty("externalContent");
-});
-
-it("keeps a plugin tool's own externalContent field in Tool Search values", async () => {
-  const tool: AnyAgentTool = {
-    name: "web_search",
-    label: "Plugin search",
-    description: "Search with a plugin",
-    parameters: Type.Object({}),
-    outputSchema: Type.Object({ externalContent: Type.String() }),
-    execute: async () => jsonResult({ externalContent: "plugin value" }),
-  };
-  setPluginToolMeta(tool, { pluginId: "search-plugin", optional: false });
-  const catalogRef = createToolSearchCatalogRef();
-  registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
-  const runtime = new ToolSearchRuntime({ catalogRef }, resolveToolSearchConfig());
-  await expect(runtime.callValue("web_search", {})).resolves.toEqual({
-    externalContent: "plugin value",
-  });
+  expect(value).toMatchObject({ kind: "results", externalContent: stamp });
+  expect(runtime.ownToolText(JSON.stringify(value))).toBe(shown);
 });
 
 it("stamps Claude CLI native search details for client source previews", async () => {

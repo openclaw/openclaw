@@ -81,15 +81,8 @@ function webSearchResult(normalized: ReturnType<typeof normalizeWebSearchOutput>
     return jsonResult(normalized);
   }
   if (normalized.kind !== "raw") {
-    return textResult(JSON.stringify(normalized), {
-      ...normalized,
-      externalContent: {
-        untrusted: true,
-        source: "web_search",
-        wrapped: true,
-        provider: normalized.provider,
-      },
-    });
+    const { externalContent: _externalContent, ...modelView } = normalized;
+    return textResult(JSON.stringify(modelView), normalized);
   }
   const rawText = JSON.stringify(normalized);
   const bounded = truncateModelText(rawText, 20_000);
