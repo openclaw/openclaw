@@ -229,8 +229,11 @@ export function createGatewayConnectionState(params: {
           ),
       });
     },
-    onBroadcast: (event, payload, opts) =>
-      notifications.handleEvent(
+    onBroadcast: (event, payload, opts) => {
+      if (event === "plugins.changed" || event === "plugins.controlUi.changed") {
+        pluginNotifications.refreshViews();
+      }
+      return notifications.handleEvent(
         event,
         payload,
         opts
@@ -242,7 +245,8 @@ export function createGatewayConnectionState(params: {
               ordinaryQuestionNotice: opts.ordinaryQuestionNotice,
             }
           : undefined,
-      ),
+      );
+    },
   });
   const mentionInbox = createMentionInbox({
     scheduler: params.scheduler,
@@ -305,6 +309,8 @@ export function createGatewayConnectionState(params: {
     },
     isSameSession: (audience, changed) =>
       isSameNotificationSession(loadRuntimeConfig(), audience, changed),
+    resolveAgentId: ({ sessionKey, agentId }) =>
+      resolveSessionEventAgentScope(loadRuntimeConfig(), sessionKey, agentId)?.[1] ?? agentId,
     onAlert: (alert) => notifications.deliver(pluginNotificationIntent(alert)),
   });
   const agentRunSeq = new Map<string, number>();

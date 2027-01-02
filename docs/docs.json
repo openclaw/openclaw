@@ -3806,6 +3806,7 @@
                       "plugins/sdk-runtime/models",
                       "plugins/sdk-runtime/background-work",
                       "plugins/sdk-runtime/gateway-and-nodes",
+                      "plugins/sdk-runtime/notifications",
                       "plugins/sdk-runtime/media",
                       "plugins/sdk-runtime/state-and-system",
                       "plugins/sdk-runtime/channel"

@@ -83,10 +83,8 @@ const enSidebarAttention = {
       error: "Couldn’t update mentions. Refresh or try dismissing again.",
     },
     plugins: {
-      open: "Open",
       mute: "Mute {plugin}",
       muted: "{plugin} is muted",
-      unmute: "Unmute",
       unmutePlugin: "Unmute {plugin}",
       loading: "Loading plugin notifications…",
       refresh: "Refresh plugin notifications",

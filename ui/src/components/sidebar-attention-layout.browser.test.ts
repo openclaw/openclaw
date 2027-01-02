@@ -82,7 +82,15 @@ function mountPanel(
 ) {
   mountedPanels.set(
     shell,
-    renderSolid(() => SidebarAttentionPanel(params, params.context, params.mentions), shell),
+    renderSolid(
+      () =>
+        SidebarAttentionPanel(
+          params,
+          { ...params.context, sidebarAttention: {} } as ApplicationContext,
+          params.mentions,
+        ),
+      shell,
+    ),
   );
   flush();
   return shell;

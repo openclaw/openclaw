@@ -78,7 +78,7 @@ function inboxFixture(
   return { harness, capability: createCapability(harness.gateway, options) };
 }
 
-it("clears muted plugins with the person they belong to and refreshes after plugin changes", async () => {
+it("clears muted plugins with the person they belong to", async () => {
   const request = vi.fn(async () => ({
     ...result(1, []),
     mutedPlugins: [{ id: "decide", name: "Decide" }],
@@ -90,9 +90,6 @@ it("clears muted plugins with the person they belong to and refreshes after plug
   const capability = createPluginNotificationsCapability(harness.gateway);
   onTestFinished(() => capability.dispose());
   await vi.waitFor(() => expect(capability.snapshot.mutedPlugins).toHaveLength(1));
-
-  harness.emitEvent("plugins.changed", {});
-  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
 
   request.mockImplementation(() => new Promise(() => {}));
   harness.update({

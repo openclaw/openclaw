@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import type { MentionPluginPage } from "../../packages/gateway-protocol/src/schema/human-mentions.js";
 import type {
@@ -100,6 +101,7 @@ export type PluginNotificationsOptions = {
   isInvolved: (profileId: string, sessionKey: string, agentId?: string) => boolean;
   canonicalProfileId: (profileId: string) => string;
   isSameSession: (audience: SessionReference, changed: SessionReference) => boolean;
+  resolveAgentId: (session: SessionReference) => string | undefined;
   onAlert?: (alert: PluginNotificationAlert) => void;
   now?: () => number;
 };
@@ -182,6 +184,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
   let rows: Rows | undefined;
   let revision = 0;
   let closed = false;
+  let expiryTimer: NodeJS.Timeout | undefined;
   let tail: Promise<unknown> = Promise.resolve();
 
   function enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -324,10 +327,25 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     return sha256Hex(JSON.stringify([result.items, result.mutedPlugins]));
   }
 
+  function scheduleExpiry(): void {
+    clearTimeout(expiryTimer);
+    const time = now();
+    const next = Math.min(
+      ...(rows?.notifications ?? []).flatMap(({ expiresAt }) =>
+        expiresAt !== null && expiresAt > time ? [expiresAt] : [],
+      ),
+    );
+    if (Number.isFinite(next)) {
+      expiryTimer = setTimeout(publishViews, Math.min(next - time, MAX_TIMER_TIMEOUT_MS));
+      expiryTimer.unref();
+    }
+  }
+
   function publishViews(): void {
     if (!rows || closed) {
       return;
     }
+    scheduleExpiry();
     const changed = new Set<string>();
     for (const client of options.getClients()) {
       const viewer = readViewer(client);
@@ -412,6 +430,8 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
           (entry) => entry.pluginId === pluginId && entry.key === parsed.key,
         );
         if (row) {
+          const agentId =
+            "sessionKey" in parsed.audience ? options.resolveAgentId(parsed.audience) : undefined;
           options.onAlert({
             requiredScopes: audienceScopes(parsed.audience),
             item: {
@@ -424,7 +444,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
               ...("sessionKey" in parsed.audience
                 ? {
                     sessionKey: parsed.audience.sessionKey,
-                    ...(parsed.audience.agentId ? { agentId: parsed.audience.agentId } : {}),
+                    ...(agentId ? { agentId } : {}),
                   }
                 : {}),
               alertedAt: result.alertedAt,
@@ -471,6 +491,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
   async function list(client: GatewayClient | null | undefined) {
     const viewer = requireViewer(client);
     const current = await enqueue(async () => (rows = await load()));
+    scheduleExpiry();
     const result = view(current, viewer);
     views.set(viewer.client, signature(result));
     return result;
@@ -529,6 +550,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     refreshSessionViews,
     async dispose() {
       closed = true;
+      clearTimeout(expiryTimer);
       await tail;
     },
   };

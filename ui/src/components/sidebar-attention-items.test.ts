@@ -69,6 +69,7 @@ describe("sidebar attention projection", () => {
       all: 5,
       approvals: 1,
       mentions: 2,
+      plugins: 0,
       system: 2,
     });
     expect(entries.filter((entry) => entry.dismissal).map((entry) => entry.type)).toEqual([
@@ -87,6 +88,7 @@ describe("sidebar attention projection", () => {
       all: 0,
       approvals: 0,
       mentions: 0,
+      plugins: 0,
       system: 0,
     });
   });

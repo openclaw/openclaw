@@ -33,13 +33,9 @@ type PersonalInboxListResult<Item> = {
   mutedPlugins?: { id: string; name: string }[];
 };
 
-type PersonalInboxSource = {
-  list: "mentions.list" | "pluginNotifications.list";
-  dismiss: "mentions.dismiss" | "pluginNotifications.dismiss";
-  changed: "mentions.changed" | "pluginNotifications.changed";
-  failed?: "mentions.failed";
-  refreshOn?: readonly string[];
-};
+type PersonalInboxSource = "mentions" | "pluginNotifications";
+
+const NO_ITEMS = { items: [], mutedPlugins: [], dismissing: [] };
 
 type PersonalInboxOptions = { connectionBootstrap?: ConnectionBootstrapCoordinator };
 
@@ -47,32 +43,14 @@ export function createMentionsCapability(
   gateway: ApplicationGateway,
   options?: PersonalInboxOptions,
 ) {
-  return createPersonalInbox<MentionInboxItem>(
-    gateway,
-    {
-      list: "mentions.list",
-      dismiss: "mentions.dismiss",
-      changed: "mentions.changed",
-      failed: "mentions.failed",
-    },
-    options,
-  );
+  return createPersonalInbox<MentionInboxItem>(gateway, "mentions", options);
 }
 
 export function createPluginNotificationsCapability(
   gateway: ApplicationGateway,
   options?: PersonalInboxOptions,
 ) {
-  return createPersonalInbox<PluginNotificationItem>(
-    gateway,
-    {
-      list: "pluginNotifications.list",
-      dismiss: "pluginNotifications.dismiss",
-      changed: "pluginNotifications.changed",
-      refreshOn: ["plugins.changed", "plugins.controlUi.changed"],
-    },
-    options,
-  );
+  return createPersonalInbox<PluginNotificationItem>(gateway, "pluginNotifications", options);
 }
 
 export type MentionsCapability = ReturnType<typeof createMentionsCapability>;
@@ -101,9 +79,7 @@ function createPersonalInbox<Item extends { id: string }>(
 ) {
   let snapshot: PersonalInboxSnapshot<Item> = {
     phase: "unavailable",
-    items: [],
-    mutedPlugins: [],
-    dismissing: [],
+    ...NO_ITEMS,
     error: null,
   };
   let connection: MentionConnection | null = null;
@@ -117,7 +93,7 @@ function createPersonalInbox<Item extends { id: string }>(
     !disposed &&
     connection === owner &&
     !owner.retired &&
-    canCallGatewayMethod(gateway.snapshot, source.list, "operator.read") &&
+    canCallGatewayMethod(gateway.snapshot, `${source}.list`, "operator.read") &&
     gateway.snapshot.client === owner.client &&
     gateway.snapshot.hello === owner.hello &&
     gateway.connectionRevision === owner.connectionRevision &&
@@ -125,7 +101,7 @@ function createPersonalInbox<Item extends { id: string }>(
 
   const requestSnapshot = async (
     owner: MentionConnection,
-    method: PersonalInboxSource["list" | "dismiss"] | "pluginNotifications.mute",
+    method: `${PersonalInboxSource}.${"list" | "dismiss"}` | "pluginNotifications.mute",
     params: { ids?: readonly string[]; pluginId?: string; muted?: boolean },
   ) => {
     if (!isCurrent(owner)) {
@@ -176,7 +152,7 @@ function createPersonalInbox<Item extends { id: string }>(
       publish({
         phase: "error",
         error: formatUiError(error),
-        ...(accessLost ? { items: [], mutedPlugins: [], dismissing: [] } : {}),
+        ...(accessLost ? NO_ITEMS : {}),
       });
     }
   };
@@ -196,7 +172,7 @@ function createPersonalInbox<Item extends { id: string }>(
           if (snapshot.phase !== "ready") {
             publish({ phase: "loading", error: null });
           }
-          await requestSnapshot(owner, source.list, {});
+          await requestSnapshot(owner, `${source}.list`, {});
         }
       } finally {
         owner.refreshPromise = null;
@@ -245,7 +221,7 @@ function createPersonalInbox<Item extends { id: string }>(
       !disposed &&
       sameIdentity &&
       next.selfUser === undefined &&
-      canCallGatewayMethod(next, source.list, "operator.read")
+      canCallGatewayMethod(next, `${source}.list`, "operator.read")
     ) {
       publish({ phase: "loading", dismissing: [], error: null });
       return;
@@ -257,16 +233,10 @@ function createPersonalInbox<Item extends { id: string }>(
       !next.hello ||
       !profileId ||
       !gatewayInstanceId ||
-      !canCallGatewayMethod(next, source.list, "operator.read")
+      !canCallGatewayMethod(next, `${source}.list`, "operator.read")
     ) {
       connection = null;
-      publish({
-        phase: "unavailable",
-        items: [],
-        mutedPlugins: [],
-        dismissing: [],
-        error: null,
-      });
+      publish({ phase: "unavailable", ...NO_ITEMS, error: null });
       return;
     }
     const owner: MentionConnection = {
@@ -286,7 +256,7 @@ function createPersonalInbox<Item extends { id: string }>(
     connection = owner;
     publish({
       phase: "loading",
-      ...(!sameIdentity ? { items: [], mutedPlugins: [] } : {}),
+      ...(!sameIdentity ? NO_ITEMS : {}),
       dismissing: [],
       error: null,
     });
@@ -298,22 +268,17 @@ function createPersonalInbox<Item extends { id: string }>(
 
   const stopEvents = gateway.subscribeEvents((event) => {
     const owner = connection;
-    if (owner && isCurrent(owner) && source.refreshOn?.includes(event.event)) {
-      owner.refreshRequested = true;
-      void refreshAutomatically(owner);
-      return;
-    }
     const payload = asOptionalRecord(event.payload);
     if (!owner || !isCurrent(owner) || payload?.gatewayInstanceId !== owner.gatewayInstanceId) {
       return;
     }
     const message = readStringValue(payload.errorMessage);
-    if (source.failed && event.event === source.failed && message && message.length <= 512) {
+    if (event.event === `${source}.failed` && message && message.length <= 512) {
       showToast({ message, severity: "warning" });
     }
     const revision = payload.revision;
     if (
-      event.event !== source.changed ||
+      event.event !== `${source}.changed` ||
       typeof revision !== "number" ||
       !Number.isSafeInteger(revision) ||
       revision <= Math.max(owner.revision, owner.requestedRevision)
@@ -342,7 +307,7 @@ function createPersonalInbox<Item extends { id: string }>(
       if (
         !owner ||
         !isCurrent(owner) ||
-        !canCallGatewayMethod(gateway.snapshot, source.dismiss, "operator.read")
+        !canCallGatewayMethod(gateway.snapshot, `${source}.dismiss`, "operator.read")
       ) {
         return;
       }
@@ -358,7 +323,7 @@ function createPersonalInbox<Item extends { id: string }>(
       }
       publish({ dismissing: [...owner.dismissing], error: null });
       try {
-        await requestSnapshot(owner, source.dismiss, { ids: pendingIds });
+        await requestSnapshot(owner, `${source}.dismiss`, { ids: pendingIds });
       } finally {
         for (const id of pendingIds) {
           owner.dismissing.delete(id);

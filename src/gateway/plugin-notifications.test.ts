@@ -7,12 +7,14 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { isSameNotificationSession } from "./notification-authority.js";
+import { pluginNotificationIntent } from "./notification-intent.js";
 import {
   clearRemovedPluginNotifications,
   createPluginNotifications,
   type PluginNotificationsOptions,
 } from "./plugin-notifications.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
+import { resolveSessionEventAgentScope } from "./session-request-agent.js";
 
 const person = (profileId: string, scopes: string[]) =>
   ({
@@ -49,6 +51,7 @@ const withNotifications = (
     broadcast: ReturnType<typeof vi.fn>;
     onAlert: ReturnType<typeof vi.fn>;
     installed: Set<string>;
+    clock: { time: number };
     involved: Set<string>;
     create: (
       canonicalProfileId?: PluginNotificationsOptions["canonicalProfileId"],
@@ -59,6 +62,7 @@ const withNotifications = (
     const broadcast = vi.fn();
     const onAlert = vi.fn();
     const installed = new Set(["decide"]);
+    const clock = { time: 1_000 };
     const involved = new Set(["josh", "reader"]);
     const options: PluginNotificationsOptions = {
       gatewayInstanceId: "gateway",
@@ -69,6 +73,9 @@ const withNotifications = (
         scopes.every((scope) => client.connect.scopes?.includes(scope) === true),
       canSeeSession: () => true,
       isInvolved: (profileId) => involved.has(profileId),
+      resolveAgentId: ({ sessionKey, agentId }) =>
+        resolveSessionEventAgentScope(multiAgentConfig, sessionKey, agentId)?.[1],
+      now: () => clock.time,
       isSameSession: (audience, changed) =>
         isSameNotificationSession(multiAgentConfig, audience, changed),
       canonicalProfileId: (id) => (id === "josh-old" ? "josh" : id),
@@ -81,7 +88,15 @@ const withNotifications = (
       return created;
     };
     try {
-      await run({ notifications: create(), broadcast, onAlert, installed, involved, create });
+      await run({
+        notifications: create(),
+        broadcast,
+        onAlert,
+        installed,
+        clock,
+        involved,
+        create,
+      });
     } finally {
       await Promise.all(opened.map((entry) => entry.dispose()));
     }
@@ -110,6 +125,24 @@ it("alerts once per new item and again only when the plugin asks", () =>
     expect(onAlert).toHaveBeenCalledTimes(2);
     await notifications.publish("decide", decision({ key: "news", kind: "info" }));
     expect(onAlert).toHaveBeenCalledTimes(2);
+  }));
+
+it("alerts people who follow only the agent that owns the session", () =>
+  withNotifications(async ({ notifications, onAlert }) => {
+    await notifications.publish("decide", decision({ audience: { sessionKey: "agent:ops:main" } }));
+    expect(pluginNotificationIntent(onAlert.mock.calls[0]![0]).agentId).toBe("ops");
+  }));
+
+it("removes an expired update from panels that are already open", () =>
+  withNotifications(async ({ notifications, broadcast, clock, create }) => {
+    await notifications.publish("decide", decision({ kind: "info" }));
+    const restarted = create();
+    clock.time += 14 * 24 * 60 * 60_000 - 20;
+    expect(await titles(restarted, josh)).toEqual(["Pick a color"]);
+    broadcast.mockClear();
+    clock.time += 20;
+    await vi.waitFor(() => expect(broadcast).toHaveBeenCalledOnce());
+    expect(await titles(restarted, josh)).toEqual([]);
   }));
 
 it("keeps a dismissal through quiet updates, restarts and merged profiles", () =>
@@ -220,7 +253,7 @@ it("skips an unreadable stored item without hiding the others", () =>
   }));
 
 it("hides muted and unavailable plugins without deleting their items", () =>
-  withNotifications(async ({ notifications, installed }) => {
+  withNotifications(async ({ notifications, installed, broadcast }) => {
     await notifications.publish("decide", decision());
     await notifications.mute(josh, { pluginId: "decide", muted: true });
     expect(await notifications.list(josh)).toMatchObject({
@@ -228,7 +261,11 @@ it("hides muted and unavailable plugins without deleting their items", () =>
       mutedPlugins: [{ id: "decide", name: "Decide" }],
     });
     await notifications.mute(josh, { pluginId: "decide", muted: false });
+    await notifications.list(josh);
+    broadcast.mockClear();
     installed.clear();
+    notifications.refreshViews();
+    expect(broadcast).toHaveBeenCalledOnce();
     expect(await titles(notifications, josh)).toEqual([]);
     installed.add("decide");
     expect(await titles(notifications, josh)).toEqual(["Pick a color"]);

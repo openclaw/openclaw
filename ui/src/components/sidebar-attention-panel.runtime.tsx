@@ -891,10 +891,9 @@ export function SidebarAttentionPanel(
                     ref={focus.ref()}
                     type="button"
                     class="sidebar-issues-panel__action"
-                    aria-label={t("attention.plugins.unmutePlugin", { plugin: plugin().name })}
                     onClick={() => void pluginSource?.mutePlugin(plugin().id, false)}
                   >
-                    {t("attention.plugins.unmute")}
+                    {t("attention.plugins.unmutePlugin", { plugin: plugin().name })}
                   </button>
                 </footer>
               )}

@@ -168,7 +168,7 @@ export function renderSidebarPluginNotificationItem(params: {
                       })
                     }
                   >
-                    {t("attention.plugins.open")}
+                    {t("attention.mentions.open")}
                   </a>
                   <button
                     ref={sidebarAttentionFocusRef()}
