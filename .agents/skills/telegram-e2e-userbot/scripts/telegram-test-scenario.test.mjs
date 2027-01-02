@@ -214,7 +214,7 @@ test("scenario provisions a fresh group when the stored group is unusable and re
       result: { status: groupExists && request.chat_id === "-2042" ? "member" : "left" },
     });
   };
-  const release = f.credential.release;
+  const release = f.credential.release.bind(f.credential);
   f.credential.release = async () => {
     assert.equal(groupExists, false, "group must be deleted before releasing its credential");
     events.push("released");
@@ -283,7 +283,7 @@ test("a run-owned forum receives the scenario's topic sends and is deleted befor
         getChatMember: { status: "member" },
       }[new URL(url).pathname.split("/").at(-1)],
     });
-  const release = f.credential.release;
+  const release = f.credential.release.bind(f.credential);
   f.credential.release = async () => {
     assert.equal(forumExists, false, "forum must be deleted before releasing its credential");
     events.push("released");
@@ -345,7 +345,7 @@ test("a DM topic uses the existing lease and restores mode before release despit
       ok: true,
       result: { id: 42, username: "sut_bot", has_topics_enabled: false },
     });
-  const release = f.credential.release;
+  const release = f.credential.release.bind(f.credential);
   f.credential.release = async () => {
     assert.equal(threaded, false);
     events.push("released");
@@ -660,7 +660,7 @@ for (const inaccessible of [true, false]) {
       }
       return await fetch(url, init);
     };
-    const release = f.credential.release;
+    const release = f.credential.release.bind(f.credential);
     f.credential.release = async () => {
       assert.equal(member, false);
       events.push("released");
@@ -967,7 +967,7 @@ test("scenario cancellation aborts a pending request in the real drive path", as
     acquireCredential: async () => f.credential,
     checkCredential: async () => ({ ok: true }),
   });
-  const rejected = run.catch((error) => error);
+  const rejected = assert.rejects(run, /cancelled drive/u);
   try {
     const requestSignal = await requested.promise;
     controller.abort(new Error("cancelled drive"));
@@ -979,7 +979,7 @@ test("scenario cancellation aborts a pending request in the real drive path", as
       true,
       "active drive request must be aborted before lease release",
     );
-    assert.match(String(await rejected), /cancelled drive/u);
+    await rejected;
   } finally {
     response.reject(new Error("test teardown"));
     await rejected;
@@ -1032,7 +1032,7 @@ for (const event of ["caller cancellation", "lease loss"]) {
     const releasing = Promise.withResolvers();
     const finish = Promise.withResolvers();
     const controller = new AbortController();
-    const release = f.credential.release;
+    const release = f.credential.release.bind(f.credential);
     f.credential.release = async () => {
       releasing.resolve();
       await finish.promise;

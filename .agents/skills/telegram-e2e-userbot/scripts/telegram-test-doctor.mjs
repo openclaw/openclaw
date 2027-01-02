@@ -60,8 +60,8 @@ export async function runTelegramTestDoctor({
 export async function checkTelegramTestCredential({
   credential,
   dm = false,
-  chat = "",
-  requireForum = false,
+  chat: selectedTarget = "",
+  requireForum: needsForum = false,
   createForum = false,
   createDmTopic = false,
   fetchImpl = fetch,
@@ -69,7 +69,11 @@ export async function checkTelegramTestCredential({
 }) {
   const scope = currentTelegramRun();
   const lease = scope.health;
-  if (dm && requireForum) throw new Error("Forum-topic proof requires a forum group target.");
+  let chat = selectedTarget;
+  const requireForum = needsForum || createForum;
+  if (dm && requireForum) {
+    throw new Error("Forum-topic proof requires a forum group target.");
+  }
   if (createDmTopic && !dm) {
     throw new Error("DM-topic proof requires --dm.");
   }
@@ -77,7 +81,9 @@ export async function checkTelegramTestCredential({
   const driverEnv = { ...sanitizeChildEnvironment(), ...credential.driverEnv };
   const requiredChat = dm || chat || createForum ? "" : credential.groupId;
   const statusArgs = [USER_DRIVER_PATH, "status", "--json", "--timeout-ms", "25000"];
-  if (requiredChat) statusArgs.push("--require-chat", requiredChat);
+  if (requiredChat) {
+    statusArgs.push("--require-chat", requiredChat);
+  }
   const started = performance.now();
   const diagnostic = {
     phase: "tdlib-status",
@@ -195,7 +201,6 @@ export async function checkTelegramTestCredential({
   if (createForum) {
     // The created forum then passes the same selected-chat readiness below.
     chat = (await prepareTelegramTestForum(credential, { runCommandImpl })).groupId;
-    requireForum = true;
     lease.assertHealthy();
   }
   let selectedChat = chat || credential.groupId;
@@ -210,16 +215,21 @@ export async function checkTelegramTestCredential({
       },
     );
     lease.assertHealthy();
-    if (resolved.status !== 0 || resolved.timedOut)
+    if (resolved.status !== 0 || resolved.timedOut) {
       throw new Error("The leased user could not resolve the selected Telegram chat.");
+    }
     const selected = JSON.parse(resolved.stdout);
-    if (selected.ok !== true) throw new Error("The selected Telegram chat was not resolved.");
+    if (selected.ok !== true) {
+      throw new Error("The selected Telegram chat was not resolved.");
+    }
     selectedChat = selected.chatId;
-    if (requireForum && selected.isForum !== true)
+    if (requireForum && selected.isForum !== true) {
       throw new Error("The selected Telegram chat is not a forum.");
+    }
     if (selected.type["@type"] === "chatTypePrivate") {
-      if (String(selected.type.user_id) !== credential.sutBotId)
+      if (String(selected.type.user_id) !== credential.sutBotId) {
         throw new Error("The selected private Telegram chat is not the leased SUT.");
+      }
       credential.chatTarget = {
         kind: "dm",
         recorderSelector: selectedChat,
@@ -241,20 +251,24 @@ export async function checkTelegramTestCredential({
       ({ response: chatResponse, payload: selected } = await requestBot("getChat", {
         chat_id: selectedChat,
       }));
-      if (!chatResponse.ok || selected.ok !== true)
+      if (!chatResponse.ok || selected.ok !== true) {
         throw new Error("The selected Telegram group remains unavailable after membership repair.");
+      }
     } else if (chat || selected.error_code !== 400) {
       throw new Error(
         "The selected Telegram group is unavailable; preserve its requested target and repair access.",
       );
     } else {
-      if (requireForum) throw new Error("Select a prepared forum target before forum-topic proof.");
+      if (requireForum) {
+        throw new Error("Select a prepared forum target before forum-topic proof.");
+      }
       await prepareTelegramTestGroup(credential, { runCommandImpl });
     }
   }
   if (selected.ok === true) {
-    if (requireForum && selected.result.is_forum !== true)
+    if (requireForum && selected.result.is_forum !== true) {
       throw new Error("The selected Telegram chat is not a forum.");
+    }
     if (!["group", "supergroup"].includes(selected.result.type)) {
       throw new Error(
         "The selected Telegram chat is not a group; use --dm for the SUT direct chat.",
@@ -329,15 +343,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   ) {
     throw new Error("Usage: telegram-test-doctor.mjs [--dm | --chat <selected-group>]");
   }
+  const reportFailure = (error) => {
+    console.error(
+      JSON.stringify({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    process.exitCode ||= 1;
+  };
   runTelegramCli((signal) => runTelegramTestDoctor({ signal, dm: mode !== "--chat", chat }))
     .then((result) => console.log(JSON.stringify(result)))
-    .catch((error) => {
-      console.error(
-        JSON.stringify({
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      process.exitCode ||= 1;
-    });
+    .catch(reportFailure);
 }

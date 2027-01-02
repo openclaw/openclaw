@@ -36,12 +36,13 @@ async function ownTelegramFixture(
             whenUnhealthy: credential.whenLeaseUnhealthy,
           },
         });
-        if (evidence.cleanup.ok !== true)
+        if (evidence.cleanup.ok !== true) {
           throw new Error(
             [`Telegram ${kind} cleanup was not confirmed.`, evidence.cleanup.error]
               .filter(Boolean)
               .join(" "),
           );
+        }
       } catch (error) {
         evidence.cleanup = { ...evidence.cleanup, status: "failed", error: error.message };
         if (kind === "forum" && credential.driverEnv.TELEGRAM_USER_DRIVER_STATE_DIR) {

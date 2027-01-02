@@ -4,28 +4,27 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseRecorderReady, readScenarioFile, resolveChatTarget } from "./scenario.mjs";
-import { USER_DRIVER_PATH } from "./telegram-runtime.mjs";
-import { startTelegramTestApiProxy, telegramTestApiPath } from "./telegram-test-api-proxy.mjs";
-import { acquireTelegramTestCredential } from "./telegram-test-credential.mjs";
-
-const SKILL_DIR = dirname(dirname(USER_DRIVER_PATH));
-const TELEGRAM_API_IGNORE_ABORT_PRELOAD_PATH = resolve(
-  SKILL_DIR,
-  "scripts/telegram-api-ignore-abort-preload.mjs",
-);
-const FOLLOWUP_DRAIN_CONTROL_PRELOAD_PATH = resolve(
-  SKILL_DIR,
-  "scripts/followup-drain-control-preload.mjs",
-);
 import {
   currentTelegramRun,
   withTelegramRun,
   runTelegramCli,
   fetchWithLease,
 } from "./telegram-run-scope.mjs";
+import { USER_DRIVER_PATH } from "./telegram-runtime.mjs";
+import { startTelegramTestApiProxy, telegramTestApiPath } from "./telegram-test-api-proxy.mjs";
+import { acquireTelegramTestCredential } from "./telegram-test-credential.mjs";
+
+const SKILL_DIR = path.dirname(path.dirname(USER_DRIVER_PATH));
+const TELEGRAM_API_IGNORE_ABORT_PRELOAD_PATH = path.resolve(
+  SKILL_DIR,
+  "scripts/telegram-api-ignore-abort-preload.mjs",
+);
+const FOLLOWUP_DRAIN_CONTROL_PRELOAD_PATH = path.resolve(
+  SKILL_DIR,
+  "scripts/followup-drain-control-preload.mjs",
+);
 const CHILD_ENV_DENIED_PREFIXES = [
   "BWS_",
   "CLAWSWEEPER_",
@@ -144,39 +143,55 @@ function parseArgs(argv) {
     if (arg === "--text") {
       args.text = value(arg);
       args.textProvided = true;
-    } else if (arg === "--photo") args.photos.push(value(arg));
-    else if (arg === "--caption") args.caption = value(arg);
-    else if (arg === "--expect") {
+    } else if (arg === "--photo") {
+      args.photos.push(value(arg));
+    } else if (arg === "--caption") {
+      args.caption = value(arg);
+    } else if (arg === "--expect") {
       args.expectPassed = true;
       args.expect.push(value(arg));
-    } else if (arg === "--timeout-ms") args.timeoutMs = Number(value(arg));
-    else if (arg === "--gateway-port") args.gatewayPort = Number(value(arg));
-    else if (arg === "--mock-port") args.mockPort = Number(value(arg));
-    else if (arg === "--backend") {
+    } else if (arg === "--timeout-ms") {
+      args.timeoutMs = Number(value(arg));
+    } else if (arg === "--gateway-port") {
+      args.gatewayPort = Number(value(arg));
+    } else if (arg === "--mock-port") {
+      args.mockPort = Number(value(arg));
+    } else if (arg === "--backend") {
       const backend = value(arg).trim();
       if (!["mock", "qa-mock", "claude-cli"].includes(backend)) {
         throw new Error(`--backend takes "mock", "qa-mock", "claude-cli", got "${backend}".`);
       }
       args.backend = backend;
-    } else if (arg === "--any-sut-reply") args.anySutReply = true;
-    else if (arg === "--output") args.output = value(arg);
+    } else if (arg === "--any-sut-reply") {
+      args.anySutReply = true;
+    } else if (arg === "--output") {
+      args.output = value(arg);
+    }
     // Recording mode captures evidence for agent inspection. It does not turn
     // Telegram observations into a test verdict.
-    else if (arg === "--record") args.record = value(arg);
-    else if (arg === "--expect-edit" || arg === "--expect-delete") {
+    else if (arg === "--record") {
+      args.record = value(arg);
+    } else if (arg === "--expect-edit" || arg === "--expect-delete") {
       throw new Error(
         `${arg} was removed; record the live timeline and inspect the captured event.`,
       );
-    } else if (arg === "--chat") args.chat = value(arg);
-    else if (arg === "--dm") args.dm = true;
-    else if (arg === "--create-forum") args.createForum = true;
-    else if (arg === "--create-dm-topic") {
+    } else if (arg === "--chat") {
+      args.chat = value(arg);
+    } else if (arg === "--dm") {
+      args.dm = true;
+    } else if (arg === "--create-forum") {
+      args.createForum = true;
+    } else if (arg === "--create-dm-topic") {
       args.createDmTopic = true;
-    } else if (arg === "--pre-send") args.preSend.push(value(arg));
-    else if (arg === "--scenario") args.scenarioPath = value(arg);
-    else if (arg === "--source-gateway") args.sourceGateway = true;
-    else if (arg === "--dual-stack-api") args.dualStackApi = true;
-    else if (arg === "--gateway-ready-timeout-ms") {
+    } else if (arg === "--pre-send") {
+      args.preSend.push(value(arg));
+    } else if (arg === "--scenario") {
+      args.scenarioPath = value(arg);
+    } else if (arg === "--source-gateway") {
+      args.sourceGateway = true;
+    } else if (arg === "--dual-stack-api") {
+      args.dualStackApi = true;
+    } else if (arg === "--gateway-ready-timeout-ms") {
       const ms = Number(value(arg));
       if (!Number.isInteger(ms) || ms <= 0) {
         throw new Error("--gateway-ready-timeout-ms takes a positive integer.");
@@ -203,7 +218,9 @@ function parseArgs(argv) {
   if (args.photos.length && args.textProvided && args.caption) {
     throw new Error("Use --text or --caption as the photo caption, not both.");
   }
-  if (args.photos.length && args.textProvided) args.caption = args.text;
+  if (args.photos.length && args.textProvided) {
+    args.caption = args.text;
+  }
   if (args.photos.length && !args.record) {
     throw new Error(
       "Photo turns require recording; use --record and inspect the captured timeline.",
@@ -218,7 +235,7 @@ function parseArgs(argv) {
     if (args.textProvided || args.photos.length) {
       throw new Error("Use --scenario instead of --text/--photo for the driven turn.");
     }
-    args.scenario = readScenarioFile(resolve(args.scenarioPath));
+    args.scenario = readScenarioFile(path.resolve(args.scenarioPath));
     if (!args.dm && args.scenario.actions.some((action) => action.type === "forwardBurst")) {
       throw new Error("Scenario forwardBurst actions require --dm.");
     }
@@ -239,7 +256,9 @@ function parseArgs(argv) {
       throw new Error("--create-dm-topic sends every scenario message to its created topic.");
     }
   }
-  if (!args.expectPassed) args.expect.push("OPENCLAW_E2E_OK");
+  if (!args.expectPassed) {
+    args.expect.push("OPENCLAW_E2E_OK");
+  }
   return args;
 }
 
@@ -320,7 +339,9 @@ function isPlainObject(value) {
 }
 
 function mergeConfig(base, patch) {
-  if (!isPlainObject(base) || !isPlainObject(patch)) return patch;
+  if (!isPlainObject(base) || !isPlainObject(patch)) {
+    return patch;
+  }
   const merged = { ...base };
   for (const [key, value] of Object.entries(patch)) {
     if (value === null) {
@@ -336,14 +357,18 @@ function mergeConfig(base, patch) {
 
 function readConfigPatch(name) {
   const value = process.env[name];
-  if (!value) return {};
+  if (!value) {
+    return {};
+  }
   const patch = JSON.parse(value);
-  if (!isPlainObject(patch)) throw new Error(`${name} must be a JSON object.`);
+  if (!isPlainObject(patch)) {
+    throw new Error(`${name} must be a JSON object.`);
+  }
   return patch;
 }
 
 function writePrivateJson(pathname, data) {
-  fs.mkdirSync(dirname(pathname), { recursive: true });
+  fs.mkdirSync(path.dirname(pathname), { recursive: true });
   fs.writeFileSync(pathname, `${JSON.stringify(data, null, 2)}\n`);
   fs.chmodSync(pathname, 0o600);
 }
@@ -376,7 +401,9 @@ async function readTester(driverEnv, repoRoot) {
       env: driverEnv,
       timeoutMs: 30_000,
     });
-    if (result.status === 0) break;
+    if (result.status === 0) {
+      break;
+    }
     if (attempt < 3) {
       // A restored TDLib archive reported unauthorized once, then became ready
       // 1.2s later (observed 2026-08). Bound this restore-only startup race.
@@ -541,7 +568,7 @@ export async function requestTelegramTestApi(token, method, body, lease, fetchIm
   );
 }
 
-async function telegram(token, method, body = {}, lease, fetchImpl = fetch) {
+async function telegram(token, method, body, lease, fetchImpl = fetch) {
   const { response, payload } = await requestTelegramTestApi(token, method, body, lease, fetchImpl);
   lease.assertHealthy();
   if (!response.ok || !payload.ok) {
@@ -640,7 +667,9 @@ export async function runCommand(command, args, options) {
   const completion = new Promise((resolveRun) => {
     let settled = false;
     const finish = (status) => {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
       settled = true;
       resolveRun({ status: child.spawnError ? null : status, stdout, stderr, timedOut: false });
     };
@@ -670,7 +699,9 @@ export async function runCommand(command, args, options) {
     await currentTelegramRun().stopConsumers();
     throw error;
   } finally {
-    if (timeout) clearTimeout(timeout);
+    if (timeout) {
+      clearTimeout(timeout);
+    }
   }
 
   if (outcome.type === "timeout") {
@@ -694,7 +725,9 @@ async function runCronScenarioAction({
   let runResult;
   let cronError;
   try {
-    if (isStopped()) throw new Error("Cron scenario cancelled after lease loss.");
+    if (isStopped()) {
+      throw new Error("Cron scenario cancelled after lease loss.");
+    }
     assertActionsActive();
     const added = await runCommand(
       "pnpm",
@@ -725,8 +758,12 @@ async function runCronScenarioAction({
       throw new Error(added.stderr || added.stdout || "cron add failed");
     }
     jobId = JSON.parse(added.stdout).id;
-    if (typeof jobId !== "string" || !jobId) throw new Error("cron add returned no id");
-    if (isStopped()) throw new Error("Cron scenario cancelled after lease loss.");
+    if (typeof jobId !== "string" || !jobId) {
+      throw new Error("cron add returned no id");
+    }
+    if (isStopped()) {
+      throw new Error("Cron scenario cancelled after lease loss.");
+    }
     assertActionsActive();
     const run = await runCommand(
       "pnpm",
@@ -738,7 +775,7 @@ async function runCronScenarioAction({
     }
     runResult = JSON.parse(run.stdout);
   } catch (error) {
-    cronError = error;
+    cronError = error instanceof Error ? error : new Error(String(error));
   } finally {
     if (jobId && !isStopped()) {
       const removed = await runCommand("pnpm", ["openclaw", "cron", "rm", jobId, "--json"], {
@@ -750,7 +787,9 @@ async function runCronScenarioAction({
       }
     }
   }
-  if (cronError) throw cronError;
+  if (cronError) {
+    throw cronError;
+  }
   return {
     jobId,
     runId: typeof runResult?.runId === "string" ? runResult.runId : null,
@@ -772,8 +811,11 @@ function waitForOutput(child, pattern, label, timeoutMs) {
       child.stderr.off("data", onData);
       child.off("error", failed);
       child.off("exit", exited);
-      if (error) reject(error);
-      else resolve(output);
+      if (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      } else {
+        resolve(output);
+      }
     };
     const aborted = () => finish(scope.signal.reason);
     const failed = (error) => finish(error);
@@ -781,7 +823,9 @@ function waitForOutput(child, pattern, label, timeoutMs) {
       finish(new Error(`${label} exited before ready with code ${code}\n${output.slice(-4000)}`));
     const onData = (chunk) => {
       output += chunk;
-      if (pattern.test(output)) finish();
+      if (pattern.test(output)) {
+        finish();
+      }
     };
     const timer = setTimeout(
       () =>
@@ -801,7 +845,9 @@ function waitForOutput(child, pattern, label, timeoutMs) {
 async function waitForGatewayReady(child, port, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (child.spawnError) throw child.spawnError;
+    if (child.spawnError) {
+      throw child.spawnError;
+    }
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
         `gateway exited before ready: ${child.signalCode ?? child.exitCode}\n${child.output}`,
@@ -815,9 +861,11 @@ async function waitForGatewayReady(child, port, timeoutMs) {
         },
         currentTelegramRun().health,
         fetch,
-        (response) => response.arrayBuffer(),
+        (reply) => reply.arrayBuffer(),
       );
-      if (response.ok) return;
+      if (response.ok) {
+        return;
+      }
     } catch {
       // Startup owns the port but has not reached RPC readiness yet.
     }
@@ -827,8 +875,9 @@ async function waitForGatewayReady(child, port, timeoutMs) {
 }
 
 function waitForExit(child, timeoutMs) {
-  if (!child || child.spawnError || child.exitCode !== null || child.signalCode !== null)
+  if (!child || child.spawnError || child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve(true);
+  }
   return new Promise((resolveWait) => {
     const timeout = setTimeout(() => finish(false), timeoutMs);
     const finish = (exited) => {
@@ -842,12 +891,16 @@ function waitForExit(child, timeoutMs) {
 }
 
 function processGroupState(child) {
-  if (!child.pid) return "gone";
+  if (!child.pid) {
+    return "gone";
+  }
   try {
     process.kill(-child.pid, 0);
     return "alive";
   } catch (error) {
-    if (error.code === "ESRCH") return "gone";
+    if (error.code === "ESRCH") {
+      return "gone";
+    }
     // macOS can report EPERM while an exiting group awaits reap. Keep waiting
     // for ESRCH; EPERM never confirms cleanup, and setuid ps cannot run confined.
     if (error.code === "EPERM") {
@@ -861,7 +914,9 @@ export function watchChildCompletion(child) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (outcome) => {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
       settled = true;
       resolve(outcome);
     };
@@ -882,7 +937,7 @@ function waitForProcessGroupExit(child, timeoutMs, acceptedTimeoutMs = timeoutMs
       try {
         state = processGroupState(child);
       } catch (error) {
-        reject(error);
+        reject(error instanceof Error ? error : new Error(String(error)));
         return;
       }
       if (state === "gone") {
@@ -918,27 +973,34 @@ async function stopChild(child, graceMs) {
 const KILLED_GROUP_EXIT_MS = 300_000;
 
 async function stopChildProcess(child, graceMs = 5_000) {
-  if (!child) return;
+  if (!child) {
+    return;
+  }
   signalChild(child, "SIGTERM");
   const [childExited, groupExited] = await Promise.all([
     waitForExit(child, graceMs),
     waitForProcessGroupExit(child, graceMs),
   ]);
-  if (childExited && groupExited) return;
+  if (childExited && groupExited) {
+    return;
+  }
   signalChild(child, "SIGKILL");
   // A group that only ever answers EPERM cannot be confirmed: fail closed quickly.
   // A gone group means the child was reaped, so its exit wait returns at once.
   if (
     !(await waitForProcessGroupExit(child, 2_000, KILLED_GROUP_EXIT_MS)) ||
     !(await waitForExit(child, 2_000))
-  )
+  ) {
     throw new Error(`Telegram process group did not stop: ${child.pid}`);
+  }
 }
 
 async function waitForRecorderReady(pathname, child, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (child.spawnError) throw child.spawnError;
+    if (child.spawnError) {
+      throw child.spawnError;
+    }
     if (fs.existsSync(pathname)) {
       return parseRecorderReady(JSON.parse(fs.readFileSync(pathname, "utf8")));
     }
@@ -955,7 +1017,9 @@ async function waitForRecorderReady(pathname, child, timeoutMs = 30_000) {
 async function waitForScenarioOffset(startedAt, atMs, isStopped) {
   while (!isStopped()) {
     const remaining = atMs - (Date.now() - startedAt);
-    if (remaining <= 0) return true;
+    if (remaining <= 0) {
+      return true;
+    }
     await currentTelegramRun().sleep(Math.min(remaining, 50));
   }
   return false;
@@ -974,7 +1038,7 @@ async function sampleGatewayHealth(port, health, startedAt, isStopped) {
         },
         currentTelegramRun().health,
         fetch,
-        (response) => response.arrayBuffer(),
+        (reply) => reply.arrayBuffer(),
       );
       samples.push({
         elapsedMs: beganAt - startedAt,
@@ -1046,7 +1110,9 @@ export async function runTelegramTestScenario({
           credential.testForum?.setup.forumTopicId ?? credential.testDmTopic?.setup.forumTopicId;
         if (forumTopicId) {
           for (const action of args.scenario.actions) {
-            if (action.type === "send") action.forumTopicId = forumTopicId;
+            if (action.type === "send") {
+              action.forumTopicId = forumTopicId;
+            }
           }
         }
         const result = await driveScenario(args, repoRoot, credential, {
@@ -1060,19 +1126,19 @@ export async function runTelegramTestScenario({
   } finally {
     if (args?.output && credential?.readinessDiagnostic) {
       writePrivateJson(
-        path.join(dirname(resolve(args.output)), "readiness.json"),
+        path.join(path.dirname(path.resolve(args.output)), "readiness.json"),
         credential.readinessDiagnostic,
       );
     }
     if (args?.output && credential?.testGroup) {
-      const evidenceDir = dirname(resolve(args.output));
+      const evidenceDir = path.dirname(path.resolve(args.output));
       fs.mkdirSync(evidenceDir, { recursive: true });
       writePrivateJson(path.join(evidenceDir, "test-group.json"), credential.testGroup);
     }
     for (const fixtureKey of ["testForum", "testDmTopic"]) {
       if (args?.output && credential?.[fixtureKey]) {
         // Release has run: preserve both creation and restoration evidence.
-        const summaryPath = resolve(args.output);
+        const summaryPath = path.resolve(args.output);
         writePrivateJson(summaryPath, {
           ...readJson(summaryPath),
           [fixtureKey]: credential[fixtureKey],
@@ -1115,8 +1181,10 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
   const sut = await sutIdentity(creds, lease);
   const drained = await drainSutUpdates(creds.sutToken, lease);
   let selectedChatTarget = creds.chatTarget;
-  const evidenceDir = args.output ? dirname(resolve(args.output)) : "";
-  if (evidenceDir) fs.mkdirSync(evidenceDir, { recursive: true });
+  const evidenceDir = args.output ? path.dirname(path.resolve(args.output)) : "";
+  if (evidenceDir) {
+    fs.mkdirSync(evidenceDir, { recursive: true });
+  }
   const temp = writeConfig({
     ...creds,
     testerId: tester.id,
@@ -1134,7 +1202,9 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
   const requestLog = evidenceDir
     ? path.join(evidenceDir, "mock-openai-requests.ndjson")
     : path.join(temp.root, "mock-openai-requests.ndjson");
-  const outputPath = args.output ? resolve(args.output) : path.join(temp.root, "probe-result.json");
+  const outputPath = args.output
+    ? path.resolve(args.output)
+    : path.join(temp.root, "probe-result.json");
   const normalizedScenarioPath = args.scenario ? path.join(temp.root, "scenario.json") : "";
   const scenarioBarrierDir = args.scenario ? path.join(temp.root, "scenario-barriers") : "";
   const followupControlCommandPath = path.join(temp.root, "followup-control-command.json");
@@ -1321,7 +1391,9 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
         );
       } else if (args.photos.length) {
         probeArgs.push("--send-caption", args.caption);
-        for (const photo of args.photos) probeArgs.push("--send-photo", photo);
+        for (const photo of args.photos) {
+          probeArgs.push("--send-photo", photo);
+        }
       } else {
         probeArgs.push("--send", args.text);
       }
@@ -1345,8 +1417,12 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
     }
     probeArgs.push("--chat", selectedChatTarget.recorderSelector);
     if (!recording) {
-      for (const value of args.expect) probeArgs.push("--expect", value);
-      if (args.anySutReply) probeArgs.push("--any-sut-reply");
+      for (const value of args.expect) {
+        probeArgs.push("--expect", value);
+      }
+      if (args.anySutReply) {
+        probeArgs.push("--any-sut-reply");
+      }
     }
     const probe = ownChild(
       spawn(process.execPath, probeArgs, {
@@ -1368,7 +1444,9 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
       recorderStderr = `${recorderStderr}${chunk}`.slice(-64_000);
     });
     const persistRecorderLogs = () => {
-      if (!evidenceDir) return;
+      if (!evidenceDir) {
+        return;
+      }
       fs.writeFileSync(path.join(evidenceDir, "recorder.stdout.log"), recorderStdout, {
         mode: 0o600,
       });
@@ -1457,7 +1535,9 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
           }
           const beganAt = Date.now();
           leaseHealth.assertHealthy();
-          if (scenarioActionsStopped()) break;
+          if (scenarioActionsStopped()) {
+            break;
+          }
           if (action.type === "cron") {
             const actionRecord = {
               type: action.type,
@@ -1466,6 +1546,11 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
               status: "running",
             };
             gatewayActions.push(actionRecord);
+            const recordFailure = (error) => {
+              actionRecord.durationMs = Date.now() - beganAt;
+              actionRecord.status = "failed";
+              actionRecord.error = error instanceof Error ? error.message : String(error);
+            };
             backgroundActions.push(
               currentTelegramRun().trackTask(
                 runCronScenarioAction({
@@ -1476,18 +1561,11 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
                   bestEffort: action.bestEffort,
                   isStopped: () => controlsStopped,
                   assertActionsActive: assertScenarioActionsActive,
-                }).then(
-                  (result) => {
-                    Object.assign(actionRecord, result);
-                    actionRecord.durationMs = Date.now() - beganAt;
-                    actionRecord.status = "completed";
-                  },
-                  (error) => {
-                    actionRecord.durationMs = Date.now() - beganAt;
-                    actionRecord.status = "failed";
-                    actionRecord.error = error instanceof Error ? error.message : String(error);
-                  },
-                ),
+                }).then((result) => {
+                  Object.assign(actionRecord, result);
+                  actionRecord.durationMs = Date.now() - beganAt;
+                  actionRecord.status = "completed";
+                }, recordFailure),
               ),
             );
             continue;
@@ -1497,7 +1575,9 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
             let followupControl;
             if (action.type === "restartGateway") {
               await stopChild(gateway, action.graceMs);
-              if (controlsStopped) throw new Error("Gateway restart cancelled after lease loss.");
+              if (controlsStopped) {
+                throw new Error("Gateway restart cancelled after lease loss.");
+              }
               leaseHealth.assertHealthy();
               gateway = await startGateway();
               markScenarioBarrier(scenarioBarrierDir, index);
@@ -1607,7 +1687,9 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
         )
       : Promise.resolve([]);
     const probeOutcome = await currentTelegramRun().wait(probeCompletion);
-    if (probeOutcome.type === "spawn-error") throw probeOutcome.error;
+    if (probeOutcome.type === "spawn-error") {
+      throw probeOutcome.error;
+    }
     const code = probeOutcome.code;
     await stopChild(probe);
     persistRecorderLogs();
@@ -1676,7 +1758,7 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  runTelegramCli(main).catch((error) => {
+  const reportFailure = (error) => {
     // An AggregateError carries the run failure and the cleanup failure; both are needed to diagnose.
     const describe = (value) =>
       value instanceof AggregateError
@@ -1686,5 +1768,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           : String(value);
     console.error(describe(error));
     process.exitCode ||= 1;
-  });
+  };
+  runTelegramCli(main).catch(reportFailure);
 }

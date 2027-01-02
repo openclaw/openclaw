@@ -742,7 +742,7 @@ test("a stopped fixture write stays outside the retained driver directory", asyn
   };
   await assert.rejects(f.run("prepare"), /runtime|EEXIST|ENOTDIR/u);
   assert.equal(f.read().status, "creating");
-  assert.deepEqual(readdirSync(f.state).sort(), ["config.local.json", "owned-test-group.json"]);
+  assert.deepEqual(readdirSync(f.state).toSorted(), ["config.local.json", "owned-test-group.json"]);
 });
 
 test("a stale cleanup cannot overwrite a newer receipt", async (t) => {
@@ -874,12 +874,12 @@ test("interrupted binding operations cannot be replayed or treated as successful
     f.actions[op] = () => {
       throw new Error("sensitive driver message");
     };
-    const created = await f.run("prepare");
+    const prepared = await f.run("prepare");
     if (op === "deleteChat") {
-      Object.assign(f.spec, created);
+      Object.assign(f.spec, prepared);
       assert.equal((await f.run("cleanup")).ok, false);
     } else {
-      assert.equal(created.ok, false);
+      assert.equal(prepared.ok, false);
     }
     assert.equal(f.read().pending, op);
     assert.equal(

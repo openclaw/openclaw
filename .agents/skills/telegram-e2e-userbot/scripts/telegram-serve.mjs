@@ -87,7 +87,8 @@ async function select(chats, request, id, testerId) {
   return chats.get(id);
 }
 
-async function snapshot(state, message, request, users) {
+async function snapshot(state, input, request, users) {
+  let message = input;
   const rich = message.content?._ === "messageRichMessage" && message.content.message;
   if (rich && !rich.is_full) {
     const full = await request({
@@ -124,7 +125,7 @@ async function snapshot(state, message, request, users) {
 async function observe({ chats, users, request }, update) {
   const state = chats.get(update.message?.chat_id ?? update.chat_id);
   if (!state) {
-    return;
+    return undefined;
   }
   if (update._ === "updateDeleteMessages") {
     if (update.is_permanent && !update.from_cache) {
@@ -132,12 +133,12 @@ async function observe({ chats, users, request }, update) {
         state.messages.delete(id);
       }
     }
-    return;
+    return undefined;
   }
   const edit = update._ === "updateMessageContent";
   const original = edit ? state.messages.get(update.message_id) : update.message;
   if (!original || original.sending_state) {
-    return;
+    return undefined;
   }
   const message = edit ? { ...original, content: update.new_content } : original;
   try {
@@ -153,6 +154,7 @@ async function observe({ chats, users, request }, update) {
       throw error;
     }
     state.messages.delete(message.id);
+    return undefined;
   }
 }
 

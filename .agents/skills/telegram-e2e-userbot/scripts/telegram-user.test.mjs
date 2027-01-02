@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { runTelegramUserCommand } from "./telegram-user-command.mjs";
 import { resolveTelegramChat, telegramRequest, telegramStatus } from "./telegram-user.mjs";
 
@@ -800,11 +800,12 @@ function burst(t, fault) {
     forwarded.push(request.message_ids);
     return {
       _: "messages",
-      messages: [51, 52].map((id) => ({
-        ...delivered(id, "", 43, null),
-        is_outgoing: true,
-        forward_info: { _: "messageForwardInfo" },
-      })),
+      messages: [51, 52].map((id) =>
+        Object.assign(delivered(id, "", 43, null), {
+          is_outgoing: true,
+          forward_info: { _: "messageForwardInfo" },
+        }),
+      ),
     };
   };
   const run = (...args) =>
@@ -860,7 +861,7 @@ function burst(t, fault) {
           assert.equal(init.body.get("disable_notification"), "true");
           assert.equal(await init.body.get("photo").text(), "test bytes");
           if (fault === "network") {
-            throw new Error("failed " + url);
+            throw new Error("failed " + String(url));
           }
           for (const [id, unique_id] of [
             [38, "old"],
@@ -941,7 +942,7 @@ function liveDriver(t) {
     emit({ _: "updateMessageSendSucceeded", old_message_id: 7, message });
     return { ...message, id: 7, sending_state: { _: "messageSendingStatePending" } };
   });
-  const invoke = f.client.invoke;
+  const invoke = f.client.invoke.bind(f.client);
   const seen = new Set();
   const handle = {
     getMessage: (q) => ({
@@ -1152,7 +1153,7 @@ test("serve hydrates complete rich messages in order and isolates edits by nativ
   };
   f.emit({ _: "updateNewMessage", message: { ...original, chat_id: -999 } });
   f.emit({ _: "updateNewMessage", message: original });
-  await new Promise((resolve) => setImmediate(resolve));
+  await setImmediate();
   f.input.end();
   await running;
   const updates = f.rows.slice(1).map((item) => item.update);

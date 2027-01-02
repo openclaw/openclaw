@@ -280,7 +280,7 @@ async function reconcileMembership(ctx) {
   }
   if (absent) {
     save({ status: "membership-removed", removal: false });
-    return;
+    return undefined;
   }
   save({ status: "membership-added", additionReadback: toTdJson(live) });
   return call;
@@ -606,7 +606,7 @@ async function setMode({ request, env, signal, username, enabled }) {
   } catch (error) {
     signal.throwIfAborted();
     const reason = error.stderr?.split("\n").findLast((line) => line.startsWith("BotFather "));
-    throw new Error(reason || "BotFather Threaded Mode action failed");
+    throw new Error(reason || "BotFather Threaded Mode action failed", { cause: error });
   } finally {
     rmSync(file, { force: true });
   }

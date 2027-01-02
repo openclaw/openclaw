@@ -109,7 +109,7 @@ test("doctor revocation after getMe prevents later Bot API calls and releases", 
 
 for (const [name, result, missingGroup = false] of [
   ["unrestorable configured group", failure(1, "[credential_state_missing_group]"), true],
-  ["launcher failure", failure(null, "spawn uv ENOENT")],
+  ["launcher failure", failure(null, "spawn node ENOENT")],
   ["timeout", failure(1, "", true)],
   ["unrelated TDLib failure", failure(1, "Timed out waiting for getMe")],
 ]) {
@@ -125,7 +125,7 @@ for (const [name, result, missingGroup = false] of [
         if (missingGroup) {
           assert.match(error.message, /Disable and republish this credential/u);
         } else {
-          assert.match(error.message, /Check the existing uv launcher and TDLib runtime/u);
+          assert.match(error.message, /Check Node and the prepared TDLib runtime/u);
         }
         return true;
       },
