@@ -244,6 +244,7 @@ describe("session event target custody", () => {
     "queued",
     "queued-stop",
     "direct",
+    "direct-mixed-write",
     "queued-write",
     "direct-preparation",
     "queued-preparation",
@@ -253,6 +254,7 @@ describe("session event target custody", () => {
       const target = await captureTarget("main", sessionKey, { env });
       const cause = new Error("task delivery failed after model completion");
       const preparation = mode.endsWith("-preparation");
+      const mixedWrite = mode === "direct-mixed-write";
       const queued = mode === "queued" || mode === "queued-stop";
       const stopped = mode === "queued-stop";
       using transform = preparation
@@ -273,14 +275,21 @@ describe("session event target custody", () => {
       const siblingRelease = createDeferred();
       let hookSettled = false;
       const deliver = Object.assign(
-        vi.fn(async (_batch: QueuedFollowupReplyBatch) => {
-          if (preparation) {
-            siblingStarted.resolve();
-            await siblingRelease.promise;
-          } else if (!queued) {
-            throw cause;
-          }
-        }),
+        vi.fn(
+          async (
+            _batch: QueuedFollowupReplyBatch,
+            reportDelivery?: (receipt: { visibleReplySent: boolean }) => void,
+          ) => {
+            if (mixedWrite) {
+              reportDelivery?.({ visibleReplySent: true });
+            } else if (preparation) {
+              siblingStarted.resolve();
+              await siblingRelease.promise;
+            } else if (!queued) {
+              throw cause;
+            }
+          },
+        ),
         { ownsCompletion: (channel: string | undefined) => channel === route.channel },
       );
       dispatch.mockImplementationOnce(async ({ replyOptions, dispatcherOptions }) => {
@@ -328,6 +337,9 @@ describe("session event target custody", () => {
                   async () => {
                     siblingStarted.resolve();
                     await siblingRelease.promise;
+                    if (mixedWrite) {
+                      throw cause;
+                    }
                   },
                   { ownsCompletion: deliver.ownsCompletion },
                 ),
@@ -360,9 +372,13 @@ describe("session event target custody", () => {
           } else {
             const payloads = preparation
               ? [{ text: "retained answer" }, { text: "failed answer" }]
-              : [];
+              : mixedWrite
+                ? [{ text: "accepted answer" }]
+                : [];
             const direct =
-              mode === "direct-preparation" ? createReplyDispatcher(dispatcherOptions) : undefined;
+              mode === "direct-preparation" || mixedWrite
+                ? createReplyDispatcher(dispatcherOptions)
+                : undefined;
             if (direct) {
               for (const payload of payloads) {
                 direct.sendFinalReply(payload);
@@ -415,6 +431,16 @@ describe("session event target custody", () => {
           status: "failed",
           error: expect.stringContaining(cause.message),
         });
+      }
+      if (mixedWrite) {
+        expect(outcome).toMatchObject({ answered: true, delivered: true });
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            completion: { kind: "completed" },
+            payloads: [expect.objectContaining({ text: "accepted answer" })],
+          }),
+          expect.any(Function),
+        );
       }
       if (queued || preparation) {
         expect(deliver).toHaveBeenCalledTimes(1);

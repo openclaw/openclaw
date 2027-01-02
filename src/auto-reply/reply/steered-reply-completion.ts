@@ -213,9 +213,20 @@ export function captureSteeredReplyPayloads(
     if (state?.retained) {
       return pending;
     }
-    const finalization = waitForSteeredDeliveries(
-      sources.map((source) => source.delivered.promise),
-    ).then((delivered) => ({ visibleReplySent: delivered.every(Boolean) }));
+    const finalization = Promise.allSettled(sources.map((source) => source.delivered.promise)).then(
+      (results) => {
+        const visibleReplySent = results.some(
+          (result) => result.status === "fulfilled" && result.value,
+        );
+        if (!visibleReplySent) {
+          const failure = results.find((result) => result.status === "rejected");
+          if (failure?.status === "rejected") {
+            throw failure.reason;
+          }
+        }
+        return { visibleReplySent };
+      },
+    );
     void finalization.catch(() => {});
     return { visibleReplySent: false, finalization };
   };
