@@ -85,10 +85,10 @@ async function withTurn<T>(
   }) => Promise<T>,
   turnKind: "visible" | "queued_followup" = "visible",
   stampRequester = true,
-  overrides: Partial<
+  overrides: { spawnedBy?: string } & Partial<
     Pick<
       Parameters<typeof withPreparedEmbeddedRunToolAuthority>[1],
-      "gatewayUiCommandTarget" | "inputProvenance" | "spawnedBy" | "scheduledToolPolicy"
+      "gatewayUiCommandTarget" | "inputProvenance" | "scheduledToolPolicy"
     >
   > = {},
 ) {

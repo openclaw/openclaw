@@ -11,6 +11,7 @@ import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
+import { buildRequesterConnectCatalog } from "../../agent-bundle-mcp-requester-connect.js";
 import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
@@ -23,7 +24,11 @@ import {
 import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
-import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import {
+  createClientToolDefinition,
+  createMcpStubTool,
+  createStubTool,
+} from "../../test-helpers/agent-tool-stubs.js";
 import { delegatedWorker } from "../../test-helpers/delegated-worker.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
@@ -629,19 +634,16 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     ["a turn limited to one tool", ["server__read"], [], ["server__read"]],
     ["a taken name", undefined, ["server__connect"], ["server__read", "server__connect-2"]],
   ])("keeps sign-in for the next turn within %s", async (_case, allow, core, expected) => {
-    const read = createStubTool("server__read");
-    const mcp = { serverName: "server", safeServerName: "server", toolName: "read" };
-    setPluginToolMeta(read, { pluginId: "bundle-mcp", optional: false, mcp });
     const input = createInput([], core.map(createStubTool));
     if (allow) {
       setAllow(input, allow);
     }
-    mockMcp([read]);
+    mockMcp([createMcpStubTool("server", "read")]);
     mocks.acquireSessionMcpRuntime.mockResolvedValue({
       runtime: {
         requesterConnect: {
           authorizedServerNames: ["server"],
-          catalog: { tools: [{ ...mcp, toolName: "connect" }] },
+          catalog: buildRequesterConnectCatalog(["server"], new Map([["server", "server"]])),
         },
       },
       releaseLease: () => {},

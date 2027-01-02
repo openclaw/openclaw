@@ -2,12 +2,12 @@ import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-tim
 import { resolveEventSessionRoutingPolicy } from "../../../infra/event-session-routing.js";
 import { captureExecRequestProcessOwnership } from "../../../infra/exec-request-context.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
-import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
-import { buildSafeToolName } from "../../agent-bundle-mcp-names.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
 import {
   listSessionMcpNamespaces,
   loadSessionMcpConfig,
@@ -351,24 +351,21 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     ).map((tool) => wrapToolWithBeforeToolCallHook(tool, params.preparedToolBase.toolHookContext));
     const bundledToolNames = new Set(normalizedBundledTools.map((tool) => tool.name));
     const signIn = bundleMcpAcquisition?.runtime.requesterConnect;
-    const signInTools = applyBundlePolicy(
-      applyRuntimeAllowlist(
-        (signIn?.catalog.tools ?? []).flatMap(({ serverName, safeServerName, toolName }) => {
-          const sibling = bundleMcpRuntime?.tools.find(
-            (tool) => getPluginToolMeta(tool)?.mcp?.serverName === serverName,
-          );
-          const meta = sibling && getPluginToolMeta(sibling);
-          if (!meta?.mcp || !signIn?.authorizedServerNames.includes(serverName)) {
-            return [];
-          }
-          const reservedNames = new Set(reservedToolNames.map((name) => name.toLowerCase()));
-          const name = buildSafeToolName({ serverName: safeServerName, toolName, reservedNames });
-          const tool = { ...sibling, name };
-          setPluginToolMeta(tool, { ...meta, mcp: { ...meta.mcp, toolName } });
-          return [tool];
-        }),
-      ),
-    );
+    const signInTools = signIn
+      ? applyBundlePolicy(
+          applyRuntimeAllowlist(
+            buildBundleMcpToolsFromCatalog({
+              catalog: {
+                ...signIn.catalog,
+                tools: signIn.catalog.tools.filter(({ serverName }) =>
+                  signIn.authorizedServerNames.includes(serverName),
+                ),
+              },
+              reservedToolNames,
+            }),
+          ),
+        )
+      : [];
     const projectTools = (
       coreTools: typeof toolsRaw,
       recordQuarantine: RuntimeToolSchemaQuarantineRecorder,

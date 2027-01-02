@@ -1023,6 +1023,7 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
     await release("bob");
     await expect.poll(() => arrived.mock.results.length, { timeout: 15_000 }).toBe(1);
     await arrived.mock.results[0]!.value.settled;
+    expect(model.requests.some((request) => request.includes("job bob finished"))).toBe(false);
     await ask(gateway.client, sessionKey, "Run job alice.");
     await release("alice");
     expect(await replyAfter("alice")).toContain("signed in as alice-account");
