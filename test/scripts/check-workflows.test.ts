@@ -2953,6 +2953,14 @@ describe("check-workflows", () => {
     }
   });
 
+  it("keeps the installed probe timeout case-insensitive in copied Windows hook environments", () => {
+    const caller = Object.freeze({ OpenClaw_Install_Probe_Timeout_Seconds: "0.5" });
+    const env = workflowHookEnv(caller, "configured", "win32");
+    expect(env.OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS).toBe("0.5");
+    expect(env).not.toHaveProperty("OpenClaw_Install_Probe_Timeout_Seconds");
+    expect(workflowHookEnv(caller, "configured", "linux")).toEqual(caller);
+  });
+
   it("lets Git check out deep actionlint fixtures only in the Windows hook process", () => {
     const caller = Object.freeze({
       Git_Config_Count: "1",
@@ -3326,10 +3334,10 @@ describe("check-workflows", () => {
       expect(probe()).toBe("3.14");
       expect(probe("0.01")).toBeUndefined();
       expect(probe("10")).toBe("3.14");
-      for (const seconds of ["0.5000", "1.", "1e0", "1.001"]) {
+      for (const seconds of ["0.5000", "0.50001", "1.", "1e0", "1.001"]) {
         expect(probe(seconds)).toBe("3.14");
       }
-      for (const invalid of ["no", "0", "-1", "0.0001", "0.50001", "2147483.648"]) {
+      for (const invalid of ["no", "0", "-1", "0.0001", "0.00099", "2147483.6471"]) {
         expect(() => probe(invalid)).toThrow("OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS");
       }
     },

@@ -471,7 +471,8 @@ before reuse. Pre-commit installs missing environments in the same protected sto
 When checking a pre-commit installation, the checker waits up to 250 ms for
 the cache index lock and 5 seconds for the interpreter version. To set both
 limits, use `OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS` with a positive number
-of seconds, from 0.001 to 2147483.647, at millisecond precision. This setting
+of seconds from 0.001 to 2147483.647. The checker rounds to the nearest
+millisecond. This setting
 does not limit scanner execution.
 
 On Unix, the checker reads the pre-commit launcher's interpreter line.

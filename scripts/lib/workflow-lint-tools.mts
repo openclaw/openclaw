@@ -452,6 +452,10 @@ export function workflowHookEnv(
     if (name === "GIT_CONFIG_COUNT") {
       countKey = key;
     }
+    if (name === "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS" && name !== key) {
+      env[name] = env[key];
+      delete env[key];
+    }
     if (
       ["PREK_BINARY", "PREK_HOME", "PREK_SKIP"].includes(name) ||
       (kind === "stock" && name === "SKIP")
@@ -962,13 +966,10 @@ function installProbeTimeoutMs(env: NodeJS.ProcessEnv, fallbackMs: number) {
     return fallbackMs;
   }
   const seconds = Number(value);
-  const ms = Math.round(seconds * 1000);
-  if (ms / 1000 !== seconds || !(ms >= 1 && ms <= 2_147_483_647)) {
-    throw new Error(
-      "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS must be 0.001 to 2147483.647 seconds at millisecond precision",
-    );
+  if (!(seconds >= 0.001 && seconds <= 2_147_483.647)) {
+    throw new Error("OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS must be 0.001 to 2147483.647 seconds");
   }
-  return ms;
+  return Math.round(seconds * 1000);
 }
 
 export function probePythonMinor(executable: string, env: NodeJS.ProcessEnv) {
