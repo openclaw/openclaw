@@ -16,23 +16,10 @@ import type {
   ClickClackEvent,
   ClickClackMessage,
   ClickClackMessageProvenance,
+  ClickClackUpload,
   ClickClackUser,
   ClickClackWorkspace,
 } from "./types.js";
-
-type ClickClackUpload = {
-  id: string;
-  workspace_id: string;
-  owner_id: string;
-  nonce?: string;
-  filename: string;
-  content_type: string;
-  byte_size: number;
-  width: number;
-  height: number;
-  duration_ms: number;
-  created_at: string;
-};
 
 function provenanceFields(provenance?: ClickClackMessageProvenance): Record<string, string> {
   const fields: Record<string, string> = {};
@@ -76,6 +63,8 @@ const CLICKCLACK_CORRELATION_ID_HEADER = "X-Correlation-ID";
 const CLICKCLACK_INBOUND_JSON_LIMIT_BYTES = 16 * 1024 * 1024;
 const CLICKCLACK_WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 30_000;
 const CLICKCLACK_EPHEMERAL_REQUEST_TIMEOUT_MS = 15_000;
+// Bounds headers and error bodies. Successful media reads use the media owner's idle deadline.
+const CLICKCLACK_UPLOAD_REQUEST_TIMEOUT_MS = 30_000;
 const CLICKCLACK_MESSAGE_PAGE_LIMIT = 200;
 const CLICKCLACK_DISCUSSION_ROOT_PAGE_LIMIT = 8;
 const CLICKCLACK_DISCUSSION_THREAD_REQUEST_LIMIT = 24;
@@ -444,6 +433,64 @@ export function createClickClackClient(options: {
         method: "POST",
         body: form,
       });
+    },
+    consumeUpload: async <T>(
+      uploadId: string,
+      consume: (response: Response) => Promise<T>,
+      signal?: AbortSignal,
+    ): Promise<T> => {
+      const controller = new AbortController();
+      const abort = () => controller.abort(signal?.reason);
+      if (signal?.aborted) {
+        abort();
+      } else {
+        signal?.addEventListener("abort", abort, { once: true });
+      }
+      const timeout = setTimeout(() => controller.abort(), CLICKCLACK_UPLOAD_REQUEST_TIMEOUT_MS);
+      let releaseUpload: (() => Promise<void>) | undefined;
+      try {
+        const uploadHeaders = new Headers(headers);
+        uploadHeaders.set("Accept", "*/*");
+        if (correlationId) {
+          uploadHeaders.set(CLICKCLACK_CORRELATION_ID_HEADER, correlationId);
+        }
+        const { response, release } = await captureEffectAuthority().initiate(() => {
+          controller.signal.throwIfAborted();
+          return fetchWithSsrFGuard({
+            url: `${baseUrl}/api/uploads/${encodeURIComponent(uploadId)}`,
+            fetchImpl: options.fetch,
+            beforeRequest: options.beforeRequest,
+            init: { headers: uploadHeaders, signal: controller.signal },
+            maxRedirects: 0,
+            policy: ssrfPolicy,
+            auditContext: "clickclack-api",
+          });
+        });
+        releaseUpload = release;
+        if (!response.ok) {
+          let detail: string;
+          try {
+            detail = await readResponseTextLimited(response, CLICKCLACK_ERROR_BODY_LIMIT_BYTES);
+          } catch {
+            // The status is authoritative even if its optional detail times out.
+            // Preserve caller cancellation instead of turning it into a remote rejection.
+            signal?.throwIfAborted();
+            detail = "upload error details unavailable";
+          }
+          throw new ClickClackHttpError(
+            response.status,
+            redactToolPayloadText(detail),
+            new Headers(response.headers),
+          );
+        }
+        clearTimeout(timeout);
+        return await consume(response);
+      } finally {
+        clearTimeout(timeout);
+        signal?.removeEventListener("abort", abort);
+        controller.abort();
+        await releaseUpload?.();
+      }
     },
     findUploadByNonce: async (params: {
       workspaceId: string;

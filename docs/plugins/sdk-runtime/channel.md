@@ -68,6 +68,8 @@ channel replies.
 
     For `saveRemoteMedia(...)`, pass a synchronous `assertCurrent` callback when a read can lose permission while its body downloads. It is rechecked through requests, streaming, and saving the file. Also forward cancellation with `requestInit.signal`.
 
+    `saveResponseMedia(response, { assertCurrent, ...options })` accepts the same synchronous caller check for an already fetched response. It composes the enclosing read authority and cancellation scope, checks streaming and final file publication, and removes unaccepted output on failure. Keep cancellation connected to the original transport while the response is consumed. A check before calling the saver or before sending its HTTP request does not replace this publication guard.
+
     Guarded fetch also accepts a synchronous `resolveDispatcherPolicy(url)` override, evaluated for each redirect. An undefined result uses `dispatcherPolicy`, or direct routing when none is set. To keep operator-configured proxy routing, use `resolveEnvHttpProxyAgentOptions` and `matchesNoProxy` from `openclaw/plugin-sdk/fetch-runtime` for each hop. The `trusted_explicit_proxy` mode allows HTTP, HTTPS, `socks:`, and `socks5:` proxy URLs and lets the trusted proxy resolve target DNS; proxy-host and target-host policy still apply. Strict mode rejects SOCKS proxies, and the trusted-env-proxy mode is HTTP(S)-only.
 
     When returning a guarded response for streaming, wrap it with `responseWithRelease(response, release)` from `openclaw/plugin-sdk/fetch-runtime`. Always consume or cancel the body.
