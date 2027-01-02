@@ -8,6 +8,7 @@ import {
   retainPreparedSessionSharingFacts,
   projectSessionSharingEntry,
 } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
+import { continuesAutomationStart } from "../config/sessions/session-automation-start.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
@@ -215,9 +216,14 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
+      const entry = params.sessionPrincipal
+        ? await readSessionEntryReadOnlyInWorker(params, assertCurrent)
+        : undefined;
+      const automation = continuesAutomationStart(entry);
       const facts = {
         kind: "person",
-        operation: params.operation,
+        operation: params.operation ?? (automation ? "automation-chat" : undefined),
+        scopeLimit: automation ? entry?.$creatorSession?.scopeLimit : undefined,
         snapshot: { profileId: params.profileId },
         agentId: params.agentId,
       } as const;

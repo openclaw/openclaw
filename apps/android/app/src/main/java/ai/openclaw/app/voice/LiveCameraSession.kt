@@ -1,6 +1,7 @@
 package ai.openclaw.app.voice
 
 import ai.openclaw.app.chat.SelectedTalkTarget
+import ai.openclaw.app.gateway.GatewayRealtimeOfferRejected
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CancellationException
@@ -15,8 +16,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** The Gateway refused an offer whose own deadline had already passed. */
+internal class LiveCallOfferExpired : IllegalStateException("Live call offer expired")
 
 internal class LiveCameraSession(
   private val lease: GatewaySession.RequestLease,
@@ -78,13 +83,18 @@ internal class LiveCameraSession(
         "Update the Gateway to use live camera with your OpenClaw agent."
       }
       val headers = (session["offerHeaders"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
+      val expiresAtMs = (session["expiresAt"] as? JsonPrimitive)?.longOrNull
       val answer =
-        lease.exchangeRealtimeOffer(
-          checkNotNull(session.string("offerUrl")) { "Gateway returned no live camera offer route." },
-          checkNotNull(session.string("clientSecret")) { "Gateway returned no live camera session credential." },
-          headers,
-          sdp,
-        )
+        try {
+          lease.exchangeRealtimeOffer(
+            checkNotNull(session.string("offerUrl")) { "Gateway returned no live camera offer route." },
+            checkNotNull(session.string("clientSecret")) { "Gateway returned no live camera session credential." },
+            headers,
+            sdp,
+          )
+        } catch (failure: GatewayRealtimeOfferRejected) {
+          throw if (expiresAtMs != null && System.currentTimeMillis() >= expiresAtMs) LiveCallOfferExpired() else failure
+        }
       check(isCurrent()) { "Live camera conversation changed." }
       return answer
     } catch (failure: GatewayRequestOutcomeUnknown) {

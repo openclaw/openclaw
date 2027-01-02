@@ -11,7 +11,7 @@ struct ChatWorkingProgressTests {
     #if os(iOS)
     @Test @MainActor func `working row shows the claw alone until something names the step`() {
         func label(status: String?, tool: String? = nil) -> String? {
-            ChatTypingIndicatorBubble(showsAssistantAvatar: false, status: status, toolLabel: tool)
+            ChatTypingIndicatorBubble(status: status, toolLabel: tool)
                 .label
         }
         #expect(label(status: nil) == nil)
@@ -50,7 +50,7 @@ struct ChatWorkingProgressTests {
     @Test @MainActor func `working claws face the same way across runs`() throws {
         func renderedClaw(run: Int) throws -> Data {
             let row = ChatTypingIndicatorBubble(
-                showsAssistantAvatar: false, runIdentity: "run-\(run)", outputTokens: nil, status: nil)
+                runIdentity: "run-\(run)", outputTokens: nil, status: nil)
                 .environment(\.scenePhase, .inactive)
                 .frame(width: 240, height: 40, alignment: .leading)
                 .frame(width: 28, height: 40, alignment: .leading)

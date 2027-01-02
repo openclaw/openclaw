@@ -27,8 +27,22 @@ internal fun matchingSlashCommands(
         slashCommandPrefixes(command).any { prefix -> prefix.startsWith(query) }
       }
     }
-  return matches.take(6)
+  return matches
 }
+
+internal fun matchingSkills(
+  query: String,
+  commands: List<ChatCommandEntry>,
+): List<ChatCommandEntry> =
+  commands
+    .filter { it.isSkill && "${slashCommandText(it)} ${it.description}".contains(query.trim(), ignoreCase = true) }
+    .distinctBy(::slashCommandText)
+
+/** Skills run only from the start of a message, so the rest of the draft follows the command. A half-typed command gives way to it. */
+internal fun draftWithSkill(
+  draft: String,
+  skill: ChatCommandEntry,
+): String = "${slashCommandText(skill)} " + if (shouldShowSlashCommandMenu(draft)) "" else draft.trimStart()
 
 internal fun slashCommandText(command: ChatCommandEntry): String {
   command.textAliases
