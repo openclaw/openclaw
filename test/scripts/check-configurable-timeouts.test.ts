@@ -2,8 +2,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, relative } from "node:path/posix";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { findNewFixedTimeouts } from "../../scripts/check-configurable-timeouts.mts";
+import * as nativeTypeScript from "../../scripts/lib/native-typescript.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
@@ -1038,6 +1039,87 @@ it.each(["unchanged", "edited"] as const)(
     ]);
   },
 );
+
+it("checks imported caps and runner defaults when only the limit changes", async () => {
+  const { root, write, git } = timeoutFixture();
+  const from = 'import { LIMIT as duration } from "./limits.js";';
+  write("src/process/limits.ts", "export const LIMIT = 500;");
+  write(execOwner, [from, execDefault("duration")].join("\n"));
+  write(
+    "src/process/exec-runner.ts",
+    [
+      from,
+      "export function runCommandWithTimeout(args, opts = { noOutputTimeoutMs: duration }) { return perform(opts); }",
+    ].join("\n"),
+  );
+  write(
+    "src/process/job.ts",
+    [
+      from,
+      'import { runCommandWithTimeout as run } from "openclaw/plugin-sdk/process-runtime";',
+      "run(argv, {timeoutMs: Math.max(1, Math.min(remaining, duration))});",
+      "run(argv, {timeoutMs: Math.min(duration, 0)});",
+      'run(argv, {timeoutMs: Math.min(remaining, resolveTimeoutMs("job.run", duration))});',
+      "function shadow(duration) { run(argv, {timeoutMs: Math.min(remaining, duration)}); }",
+      "function shadowMath(Math) { run(argv, {timeoutMs: Math.min(remaining, duration)}); }",
+      "record({timeoutMs: Math.min(remaining, duration)});",
+      "const cap = Math.min(remaining, duration);",
+      "run(argv, {timeoutMs: cap});",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "process defaults");
+  write("src/process/limits.ts", "export const LIMIT = 1_500;");
+  git("add", ".");
+  write("src/process/limits.ts", "export const LIMIT = 2_500;");
+  const expected = (ms: number) => [
+    "src/process/exec-runner.ts:2 fixed runCommandWithTimeout default noOutputTimeoutMs: " + ms,
+    "src/process/exec.ts:2 fixed runExec default: " + ms,
+    "src/process/job.ts:3 fixed timeoutMs: " + ms,
+    "src/process/job.ts:10 fixed timeoutMs: " + ms,
+  ];
+  expect(await findNewFixedTimeouts(root, ["--staged"])).toEqual(expected(1500));
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual(expected(2500));
+});
+
+it("parses escaped imports without opening compiler snapshots for unrelated strings", async () => {
+  const { root, write, git } = timeoutFixture();
+  write("src/limits.ts", "export const LIMIT = read();");
+  write(
+    "src/other.ts",
+    'import { data } from "./other-data.js"; export const asset = "./some\\\\file";',
+  );
+  write("src/path.ts", 'export const path =\n  "./li\\u006dits.js";');
+  write(
+    "src/job.ts",
+    [
+      "import { LIMIT } from",
+      '  "./li\\u006dits.js";',
+      'import { runCommandWithTimeout as run } from "openclaw/plugin-sdk/process-runtime";',
+      "run(argv, { timeoutMs: LIMIT });",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "escaped source");
+  write("src/limits.ts", "export const LIMIT = 2000;");
+  git("add", ".");
+  const parsed = new Set<string>();
+  const createParser = nativeTypeScript.createNativeTypeScriptParser;
+  using create = vi.spyOn(nativeTypeScript, "createNativeTypeScriptParser");
+  create.mockImplementation((options) => {
+    const parser = createParser(options);
+    const parse = parser.parseSourceFile.bind(parser);
+    parser.parseSourceFile = (file, source) => {
+      parsed.add(file);
+      return parse(file, source);
+    };
+    return parser;
+  });
+  expect(await findNewFixedTimeouts(root, ["--staged"])).toEqual([
+    "src/job.ts:4 fixed timeoutMs: 2000",
+  ]);
+  expect([...parsed].toSorted()).toEqual(["src/job.ts", "src/limits.ts"]);
+});
 
 it("ignores uncertain deadline modules and keeps eligible imported numbers on the caller line", async () => {
   const { root, write, git } = timeoutFixture();

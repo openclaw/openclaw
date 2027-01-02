@@ -2271,9 +2271,16 @@ function unchangedNumericImporters(
   if (!modules.size) {
     return callers;
   }
-  const names = new Set([...modules.keys()].map((file) => escapeRegExp(posix.basename(file))));
+  const names = new Set<string>();
+  const exportedNames = new Set<string>();
+  for (const [file, identifiers] of modules) {
+    names.add(escapeRegExp(posix.basename(file)));
+    for (const name of identifiers) {
+      exportedNames.add(name);
+    }
+  }
   const literal = String.raw`["'][.]{1,2}/([^"'\\]*/)?(${[...names].join("|")})["']`;
-  const escaped = String.raw`["']([.]{1,2}/[^"'\\]*\\|[.]{0,2}\\([./ux]|[[:space:]]*$))`;
+  const escaped = String.raw`(^|from|[*]/)[[:space:]]*["']([.]{1,2}/[^"'\\]*\\|[.]{0,2}\\([./ux]|[[:space:]]*$))`;
   const result = spawnSync(
     "git",
     [
@@ -2318,8 +2325,16 @@ function unchangedNumericImporters(
     }
   }
   const sources = staged ? loadRatchetSources(root, [...candidates]) : undefined;
+  const changedNames = [...exportedNames];
   for (const file of candidates) {
     const text = sources?.get(file) ?? readFileSync(join(root, file), "utf8");
+    if (
+      !text.includes("import") ||
+      !text.includes("from") ||
+      (!text.includes("\\u") && !changedNames.some((name) => text.includes(name)))
+    ) {
+      continue;
+    }
     const source = parser.parseSourceFile(file, text);
     for (const statement of source.statements) {
       if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
@@ -5419,6 +5434,7 @@ function fixedTimeouts(
   }
   function fixedDuration(
     value: ts.Expression,
+    resolveImported: boolean,
     resolveName = true,
   ): { label: string; ms: number } | undefined {
     const node = unwrapExpression(value);
@@ -5436,27 +5452,36 @@ function fixedTimeouts(
         if (ts.isNumericLiteral(arg) && Number(arg.text) === 0) {
           return undefined;
         }
-        const candidate = fixedDuration(arg, resolveName);
+        const candidate = fixedDuration(arg, resolveImported, resolveName);
         if (candidate && candidate.ms < (cap?.ms ?? MAX_TIMER_TIMEOUT_MS)) {
           cap = candidate;
         }
       }
       return cap;
     }
-    if (resolveName && ts.isIdentifier(node) && !isNullish(node, checker)) {
-      const initializer = constantAt(node, constants, checker);
-      return initializer && fixedDuration(initializer, false);
+    if (ts.isIdentifier(node) && !isNullish(node, checker)) {
+      if (resolveImported) {
+        const binding = reference(node).binding;
+        const origin = binding && ts.isImportSpecifier(binding) && imports.get(binding);
+        if (origin && origin.method && /^\.\.?\//u.test(origin.module)) {
+          const label = importedNumber(moduleId(origin.module), origin.method);
+          if (label) {
+            return { label, ms: Number(label) };
+          }
+        }
+      }
+      const initializer = resolveName ? constantAt(node, constants, checker) : undefined;
+      return initializer && fixedDuration(initializer, resolveImported, false);
     }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) {
-      const left = fixedDuration(node.left, resolveName);
-      const right = fixedDuration(node.right, resolveName);
+      const left = fixedDuration(node.left, resolveImported, resolveName);
+      const right = fixedDuration(node.right, resolveImported, resolveName);
       return left && right
         ? { label: left.label + " * " + right.label, ms: left.ms * right.ms }
         : undefined;
     }
     return undefined;
   }
-  const fixedValue = (amount: ts.Expression) => fixedDuration(amount)?.label;
   const hits: TimeoutHit[] = [];
   function check(
     label: string,
@@ -5468,16 +5493,9 @@ function fixedTimeouts(
     if (!value) {
       return;
     }
+    const provenConsumer = !advisory && (!uses || [...uses.values()].some(Boolean));
     for (const [amount, independent] of reachableChoices(value)) {
-      let fixed = fixedValue(amount);
-      if (!fixed && independent && !advisory && uses && [...uses.values()].some(Boolean)) {
-        const node = unwrapExpression(amount);
-        const binding = ts.isIdentifier(node) && reference(node).binding;
-        const origin = binding && ts.isImportSpecifier(binding) && imports.get(binding);
-        if (origin && origin.method && /^\.\.?\//u.test(origin.module)) {
-          fixed = importedNumber(moduleId(origin.module), origin.method);
-        }
-      }
+      const fixed = fixedDuration(amount, independent && provenConsumer)?.label;
       if (!fixed) {
         continue;
       }

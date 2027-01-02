@@ -859,13 +859,13 @@ function native({ file, text: source }: Source, add: Add) {
         continue;
       }
       const key = args[0]?.match(chat ? /^method:\s*"([\w.-]+)"$/u : /^"([\w.-]+)"$/u)?.[1];
+      const valueUnit = /\.(?:seconds|probeWindow)$/u.test(m[1]!) ? "s" : "ms";
       if (key) {
         const value = chat
           ? args
               .find((a) => a.startsWith("defaultTimeoutMs:"))
               ?.replace(/^defaultTimeoutMs:\s*/u, "")
           : args[1];
-        const valueUnit = /\.(?:seconds|probeWindow)$/u.test(m[1]!) ? "s" : "ms";
         const val =
           chat && !value
             ? atom(text.match(/defaultTimeoutMs:\s*Int\s*=\s*([\d_]+)/u)?.[1] ?? "defaultTimeoutMs")
@@ -888,13 +888,7 @@ function native({ file, text: source }: Source, add: Add) {
       } else if (file.endsWith(".swift") && args[0]?.includes("\\(")) {
         const family = args[0].replace(/^"|"$/gu, "").replace(/\\\(\w+\)/gu, "{parameter}");
         if (/^[\w.{}-]+$/u.test(family)) {
-          add(
-            "family",
-            family,
-            m[1]!.endsWith(".seconds") ? "s" : "ms",
-            atom(args[1] ?? ""),
-            line(m.index),
-          );
+          add("family", family, valueUnit, atom(args[1] ?? ""), line(m.index));
         }
       }
     }

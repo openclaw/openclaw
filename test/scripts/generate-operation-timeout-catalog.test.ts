@@ -231,6 +231,20 @@ describe("operation timeout catalog", () => {
       },
     ]);
   });
+  it("keeps Swift probe windows in seconds for interpolated keys", () => {
+    const file = "apps/macos/Sources/Discovery.swift";
+    const text = 'timeouts.probeWindow("macos.discovery.\\(method)", default: 2.4)';
+    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+      {
+        surface: "family",
+        key: "macos.discovery.{parameter}",
+        unit: "s",
+        fallback: 2.4,
+        locations: [file + ":1"],
+      },
+    ]);
+  });
+
   it("distinguishes native, UI, CLI, environment and schema controls", () => {
     const entries = buildTimeoutCatalog([
       {
