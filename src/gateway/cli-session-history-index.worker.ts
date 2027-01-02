@@ -29,13 +29,15 @@ import {
 import {
   decodeIndexedHistoryText,
   readCliHistoryCoverageUsers,
-  readCoveredCliAggregateIds,
+  readCoveredCliAggregateReconciliation,
 } from "./cli-session-history-index.coverage.js";
 import {
-  cliAssistantAggregateOwnsCanonicalAttachments,
+  type AggregateTextRemoval,
   createCliAssistantCoverage,
+  inspectCliAssistantAggregate,
   isCliAssistantAggregateMessage,
   isNativeToolResultMessage,
+  stripCoveredAggregateTextForDisplay,
 } from "./cli-session-history.merge-aggregates.js";
 
 const INDEX_INSERT_BATCH_ROWS = 65;
@@ -53,7 +55,7 @@ type HistoryDatabase = {
   messages: HistoryRow;
   imports: HistoryRow;
   floors: { role: string; text: string; minimum_order: number };
-  coverage_aggregates: { message_id: number };
+  coverage_aggregates: { message_id: number; plan: string };
   coverage_segments: { import_id: number; turn: number };
 };
 
@@ -78,6 +80,7 @@ export class CliSessionHistoryIndex {
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
+  private aggregateTextRemovals = new Map<number, AggregateTextRemoval>();
   count = 0;
   fileBytes = 0;
 
@@ -101,19 +104,20 @@ export class CliSessionHistoryIndex {
       CREATE INDEX message_identity ON messages(message_id);
       CREATE INDEX local_sequence ON messages(local_seq);
       CREATE UNIQUE INDEX history_ordinal ON messages(ordinal);
-      CREATE TABLE coverage_aggregates (message_id INTEGER PRIMARY KEY);
+      CREATE TABLE coverage_aggregates (message_id INTEGER PRIMARY KEY, plan TEXT NOT NULL);
       CREATE TABLE coverage_segments (import_id INTEGER PRIMARY KEY, turn INTEGER NOT NULL);
       CREATE INDEX coverage_segment_turn ON coverage_segments(turn, import_id);`);
     enableNodeSqliteKyselyStatementCache(this.database);
     this.insertMessage = this.createInserter("messages");
     this.insertImport = this.createInserter("imports");
-    this.insertCoverageAggregate = prepareSqliteQuerySync<{ messageId: number }>(
+    this.insertCoverageAggregate = prepareSqliteQuerySync<{ messageId: number; plan: string }>(
       this.database,
       (parameter) =>
         this.db
           .insertInto("coverage_aggregates")
           .values({
             message_id: parameter((row) => row.messageId),
+            plan: parameter((row) => row.plan),
           })
           .onConflict((conflict) => conflict.column("message_id").doNothing()),
     );
@@ -211,12 +215,13 @@ export class CliSessionHistoryIndex {
     this.importedTextChecksums.clear();
     this.pendingImports.length = 0;
     this.nativeToolResultImports.length = 0;
+    this.aggregateTextRemovals.clear();
     this.database.close();
   }
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
     for (let offset = 0; offset < messages.length; offset += INDEX_INSERT_BATCH_ROWS) {
-      let aggregateIds: number[] | undefined;
+      let aggregates: Array<{ messageId: number; plan: string }> | undefined;
       const rows = messages
         .slice(offset, offset + INDEX_INSERT_BATCH_ROWS)
         .map(({ message, seq }) => {
@@ -224,11 +229,11 @@ export class CliSessionHistoryIndex {
           const id = seq - 1;
           this.nextLocal = Math.max(this.nextLocal, id + 1);
           const row = createCliHistoryRow(message, id, seq);
-          if (
-            isCliAssistantAggregateMessage(message, row.role ?? undefined) &&
-            !cliAssistantAggregateOwnsCanonicalAttachments(message)
-          ) {
-            (aggregateIds ??= []).push(id);
+          const aggregatePlan = isCliAssistantAggregateMessage(message, row.role ?? undefined)
+            ? inspectCliAssistantAggregate(message)
+            : undefined;
+          if (aggregatePlan) {
+            (aggregates ??= []).push({ messageId: id, plan: JSON.stringify(aggregatePlan) });
           } else if (
             row.text !== null &&
             this.nextImport > 0 &&
@@ -242,9 +247,9 @@ export class CliSessionHistoryIndex {
         for (const row of rows) {
           this.insertMessage(row);
         }
-        if (aggregateIds) {
-          for (const id of aggregateIds) {
-            this.insertCoverageAggregate({ messageId: id });
+        if (aggregates) {
+          for (const aggregate of aggregates) {
+            this.insertCoverageAggregate(aggregate);
           }
           this.hasAggregates = true;
         }
@@ -512,12 +517,26 @@ export class CliSessionHistoryIndex {
     this.coverage.release();
     let selected = executeSqliteQuerySync(
       this.database,
-      this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),
+      this.db
+        .selectFrom("messages")
+        .select(["id", "local_seq", "import_ref", "timestamp"])
+        .orderBy("id"),
     ).rows;
     if (this.hasAggregates) {
-      const droppedAggregates = readCoveredCliAggregateIds(this.database);
-      if (droppedAggregates.size > 0) {
-        selected = selected.filter((row) => !droppedAggregates.has(row.id));
+      const reconciliation = readCoveredCliAggregateReconciliation(this.database);
+      this.aggregateTextRemovals = reconciliation.aggregateTextRemovals;
+      if (reconciliation.updatedImportPayloads.size > 0) {
+        this.writeReconciledImportPayloads(reconciliation.updatedImportPayloads, selected);
+      }
+      if (
+        reconciliation.droppedAggregateIds.size > 0 ||
+        reconciliation.droppedImportRefs.size > 0
+      ) {
+        selected = selected.filter(
+          (row) =>
+            !reconciliation.droppedAggregateIds.has(row.id) &&
+            (row.import_ref === null || !reconciliation.droppedImportRefs.has(row.import_ref)),
+        );
       }
     }
     const order = this.expanded ? orderCliHistoryRows(selected) : selected;
@@ -532,6 +551,51 @@ export class CliSessionHistoryIndex {
     this.count = order.length;
     configureSqliteTemporarySnapshotReadCache(this.database);
     this.fileBytes = readSqliteImageSizeBytes(this.database);
+  }
+
+  private writeReconciledImportPayloads(
+    updatedImportPayloads: ReadonlyMap<number, string>,
+    selected: ReadonlyArray<{ id: number; import_ref: number | null }>,
+  ): void {
+    const importRefToMessageId = new Map<number, number>();
+    for (const row of selected) {
+      if (row.import_ref !== null && updatedImportPayloads.has(row.import_ref)) {
+        importRefToMessageId.set(row.import_ref, row.id);
+      }
+    }
+    const updateImportPayload = prepareSqliteQuerySync<{ id: number; payload: string }>(
+      this.database,
+      (parameter) =>
+        this.db
+          .updateTable("imports")
+          .set({ payload: parameter((row) => row.payload) })
+          .where(
+            "id",
+            "=",
+            parameter((row) => row.id),
+          ),
+    );
+    const updateMessageBytes = prepareSqliteQuerySync<{ id: number; bytes: number }>(
+      this.database,
+      (parameter) =>
+        this.db
+          .updateTable("messages")
+          .set({ bytes: parameter((row) => row.bytes) })
+          .where(
+            "id",
+            "=",
+            parameter((row) => row.id),
+          ),
+    );
+    runSqliteImmediateTransactionSync(this.database, () => {
+      for (const [id, payload] of updatedImportPayloads) {
+        updateImportPayload({ id, payload });
+        const messageId = importRefToMessageId.get(id);
+        if (messageId !== undefined) {
+          updateMessageBytes({ id: messageId, bytes: Buffer.byteLength(payload, "utf8") });
+        }
+      }
+    });
   }
 
   get importedCount(): number {
@@ -560,6 +624,11 @@ export class CliSessionHistoryIndex {
         .where("messages.id", "=", id),
     );
     return row?.payload ? JSON.parse(row.payload) : undefined;
+  }
+
+  projectLocalMessage(id: number, message: unknown): unknown {
+    const removal = this.aggregateTextRemovals.get(id);
+    return removal ? stripCoveredAggregateTextForDisplay(message, removal) : message;
   }
 
   localOrdinal(seq: number): number | undefined {
