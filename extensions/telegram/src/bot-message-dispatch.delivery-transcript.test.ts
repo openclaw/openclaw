@@ -353,6 +353,40 @@ describeTelegramDispatch("dispatchTelegramMessage transcript delivery", () => {
   });
 
   it.each([
+    {
+      name: "the confirmed post-hook text",
+      reply: { text: "Model answer" },
+      delivered: { content: "Hook-rewritten answer" },
+      mirrored: "Hook-rewritten answer",
+    },
+    {
+      name: "the confirmed media of an uncaptioned final",
+      reply: { mediaUrl: "/tmp/chart.png" },
+      delivered: { mediaUrls: ["/tmp/chart.png"] },
+      mirrored: "chart.png",
+    },
+  ])("mirrors a durable final with $name", async ({ reply, delivered, mirrored }) => {
+    const { context } = recoveryDraft();
+    mockDefaultSessionEntry();
+    deliverInboundReplyWithMessageSendContext.mockResolvedValue({
+      status: "handled_visible",
+      delivery: { messageIds: ["2002"], visibleReplySent: true, ...delivered },
+    });
+    dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ dispatcherOptions }) => {
+      await dispatcherOptions.deliver(reply, { kind: "final" });
+      return { queuedFinal: true };
+    });
+    await dispatchWithContext({ context, streamMode: "off" });
+    expect(appendAssistantMirrorMessageByIdentity).toHaveBeenCalledTimes(1);
+    expect(appendAssistantMirrorMessageByIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: mirrored,
+        deliveryMirror: expect.objectContaining({ kind: "channel-final" }),
+      }),
+    );
+  });
+
+  it.each([
     "longer preview",
     "recovered current-message target",
     "initial current-message target",

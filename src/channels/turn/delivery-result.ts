@@ -108,6 +108,7 @@ export function createChannelDeliveryResultFromReceipt(params: {
   replyToId?: string;
   visibleReplySent?: boolean;
   content?: string;
+  mediaUrls?: string[];
   deliveryIntent?: ChannelDeliveryIntent;
 }): ChannelDeliveryResult {
   const messageIds = listMessageReceiptPlatformIds(params.receipt);
@@ -119,6 +120,7 @@ export function createChannelDeliveryResultFromReceipt(params: {
     ...(params.replyToId ? { replyToId: params.replyToId } : {}),
     ...(params.visibleReplySent === undefined ? {} : { visibleReplySent: params.visibleReplySent }),
     ...(params.content === undefined ? {} : { content: params.content }),
+    ...(params.mediaUrls === undefined ? {} : { mediaUrls: params.mediaUrls }),
     ...(params.deliveryIntent ? { deliveryIntent: params.deliveryIntent } : {}),
   };
 }
