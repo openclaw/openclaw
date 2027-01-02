@@ -65,6 +65,38 @@ To run `before_channel_ingress` policies, await `prepareChannelIngressEvent(raw,
 
 Use optional `drain.onDeadLetter(claim, { reason, message }, signal)` for a failure reply or reaction. It runs only after the claim's failure write commits. Notices are best effort with a 15-second timeout. Check the signal and current transport access immediately before sending; a durable receipt alone does not authorize a reply.
 
+### Observe committed ingress failures
+
+Plugins can register `api.on("channel_ingress_failed", (event, context) => ...)`
+to observe a delivery failure after the native ingress owner has committed its
+dead-letter disposition. The event contains only `eventId`, `queueName`,
+`receivedAt`, and `attempts`; context contains the recorded `channelId` and
+`accountId`. Use that original tuple as the observation identity. No agent run
+has necessarily been admitted, so there is no fabricated `runId`, session owner,
+project, or successful-reply claim. The hook omits task text, raw errors,
+payloads, metadata, and claim tokens.
+
+Treat these identifiers as sensitive. For example, a Google Chat event ID
+can include the space ID. The host does not restrict this hook to a subscriber's
+accounts. By the time a handler checks the account, it has already received
+the identifiers.
+
+This is an observation, not a claim/reply/replay capability or trusted project
+binding. Consumers must use their existing host admission and registered account
+ownership; unknown ownership or prior effect stays unknown. The existing
+`onDeadLetter` transport notice starts without waiting for observers.
+Queue-policy drops do not emit this failure hook. Ordinary retries retain the
+same ingress identity and do not emit a terminal failure until the owner
+actually commits one.
+
+Delivery is best effort through the existing managed hook runner. Handler
+failure or closure does not retry the original event. A crash between the
+dead-letter commit and observation can lose the callback; recover through the
+existing account-scoped dead-letter inspection, not diagnostic trace attribution
+or a guessed run ID. This hook alone does not verify agent processing or a
+recipient-visible answer, provide durable subscriber recovery, or activate an
+automatic incident consumer.
+
 ### One turn, several durable claims
 
 When one turn answers several inbound events, every claim must reach a terminal disposition. `fanInChannelIngressLifecycles(lifecycles)` from `openclaw/plugin-sdk/channel-ingress-runtime` returns one `ChannelIngressLifecycle` that fans each callback out, plus `settle`, `abandon`, and `cancel`.
