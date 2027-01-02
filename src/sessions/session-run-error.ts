@@ -104,7 +104,9 @@ export async function recordGatewaySessionRunFailure(
         (isProviderRefusalNoticeText(sanitized)
           ? `Your request couldn't be completed: ${sanitized}`
           : undefined) ??
-        (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        (isHostMissingReplyNoticeText(sanitized) || isSilentModelNotice(sanitized)
+          ? sanitized
+          : undefined) ??
         (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
         authNotice ??
         renderRecordedAssistantFailureCopy(
