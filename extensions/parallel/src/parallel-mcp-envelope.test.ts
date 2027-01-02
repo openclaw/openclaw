@@ -6,7 +6,7 @@ installPinnedHostnameTestHooks();
 
 afterEach(() => vi.restoreAllMocks());
 
-const result = (id: string, searchId = "selected") => ({
+const result = (id: string | undefined, searchId = "selected") => ({
   id,
   result: { structuredContent: { search_id: searchId, results: [] } },
 });
@@ -52,6 +52,11 @@ it.each(
         { id, error: { message: "later matching error" } },
         result("unrelated", "last fallback"),
       ]),
+    "matching result before a whitespace-only separator": (id: string) =>
+      events([result(id), result("other", "ignored")]).replace("\n\n", "\n \n"),
+    "matching result in CR-only events": (id: string) =>
+      `event: message\rdata: ${JSON.stringify(result(id))}\r\r`,
+    "last result when the response ID is missing": () => JSON.stringify(result(undefined)),
     "last result when no response id matches": () =>
       events([
         result("other-first", "earlier"),
