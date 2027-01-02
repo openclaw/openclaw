@@ -171,3 +171,38 @@ it.each(["provider", "model"] as const)(
     });
   },
 );
+
+it("keeps provider-resolved vision input when an inline Ollama row omits input", () => {
+  const resolved = applyConfiguredProviderOverrides({
+    provider: "ollama",
+    modelId: "huihui_ai/qwen3.5-abliterated:122b",
+    discoveredModel: {
+      ...catalogModel,
+      id: "huihui_ai/qwen3.5-abliterated:122b",
+      name: "huihui_ai/qwen3.5-abliterated:122b",
+      provider: "ollama",
+      api: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+      input: ["text", "image"],
+    },
+    providerConfig: {
+      api: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+      models: [
+        {
+          id: "huihui_ai/qwen3.5-abliterated:122b",
+          name: "huihui_ai/qwen3.5-abliterated:122b",
+          reasoning: false,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 8192,
+          maxTokens: 1024,
+        },
+      ],
+    },
+    manifestAlias: { provider: "ollama" },
+    providerMetadataOwners,
+    preferDiscoveredModelMetadata: true,
+    runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+  });
+  expect(resolved?.input).toEqual(["text", "image"]);
+});

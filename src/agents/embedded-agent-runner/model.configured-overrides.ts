@@ -16,6 +16,7 @@ import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import {
   authoredModelThinking,
+  hasDefaultedInput,
   hasDefaultedReasoning,
   materializeConfiguredProviderModelRows,
   projectModelThinkingDefaults,
@@ -504,7 +505,11 @@ export function applyConfiguredProviderOverrides(params: {
     provider: params.provider,
     modelId,
     modelName: metadataModel?.name ?? discoveredModel?.name ?? modelId,
-    input: metadataModel?.input,
+    input:
+      params.preferDiscoveredModelMetadata &&
+      (metadataModel?.input === undefined || hasDefaultedInput(metadataModel))
+        ? undefined
+        : metadataModel?.input,
     fallbackInput: discoveredModel?.input,
   });
   const providerDefaultApi = resolveConfiguredProviderDefaultApi({
