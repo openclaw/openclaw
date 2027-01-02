@@ -14,7 +14,9 @@ import {
 import {
   getRuntimeConfigWriteApplication,
   type RuntimeConfigWriteApplicationClaim,
+  type RuntimeConfigWriteApplicationStatus,
 } from "../config/runtime-write-application.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { appendSystemAgentAuditEntry } from "./audit.js";
@@ -53,7 +55,7 @@ describe("Setup config application feedback", () => {
           expect(logs.join("\n")).not.toContain("Change will apply without restarting");
           expect(appendSystemAgentAuditEntry).toHaveBeenLastCalledWith(
             expect.objectContaining({
-              details: expect.objectContaining({ runtimeApplication: application }),
+              details: { path: "logging.level" },
             }),
           );
         } finally {
@@ -103,29 +105,144 @@ describe("Setup config application feedback", () => {
     },
   );
 
-  it("preserves restart guidance when automatic reload is off", async () => {
+  const reloadOff = { gateway: { mode: "local", reload: { mode: "off" } } } as const;
+  const binding = {
+    gateway: { mode: "local", bind: "lan", auth: { mode: "token", token: "synthetic-test-only" } },
+  } as const;
+  const conditionalRestart =
+    "Automatic reload is off. Restart the gateway if it uses the changed settings.";
+  const noRestartAdvice = ["Restart the gateway", "Start or restart the gateway"];
+  const cases = [
+    ...(["failed", "unclaimed"] as const).map((status) => ({
+      name: `reload switch alone (${status})`,
+      config: { gateway: { mode: "local", reload: { mode: "hybrid" } } } as const,
+      status,
+      path: "gateway.reload.mode",
+      value: "off",
+      saved: { gateway: { reload: { mode: "off" } } } as const,
+      includes: [],
+      excludes: [...noRestartAdvice, "Automatic reload is off."],
+    })),
+    {
+      name: "logging change with reload off",
+      config: { ...reloadOff, logging: { level: "info" } } as const,
+      status: "failed",
+      path: "logging.level",
+      value: "debug",
+      saved: { logging: { level: "debug" } },
+      includes: [conditionalRestart],
+      excludes: ["Restart the gateway to apply."],
+    },
+    {
+      name: "client-only change with reload off",
+      config: reloadOff,
+      status: "unclaimed",
+      path: "gateway.remote.sshIdentity",
+      value: "work-key",
+      saved: { gateway: { remote: { sshIdentity: "work-key" } } },
+      includes: [conditionalRestart],
+      excludes: ["Restart the gateway to apply.", "Start or restart the gateway to apply."],
+    },
+    {
+      name: "Control UI display change with reload off",
+      config: reloadOff,
+      status: "failed",
+      path: "ui.seamColor",
+      value: "#334455",
+      saved: { ui: { seamColor: "#334455" } },
+      includes: [conditionalRestart],
+      excludes: ["Restart the gateway to apply."],
+    },
+    {
+      name: "hot setting with reload off",
+      config: { gateway: { ...reloadOff.gateway, controlUi: { enabled: false } } },
+      status: "failed",
+      path: "gateway.controlUi.enabled",
+      value: "true",
+      saved: { gateway: { controlUi: { enabled: true } } },
+      includes: ["Restart the gateway to apply."],
+      excludes: ["Change will apply without restarting", conditionalRestart],
+    },
+    {
+      name: "hot setting with reload on and no confirmation",
+      config: { gateway: { mode: "local", controlUi: { enabled: false } } } as const,
+      status: "unclaimed",
+      path: "gateway.controlUi.enabled",
+      value: "true",
+      saved: { gateway: { controlUi: { enabled: true } } },
+      includes: [],
+      excludes: [
+        ...noRestartAdvice,
+        "Change will apply without restarting",
+        "No gateway restart needed",
+      ],
+    },
+    ...(["failed", "unclaimed", "stopped"] as const).map((status) => ({
+      name: `restart-required binding change (${status})`,
+      config: binding,
+      status,
+      path: "gateway.bind",
+      value: "loopback",
+      saved: { gateway: { bind: "loopback" } } as const,
+      includes: [
+        status === "failed"
+          ? "Restart the gateway to apply."
+          : "Start or restart the gateway to apply.",
+      ],
+      excludes: ["Change will apply without restarting", conditionalRestart],
+    })),
+    {
+      name: "superseded port does not suggest reinstalling for the stale setting",
+      config: { gateway: { mode: "local", port: 18789 } } as const,
+      status: "superseded",
+      path: "gateway.port",
+      value: "19001",
+      saved: { gateway: { port: 19001 } },
+      includes: [],
+      excludes: [...noRestartAdvice, "gateway install --force"],
+    },
+  ] satisfies Array<{
+    name: string;
+    config: OpenClawConfig;
+    status: RuntimeConfigWriteApplicationStatus;
+    path: string;
+    value: string;
+    saved: OpenClawConfig;
+    includes: string[];
+    excludes: string[];
+  }>;
+  it.for(cases)("preserves setting-specific advice: $name", async (scenario) => {
     await withConfigFileHarness(
       "setup-application-",
-      '{"gateway":{"mode":"local","reload":{"mode":"off"}},"logging":{"level":"info"}}',
+      JSON.stringify(scenario.config),
       async ({ configPath }) => {
-        setRuntimeConfigSnapshot({
-          gateway: { mode: "local", reload: { mode: "off" } },
-          logging: { level: "info" },
-        });
+        if (scenario.status !== "unclaimed") {
+          setRuntimeConfigSnapshot(scenario.config);
+        }
         const unsubscribe = registerRuntimeConfigWriteListener((event) => {
-          getRuntimeConfigWriteApplication(event)?.claim()?.settle("failed");
+          if (scenario.status !== "unclaimed") {
+            getRuntimeConfigWriteApplication(event)?.claim()?.settle(scenario.status);
+          }
         });
         const { runtime, logs } = createTestRuntime();
         try {
           const result = await executeSystemAgentOperation(
-            { kind: "config-set", path: "logging.level", value: "debug" },
+            { kind: "config-set", path: scenario.path, value: scenario.value },
             runtime,
             { approved: true },
           );
-          expect(result).toMatchObject({ applied: true, runtimeApplication: "failed" });
-          expect(JSON.parse(fs.readFileSync(configPath, "utf8")).logging.level).toBe("debug");
-          expect(logs.join("\n")).toContain(
-            "Automatic reload is off. Restart the gateway to apply.",
+          expect(result).toMatchObject({ applied: true, runtimeApplication: scenario.status });
+          expect(JSON.parse(fs.readFileSync(configPath, "utf8"))).toMatchObject(scenario.saved);
+          const reply = logs.join("\n");
+          expect(reply).toContain(`runtime application is not confirmed (${scenario.status})`);
+          for (const expected of scenario.includes) {
+            expect(reply).toContain(expected);
+          }
+          for (const unexpected of scenario.excludes) {
+            expect(reply).not.toContain(unexpected);
+          }
+          expect(appendSystemAgentAuditEntry).toHaveBeenLastCalledWith(
+            expect.objectContaining({ details: { path: scenario.path } }),
           );
         } finally {
           unsubscribe();
@@ -232,7 +349,7 @@ describe("Setup config application feedback", () => {
               configPath,
               configHashBefore: hash(raw),
               configHashAfter: hash(saved.raw),
-              details: expect.objectContaining({ runtimeApplication: "applied" }),
+              details: { path: "logging.level" },
             }),
           );
           expect(fs.readFileSync(configPath, "utf8")).toBe(later);

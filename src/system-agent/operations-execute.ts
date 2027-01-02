@@ -380,7 +380,7 @@ export async function executeSystemAgentOperation(
               summary: `Set config ${operation.path}`,
               runtimeApplication,
               configAudit,
-              details: { path: operation.path, runtimeApplication },
+              details: { path: operation.path },
             };
           }
           return {
@@ -391,7 +391,6 @@ export async function executeSystemAgentOperation(
               : `Set config ${operation.path} SecretRef`,
             details: {
               path: operation.path,
-              runtimeApplication,
               source: operation.source,
               provider: storeProvider ?? operation.provider ?? "default",
               ...(storeEntry ? { storeEntry } : {}),

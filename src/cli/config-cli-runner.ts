@@ -512,6 +512,7 @@ export async function runConfigOperations(params: {
   }
 
   let committedHint: string | undefined;
+  let runtimeApplication: RuntimeConfigWriteApplicationStatus | undefined;
   if (params.commit) {
     assertConfigWriteAllowedInCurrentMode({ configPath: snapshot.path });
     assertCurrentExpectation?.();
@@ -587,6 +588,7 @@ export async function runConfigOperations(params: {
               appliesWhen: redactToolDetail(outcome.appliesWhen),
             }
           : outcome;
+      runtimeApplication = status;
       params.onRuntimeApplication?.(status);
       committedHint =
         typeof status === "object"
@@ -598,12 +600,6 @@ export async function runConfigOperations(params: {
               : status === "applied-restart-required"
                 ? "Saved and applied, but a recovery restart is required."
                 : `Saved; runtime application is not confirmed (${status}). Inspect the Gateway's active configuration before retrying.`;
-      if (
-        (status === "failed" || status === "unclaimed") &&
-        resolveGatewayReloadSettings(nextConfig).mode === "off"
-      ) {
-        committedHint += " Automatic reload is off. Restart the gateway to apply.";
-      }
     }
   }
   if (removedGatewayAuthPaths.length > 0) {
@@ -637,18 +633,33 @@ export async function runConfigOperations(params: {
   const paths = [...expanded];
   let hint = committedHint ?? "No gateway restart needed.";
   const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
-  if (!committedHint && paths.length > 0) {
+  const unconfirmedApplication =
+    runtimeApplication === "failed" ||
+    runtimeApplication === "unclaimed" ||
+    runtimeApplication === "stopped";
+  if ((!committedHint || unconfirmedApplication) && paths.length > 0) {
     const plan = buildGatewayReloadPlan(paths, { candidateConfig: nextConfig });
     const reloadOff = resolveGatewayReloadSettings(nextConfig).mode === "off";
+    let recoveryHint: string | undefined;
     if (portChanged || plan.restartGateway || (plan.hotReasons.length > 0 && reloadOff)) {
-      hint = "Restart the gateway to apply.";
-    } else if (plan.hotReasons.length > 0) {
-      hint = "Change will apply without restarting the gateway.";
+      recoveryHint =
+        runtimeApplication === "unclaimed" || runtimeApplication === "stopped"
+          ? "Start or restart the gateway to apply."
+          : "Restart the gateway to apply.";
+    } else if (plan.hotReasons.length > 0 && !committedHint) {
+      recoveryHint = "Change will apply without restarting the gateway.";
     } else if (reloadOff && paths.some((path) => path !== "gateway.reload.mode")) {
-      hint = "Automatic reload is off. Restart the gateway if it uses the changed settings.";
+      recoveryHint =
+        "Automatic reload is off. Restart the gateway if it uses the changed settings.";
+    }
+    if (recoveryHint) {
+      hint = committedHint ? `${committedHint} ${recoveryHint}` : recoveryHint;
     }
   }
-  if (portChanged) {
+  if (
+    portChanged &&
+    (!committedHint || (runtimeApplication && runtimeApplication !== "superseded"))
+  ) {
     const port = resolveGatewayPort(nextConfig, {
       OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
     });
