@@ -65,6 +65,12 @@ struct TalkModeIncrementalSpeechBufferTests {
         #expect(buffer.isMostlyCode == isMostlyCode)
     }
 
+    @Test func `keeps the character that replaces a line break`() {
+        var buffer = IncrementalSpeechBuffer()
+        #expect(buffer.ingest(text: "Ready\n", isFinal: false) == ["Ready"])
+        #expect(buffer.ingest(text: "Ready: all done.", isFinal: true) == [": all done."])
+    }
+
     @Test func `speaks a corrected sentence from its start`() {
         var buffer = IncrementalSpeechBuffer()
 

@@ -80,6 +80,8 @@ struct IncrementalSpeechBuffer {
                 self.segmentStarts.removeAll { $0 >= start }
                 self.spokenOffset = start
                 self.correctedFrom = start
+            } else {
+                self.spokenOffset = min(self.spokenOffset, commonPrefix)
             }
         }
         self.latestText = newText
