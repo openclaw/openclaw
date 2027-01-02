@@ -242,6 +242,8 @@ function harness(count, ready = 0, candidate = count, action = "opened") {
             nodes: open.slice(start, start + 100).map(({ pr }) => ({
               number: pr.number,
               headRefOid: pr.head.sha,
+              isDraft: pr.draft,
+              labels: { nodes: pr.labels, pageInfo: { hasNextPage: false } },
               createdAt: pr.created_at,
               updatedAt: pr.updated_at,
               repository: { nameWithOwner: "openclaw/openclaw" },
@@ -349,6 +351,55 @@ describe("protected contributor capacity", () => {
       }
     });
   }
+  it("skips peer history unless a handoff or excess decision needs it", async () => {
+    const h = harness(10);
+    const reads = [];
+    const timeline = h.github.rest.issues.listEventsForTimeline;
+    h.github.rest.issues.listEventsForTimeline = (params) => {
+      reads.push(params.issue_number);
+      return timeline(params);
+    };
+    assert.equal((await h.read()).active, 10);
+    assert.deepEqual(reads, [10]);
+  });
+  for (const phase of ["during inventory", "before notice", "after notice", "during final read"]) {
+    it(`keeps the opening decision across a size label ${phase}`, async () => {
+      const h = harness(21);
+      const row = h.rows.get(21);
+      const label = () => {
+        row.pr.labels.push({ name: "size: M" });
+        row.pr.updated_at = now;
+      };
+      if (phase === "after notice") {
+        h.onComment = label;
+      } else {
+        const api = h.github.rest.issues;
+        const method = phase === "during inventory" ? "listEventsForTimeline" : "listComments";
+        const original = api[method];
+        let reads = 0;
+        api[method] = (params) => {
+          if (
+            params.issue_number === 21 &&
+            (phase !== "during final read" || row.comments.length) &&
+            ++reads === (phase === "during inventory" ? 1 : 2)
+          ) {
+            label();
+          }
+          return original(params);
+        };
+      }
+      await h.run();
+      assert.deepEqual(h.closed(), [21]);
+      assert.equal(row.comments.length, 1);
+      assert.ok(row.pr.labels.some(({ name }) => name === "size: M"));
+    });
+  }
+  it("still withholds closure when a hold arrives with a size label", async () => {
+    const h = harness(21);
+    h.onComment = (row) => row.pr.labels.push({ name: "size: S" }, { name: HOLD });
+    await assert.rejects(h.run(), /closure withheld/);
+    assert.deepEqual(h.closed(), []);
+  });
   it("blocks only a new provably excessive submission with useful guidance", async () => {
     const h = harness(21);
     await h.run();
@@ -753,35 +804,62 @@ describe("protected contributor capacity", () => {
       }
     });
   }
-  it("uses the shared decision from the actual Labeler workflow", async () => {
-    const h = harness(21, 1);
-    const yaml = readFileSync(".github/workflows/labeler.yml", "utf8");
-    const section = yaml
-      .split("      - name: Apply too-many-prs label")[1]
-      .split("\n  backfill-pr-labels:")[0];
-    const script = section
-      .split("          script: |\n")[1]
-      .split("\n")
-      .filter((line) => line.startsWith("            "))
-      .map((line) => line.slice(12))
-      .join("\n");
-    const execute = compileFunction(
-      `return (async()=>{${script}})()`,
-      ["github", "context", "core", "require"],
-      { importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER },
-    );
-    const previous = process.env.GITHUB_WORKSPACE;
-    process.env.GITHUB_WORKSPACE = process.cwd();
-    try {
-      await execute(h.github, h.context, h.core, createRequire(import.meta.url));
-    } finally {
-      if (previous === undefined) {
-        delete process.env.GITHUB_WORKSPACE;
-      } else {
-        process.env.GITHUB_WORKSPACE = previous;
+  for (const [workflow, step] of [
+    ["labeler", "Apply too-many-prs label"],
+    ["auto-response", "Run Barnacle auto-response"],
+  ]) {
+    it(`verifies the protected slot through the actual ${workflow} workflow without App CI access`, async () => {
+      const h = harness(21, 1);
+      const checks = { ...h.github, rest: { ...h.github.rest } };
+      const denied = () => {
+        throw new Error("App lacks CI read permissions");
+      };
+      h.github.rest.actions = { listWorkflowRunsForRepo: denied };
+      h.github.rest.checks = { listForRef: denied };
+      h.github.rest.repos = { ...h.github.rest.repos, listCommitStatusesForRef: denied };
+      const yaml = readFileSync(`.github/workflows/${workflow}.yml`, "utf8");
+      const section = yaml.split(`      - name: ${step}`)[1].split("\n  backfill-pr-labels:")[0];
+      for (const access of ["actions", "checks", "statuses"]) {
+        assert.ok(yaml.split("    runs-on:")[0].includes(`      ${access}: read`));
       }
-    }
-    assert.ok(!h.rows.get(21).pr.labels.some((label) => label.name === LIMIT));
-    assert.ok(h.messages.some((message) => message.includes("20 active")));
-  });
+      assert.ok(section.includes("CAPACITY_READ_TOKEN: ${{ github.token }}"));
+      const script = section
+        .split("          script: |\n")[1]
+        .split("\n")
+        .filter((line) => line.startsWith("            "))
+        .map((line) => line.slice(12))
+        .join("\n");
+      const execute = compileFunction(
+        `return (async()=>{${script.replace(/[$][{][{].*?[}][}]/g, "2729701")}})()`,
+        ["github", "context", "core", "require", "getOctokit"],
+        { importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER },
+      );
+      const attempt = process.env.GITHUB_RUN_ATTEMPT;
+      process.env.GITHUB_RUN_ATTEMPT = "1";
+      const previous = process.env.GITHUB_WORKSPACE;
+      process.env.GITHUB_WORKSPACE = process.cwd();
+      try {
+        await execute(h.github, h.context, h.core, createRequire(import.meta.url), () => checks);
+      } finally {
+        if (attempt === undefined) {
+          delete process.env.GITHUB_RUN_ATTEMPT;
+        } else {
+          process.env.GITHUB_RUN_ATTEMPT = attempt;
+        }
+        if (previous === undefined) {
+          delete process.env.GITHUB_WORKSPACE;
+        } else {
+          process.env.GITHUB_WORKSPACE = previous;
+        }
+      }
+      assert.ok(!h.rows.get(21).pr.labels.some((label) => label.name === LIMIT));
+      assert.ok(
+        h.messages.some((message) => message.includes("20 active, 1/10 protected")),
+        h.messages.join("; "),
+      );
+      if (workflow === "auto-response") {
+        assert.match(h.rows.get(21).comments[0].body, / admitted -->/);
+      }
+    });
+  }
 });

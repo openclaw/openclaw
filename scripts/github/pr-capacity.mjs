@@ -104,7 +104,7 @@ async function authorInventory(io, context, author) {
   let observed = 0;
   for (let page = 0; page < 100; page++) {
     const response = await io.graphql(
-      `query($login:String!,$after:String){rateLimit{cost remaining resetAt} user(login:$login){databaseId pullRequests(states:OPEN,first:100,after:$after){totalCount nodes{number headRefOid createdAt updatedAt repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}`,
+      `query($login:String!,$after:String){rateLimit{cost remaining resetAt} user(login:$login){databaseId pullRequests(states:OPEN,first:100,after:$after){totalCount nodes{number headRefOid createdAt updatedAt isDraft labels(first:50){nodes{name} pageInfo{hasNextPage}} repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}`,
       { login: author.login, after },
     );
     const list = response.user?.pullRequests;
@@ -149,7 +149,19 @@ async function authorInventory(io, context, author) {
   throw new Error("Author inventory exceeds the bounded reader");
 }
 
-export async function readContributorCapacity({ github, context, candidate, now = Date.now() }) {
+export function capacityKey(pr) {
+  return admissionKey({
+    ...pr,
+    labels: labelsOf(pr).filter(
+      (label) => label !== LIMIT_LABEL && !/^(?:size|plugin|channel|extensions): /.test(label),
+    ),
+  });
+}
+
+export async function readContributorCapacity(
+  { github, checksGithub = github, context, candidate, now = Date.now() },
+  retry = true,
+) {
   try {
     const { isCapacityExempt } = await import("./barnacle-auto-response.mjs");
     const live = await freshTarget(github, context, candidate.number);
@@ -160,19 +172,31 @@ export async function readContributorCapacity({ github, context, candidate, now 
       return { status: "exempt", candidate: { pr: live } };
     }
     const { verifiedReadyHandoff } = await import("./stale-lifecycle.mjs");
-    const io = reader(github, github, context, 4500);
+    const io = reader(checksGithub, checksGithub, context, 4500);
     const inventory = await authorInventory(io, context, live.user);
     if (!inventory.some((item) => item.number === live.number)) {
       throw new Error("Candidate is absent from author inventory");
     }
     const entries = [];
     for (const item of inventory) {
+      const labels = item.labels;
+      if (
+        item.number !== live.number &&
+        labels?.pageInfo?.hasNextPage === false &&
+        Array.isArray(labels.nodes) &&
+        labels.nodes.every((label) => label?.name) &&
+        (item.isDraft === true ||
+          !labelsOf({ labels: labels.nodes }).includes(READY_FOR_MAINTAINER))
+      ) {
+        entries.push({ number: item.number, readiness: { state: "not-ready" }, item });
+        continue;
+      }
       let snapshot;
       let readiness;
       try {
         snapshot = await snapshotOf(
-          github,
-          github,
+          checksGithub,
+          checksGithub,
           io,
           item.number,
           "pull-request",
@@ -193,29 +217,41 @@ export async function readContributorCapacity({ github, context, candidate, now 
       }
       entries.push({ number: item.number, snapshot, readiness });
     }
-    if (
-      JSON.stringify(inventory) !== JSON.stringify(await authorInventory(io, context, live.user))
-    ) {
-      throw new Error("Author inventory changed during observation");
-    }
-    const current = entries.find((item) => item.number === live.number);
-    if (
-      !current.snapshot ||
-      current.snapshot.unstable ||
-      admissionKey(current.snapshot.pr) !== admissionKey(live)
-    ) {
-      throw new Error("Candidate changed during observation");
-    }
-    const opening = episode(current.snapshot);
-    if (!opening || opening.at > now) {
-      throw new Error("Candidate opening is unverified");
-    }
     const ready = entries
       .filter((item) => item.readiness.state === "ready")
       .toSorted((a, b) => a.readiness.since - b.readiness.since || a.number - b.number);
     const unknown = entries.filter((item) => item.readiness.state === "unknown");
     const protectedCount = Math.min(ready.length, PROTECTED_PR_LIMIT);
     const active = entries.length - protectedCount;
+    if (active > ACTIVE_PR_LIMIT && !unknown.length) {
+      for (const entry of entries) {
+        if (entry.item) {
+          entry.snapshot = {
+            pr: { created_at: entry.item.createdAt, labels: entry.item.labels?.nodes },
+            timeline: await io.pages(checksGithub.rest.issues.listEventsForTimeline, {
+              issue_number: entry.number,
+            }),
+          };
+        }
+      }
+    }
+    const current = entries.find((item) => item.number === live.number);
+    if (
+      current.snapshot?.unstable ||
+      JSON.stringify(inventory) !== JSON.stringify(await authorInventory(io, context, live.user))
+    ) {
+      if (retry) {
+        return readContributorCapacity({ github, checksGithub, context, candidate, now }, false);
+      }
+      throw new Error("Author inventory changed during observation");
+    }
+    if (!current.snapshot || capacityKey(current.snapshot.pr) !== capacityKey(live)) {
+      throw new Error("Candidate changed during observation");
+    }
+    const opening = episode(current.snapshot);
+    if (!opening || opening.at > now) {
+      throw new Error("Candidate opening is unverified");
+    }
     const result = {
       open: entries.length,
       protected: protectedCount,
@@ -336,12 +372,18 @@ export function currentCapacityEvent(context, result) {
         Math.floor(time(event.updated_at) / 1000) === Math.floor(result.openingAt / 1000);
 }
 
-export async function syncContributorCapacityLabel({ github, context, core = console }) {
+export async function syncContributorCapacityLabel({
+  github,
+  checksGithub = github,
+  context,
+  core = console,
+}) {
   if (!context.payload.pull_request) {
     return;
   }
   const result = await readContributorCapacity({
     github,
+    checksGithub,
     context,
     candidate: context.payload.pull_request,
   });

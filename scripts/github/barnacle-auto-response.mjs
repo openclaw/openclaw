@@ -17,6 +17,7 @@ import {
 import {
   ACTIVE_PR_LIMIT as activePrLimit,
   admissionBody,
+  capacityKey,
   capacityMessage,
   currentCapacityEvent,
   readContributorCapacity,
@@ -615,12 +616,13 @@ export async function isCapacityExempt(github, context, target) {
   );
 }
 
-async function applyContributorCapacity(github, context, core) {
+async function applyContributorCapacity(github, checksGithub, context, core) {
   const candidate = context.payload.pull_request;
   if (await isCapacityExempt(github, context, candidate)) {
     return;
   }
-  let result = await readContributorCapacity({ github, context, candidate });
+  const read = () => readContributorCapacity({ github, checksGithub, context, candidate });
+  let result = await read();
   core.info(capacityMessage(result));
   const labels = new Set(result.candidate?.pr.labels.map((label) => label.name ?? label));
   if (labels.has(spamLabel) || rules.some((rule) => rule.lock && labels.has(rule.label))) {
@@ -630,7 +632,10 @@ async function applyContributorCapacity(github, context, core) {
     return;
   }
   if (result.status === "admit") {
-    result = await readContributorCapacity({ github, context, candidate });
+    if (result.open <= activePrLimit && !labels.has(activePrLimitLabel)) {
+      return;
+    }
+    result = await read();
     if (result.status !== "admit" || !currentCapacityEvent(context, result)) {
       return;
     }
@@ -666,7 +671,7 @@ async function applyContributorCapacity(github, context, core) {
         message: `${capacityMessage(result)}\n\nThis new submission exceeds the active allowance. Capacity is checked again before closing it.`,
       },
       async () => {
-        const fresh = await readContributorCapacity({ github, context, candidate });
+        const fresh = await read();
         return (
           fresh.status === "restrict" &&
           fresh.episode === opening &&
@@ -888,7 +893,10 @@ async function applyResponseRule(github, context, issueNumber, rule, beforeClose
   const live = await freshTarget(github, context, issueNumber);
   const kind = live.head ? "pull-request" : "issue";
   const observation = [github, github, io, issueNumber, kind, false];
-  const observe = () => snapshotOf(...observation);
+  const observe = async () => {
+    const first = await snapshotOf(...observation);
+    return beforeClose && first.unstable ? snapshotOf(...observation) : first;
+  };
   const before = await observe();
   const protection = (snapshot) =>
     cheapProtection(snapshot.pr) ||
@@ -917,12 +925,13 @@ async function applyResponseRule(github, context, issueNumber, rule, beforeClose
   if (beforeClose && !(await beforeClose())) {
     return;
   }
-  const final = await snapshotAfterComment(stored, ...observation);
+  const final = beforeClose ? await observe() : await snapshotAfterComment(stored, ...observation);
+  const key = beforeClose ? capacityKey : admissionKey;
   if (
     protection(final) ||
     responseEpisode(final) !== responseEpisode(before) ||
     !verifiedResponseReceipt(final, stored.id, body, context.barnacleAppId, Boolean(existing)) ||
-    admissionKey(before.pr) !== admissionKey(final.pr) ||
+    key(before.pr) !== key(final.pr) ||
     humanActivityAt(before) !== humanActivityAt(final)
   ) {
     throw new Error("Barnacle target changed after notice; closure withheld");
@@ -1003,6 +1012,7 @@ async function removeLabels(github, context, issueNumber, labels, labelSet) {
 
 export async function runBarnacleAutoResponse({
   github,
+  checksGithub = github,
   context,
   core = console,
   expectedAppId,
@@ -1031,7 +1041,8 @@ export async function runBarnacleAutoResponse({
     if (reason) {
       throw Object.assign(new Error(reason), { code: "BARNACLE_PROTECTED" });
     }
-    if (expectedTarget && admissionKey(live) !== admissionKey(expectedTarget)) {
+    const key = capacityPhase ? capacityKey : admissionKey;
+    if (expectedTarget && key(live) !== key(expectedTarget)) {
       throw new Error("Barnacle target changed during response admission");
     }
     return live;
@@ -1097,9 +1108,11 @@ export async function runBarnacleAutoResponse({
     if (capacityPhase) {
       await applyContributorCapacity(
         guarded,
+        checksGithub,
         Object.assign(Object.create(context), { barnacleAppId: expectedAppId }),
         core,
       );
+      expectedTarget = await admit();
       capacityPhase = false;
     }
     const current = await admit();

@@ -37,6 +37,10 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
+      actions: read
+      checks: read
+      statuses: read
+      issues: read
       pull-requests: write
     runs-on: ubuntu-24.04
     steps:
@@ -223,6 +227,8 @@ jobs:
             }
       - name: Apply too-many-prs label
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          CAPACITY_READ_TOKEN: ${{ github.token }}
         with:
           github-token: ${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}
           script: |
@@ -230,7 +236,7 @@ jobs:
             const { syncContributorCapacityLabel } = await import(
               pathToFileURL(`${process.env.GITHUB_WORKSPACE}/scripts/github/pr-capacity.mjs`).href
             );
-            await syncContributorCapacityLabel({ github, context, core });
+            await syncContributorCapacityLabel({ github, checksGithub: getOctokit(process.env.CAPACITY_READ_TOKEN), context, core });
 
   backfill-pr-labels:
     if: github.event_name == 'workflow_dispatch'

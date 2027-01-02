@@ -16,6 +16,7 @@ export function classifyPullRequestCandidateLabels(
 ): string[];
 export function runBarnacleAutoResponse(options: {
   github: unknown;
+  checksGithub?: unknown;
   context: unknown;
   core?: Pick<Console, "info">;
   expectedAppId: number;
