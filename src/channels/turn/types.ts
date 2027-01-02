@@ -307,7 +307,7 @@ export type AssembledChannelTurn = ChannelTurnContext & {
   >;
   toolsAllow?: string[];
   replyOptions?: Omit<GetReplyOptions, "onBlockReply" | "onPreparedBlockReply"> &
-    Pick<InternalGetReplyOptions, "onSessionPrepared" | "onMediaTitleSource"> &
+    Pick<InternalGetReplyOptions, "onSessionPrepared"> &
     PluginCommandReplyOptions;
   replyResolver?: GetReplyFromConfig;
   dispatchReplyFromConfig?: DispatchReplyFromConfig;

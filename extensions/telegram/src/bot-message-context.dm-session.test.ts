@@ -9,6 +9,7 @@ import {
   testing as bindingTesting,
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type {
   PluginHookInboundClaimContext,
   PluginHookInboundClaimEvent,
@@ -485,7 +486,12 @@ describe("Telegram recorded session destinations", () => {
           expect(ctx.RawBody).toBe("");
           expect(ctx.media?.[0]?.contentType).toBe("audio/ogg");
           expect(label).not.toHaveBeenCalled();
-          options?.onMediaTitleSource?.("Review an invoice");
+          expect(options).not.toHaveProperty("onMediaTitleSource");
+          const titles = resolveGlobalSingleton(
+            Symbol.for("openclaw.inboundMediaTitles"),
+            () => new WeakMap<object, (source: string) => void>(),
+          );
+          titles.get(ctx)?.("Review an invoice");
           return { text: "Done" };
         });
         await receive(

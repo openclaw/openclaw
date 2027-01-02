@@ -11,6 +11,7 @@ import {
   resolveChannelMessageSourceReplyDeliveryMode,
   resolveTranscriptBackedChannelFinalText,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import {
   getReplyPayloadTtsSupplement,
@@ -626,10 +627,24 @@ async function processDiscordMessageWithHistory(
       return { visibleReplySent: false };
     }
   };
+  const titles =
+    replyPlan.onMediaTitleSource &&
+    resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
+    );
   try {
     if (abortSignal?.aborted || isPolicyCurrent?.() === false) {
       dispatchAborted = true;
       return;
+    }
+    if (
+      replyPlan.onMediaTitleSource &&
+      !resolveDiscordMessageSnapshots(message).length &&
+      !resolveDiscordReferencedForwardMessage(message) &&
+      !mediaList.some((item) => item.forwarded)
+    ) {
+      titles?.set(ctxPayload, replyPlan.onMediaTitleSource);
     }
     const dispatchTrackedTurn: typeof dispatchChannelInboundTurn = (input) =>
       withDiscordReactionTracking(reactions.bindTrackedReaction, () =>
@@ -687,12 +702,6 @@ async function processDiscordMessageWithHistory(
             limit: ctx.historyLimit,
           },
       replyOptions: {
-        onMediaTitleSource:
-          resolveDiscordMessageSnapshots(message).length > 0 ||
-          resolveDiscordReferencedForwardMessage(message) ||
-          mediaList.some((item) => item.forwarded)
-            ? undefined
-            : replyPlan.onMediaTitleSource,
         pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
         ...(turnAdoptionLifecycle
@@ -821,6 +830,7 @@ async function processDiscordMessageWithHistory(
     }
     throw err;
   } finally {
+    titles?.delete(ctxPayload);
     endActiveThreadRoute();
     endDeliveryCorrelation();
     dispatchError ||= readAgentRunTerminalOutcome(dispatchResult) === "failed";

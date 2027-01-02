@@ -10,6 +10,7 @@ import {
   createChannelMessageReplyPipeline,
   resolveChannelStreamingPreviewToolProgress,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { PLUGIN_COMMAND_DISPATCH } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { isFastModeAutoProgressPayload } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
@@ -62,7 +63,7 @@ export async function runTelegramDispatchTurn(
   topic?: {
     afterRecord: () => Promise<void>;
     onSessionPrepared: NonNullable<DispatchReplyOptions["onSessionPrepared"]>;
-    onMediaTitleSource: NonNullable<DispatchReplyOptions["onMediaTitleSource"]>;
+    onMediaTitleSource: (source: string) => void;
   },
 ) {
   const { context } = turn;
@@ -80,6 +81,12 @@ export async function runTelegramDispatchTurn(
         markInboundEventDelivered: turn.deliveryState.markDelivered,
       },
       { inboundEventKind: context.ctxPayload.InboundEventKind },
+    );
+  const titles =
+    topic &&
+    resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
     );
   const endDeliveryCorrelation = beginDeliveryCorrelation();
   const queueWait = { ended: false, release: () => {} };
@@ -115,6 +122,9 @@ export async function runTelegramDispatchTurn(
         },
       },
     });
+    if (topic) {
+      titles?.set(context.ctxPayload, topic.onMediaTitleSource);
+    }
     const turnResult = await runChannelInboundEvent({
       channel: "telegram",
       accountId: context.route.accountId,
@@ -182,7 +192,6 @@ export async function runTelegramDispatchTurn(
           },
           replyOptions: {
             onSessionPrepared: topic?.onSessionPrepared,
-            onMediaTitleSource: topic?.onMediaTitleSource,
             ...createTelegramDispatchReplyOptions(turn, {
               hasRepliedRef,
               isRoomEvent,
@@ -238,6 +247,7 @@ export async function runTelegramDispatchTurn(
     }
     return true;
   } finally {
+    titles?.delete(context.ctxPayload);
     endDeliveryCorrelation();
   }
 }

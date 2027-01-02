@@ -41,6 +41,7 @@ import {
 } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
@@ -395,6 +396,20 @@ async function dispatchChannelTurnWithDeliveryOwner(
       agentRun = [start.runId, start.executionIdentityToken];
     }),
   };
+  const titles = resolveGlobalSingleton(
+    Symbol.for("openclaw.inboundMediaTitles"),
+    () => new WeakMap<object, (source: string) => void>(),
+  );
+  const publish = ownership === "routed-delivery" && titles.get(params.ctxPayload);
+  if (publish) {
+    replyOptions.onMediaTitleSource = (source) => {
+      if (titles.get(params.ctxPayload) !== publish) {
+        return;
+      }
+      titles.delete(params.ctxPayload);
+      publish(source);
+    };
+  }
   const hookCtx = delivery.observeMessageSent
     ? deriveInboundMessageHookContext(params.ctxPayload)
     : undefined;

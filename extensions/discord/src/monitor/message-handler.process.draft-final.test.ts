@@ -1,7 +1,7 @@
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
 import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { describe, expect, it, vi } from "vitest";
 import {
   notifyDiscordActiveTurnThreadCreated,
@@ -87,11 +87,18 @@ it.each(["own", "snapshot", "forwarded batch"])(
     }
     ctx.client.rest.get = vi.fn().mockResolvedValue(ctx.message.rawData);
     ctx.client.rest.post = vi.fn().mockResolvedValue({ id: "thread-1" });
+    const titles = resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
+    );
+    let publish: ((source: string) => void) | undefined;
+    mockDispatch(async (params) => {
+      publish = params?.ctx && titles.get(params.ctx);
+    });
     await runProcessDiscordMessage(ctx);
     expect(firstDispatchParams().ctx?.SessionKey).toContain("thread-1");
-    const turnOptions: ChannelInboundTurnPlan<"provider_message_sending">["replyOptions"] =
-      firstDispatchParams().replyOptions;
-    const publish = turnOptions?.onMediaTitleSource;
+    expect(firstDispatchParams().replyOptions).not.toHaveProperty("onMediaTitleSource");
+    expect(titles.has(firstDispatchParams().ctx ?? {})).toBe(false);
     if (source === "own") {
       expect(publish).toBeTypeOf("function");
     } else {

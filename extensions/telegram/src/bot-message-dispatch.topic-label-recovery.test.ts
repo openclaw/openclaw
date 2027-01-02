@@ -1,5 +1,5 @@
-import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
 import * as concurrency from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import * as replyPayload from "openclaw/plugin-sdk/reply-payload";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -89,19 +89,23 @@ describeTelegramDispatch("DM topic label recovery", () => {
         media: [{ kind: "audio", path: "/private/path" }],
       });
       generateTopicLabel.mockResolvedValueOnce("Launch plan");
+      const titles = resolveGlobalSingleton(
+        Symbol.for("openclaw.inboundMediaTitles"),
+        () => new WeakMap<object, (source: string) => void>(),
+      );
       dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
         async ({ dispatcherOptions, replyOptions }) => {
           expect(generateTopicLabel).not.toHaveBeenCalled();
+          expect(replyOptions).not.toHaveProperty("onMediaTitleSource");
           if (source) {
-            const turnOptions: ChannelInboundTurnPlan<"provider_message_sending">["replyOptions"] =
-              replyOptions;
-            turnOptions?.onMediaTitleSource?.(source);
+            titles.get(context.ctxPayload)?.(source);
           }
           await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
           return { queuedFinal: true };
         },
       );
       await dispatchWithContext({ context, bot, streamMode: "off" });
+      expect(titles.has(context.ctxPayload)).toBe(false);
       await settleTopicLabels();
       if (expected) {
         expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
