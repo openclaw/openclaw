@@ -2,13 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
-import * as codeModeState from "../../agents/code-mode-state.js";
 import {
   createCatalogCodeModeHarness,
+  observeCodeModeBridgeWait,
   pluginToolWithExecute,
   resetCodeModeTestState,
 } from "../../agents/code-mode.test-support.js";
-import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -24,7 +23,6 @@ import { createGatewayRequestContext } from "../../gateway/server-request-contex
 import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
-import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -346,9 +344,7 @@ describe("runReplyAgent stalled turn continuation", () => {
   }) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
-    const waitForSettlement = codeModeState.waitForPendingBridgeSettlement;
-    using settlementWait = vi.spyOn(codeModeState, "waitForPendingBridgeSettlement");
-    const bridgeAwaited = createTestCheckpoint();
+    using bridgeWait = observeCodeModeBridgeWait();
     const toolSettled = createDeferred<unknown>();
     const bridge = pluginToolWithExecute(
       "never_reply",
@@ -357,16 +353,6 @@ describe("runReplyAgent stalled turn continuation", () => {
     );
     executeAgentTurnMock.mockImplementationOnce(
       async ({ replyOperation }: { replyOperation: ReplyOperation }) => {
-        settlementWait.mockImplementation((...args) => {
-          const settled = waitForSettlement(...args);
-          const pendingTools = readSessionWatchdogFailure(
-            replyOperation.watchdog.describeStop().error,
-          )?.pendingTools;
-          if (pendingTools?.some((tool) => tool.toolName === "exec" && tool.awaiting?.length)) {
-            bridgeAwaited.resolve();
-          }
-          return settled;
-        });
         const harness = createCatalogCodeModeHarness([bridge], {
           codeMode: { executor: "node" },
           abortSignal: replyOperation.abortSignal,
@@ -396,7 +382,7 @@ describe("runReplyAgent stalled turn continuation", () => {
     );
     try {
       const stalled = await createStalledRun();
-      await bridgeAwaited.waitBefore(
+      await bridgeWait.waitBefore(
         stalled.run,
         "Code Mode settled before it waited for the bridge",
         signal,
