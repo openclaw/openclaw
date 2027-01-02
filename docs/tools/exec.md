@@ -324,10 +324,6 @@ In [uv projects](https://docs.astral.sh/uv/guides/projects/), set `workdir` to t
 - Run Python scripts with `uv run python3 script.py`.
 ```
 
-### Gateway process policies
-
-Configure [`tools.exec.policies`](/plugins/hooks/tool-policy#gateway-process-policies) to audit or restrict local commands, even in full mode.
-
 ## Session overrides (`/exec`)
 
 Send `/exec host=... node=...` on its own to set where commands run in this session. `security` and `ask` apply to the **current message only**, so
@@ -440,6 +436,7 @@ Paste text. Set `bracketed: true` or `false` to force bracketed paste on or off:
 ## Related
 
 - [Exec Approvals](/tools/exec-approvals) — approval gates for shell commands
+- [Gateway policies](/plugins/hooks/tool-policy#gateway-process-policies)
 - [Sandboxing](/gateway/sandboxing) — running commands in sandboxed environments
 - [Background Process](/gateway/background-process) — long-running exec and process tool
 - [Security](/gateway/security) — tool policy and elevated access
