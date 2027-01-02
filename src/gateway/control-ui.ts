@@ -52,7 +52,10 @@ import {
   sendHttpImageResponse,
 } from "./http-image-response.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import { getRemoteControlUiIngressContext } from "./ingress-attribution.js";
+import {
+  getRemoteControlUiIngressContext,
+  readPreparedGatewayIngressAttribution,
+} from "./ingress-attribution.js";
 import {
   readControlUiRootAsset,
   type ControlUiRootState,
@@ -469,6 +472,11 @@ export async function handleControlUiHttpRequest(
           )
         : undefined;
       using _ = diagnostics?.scope("render");
+      const ingress = readPreparedGatewayIngressAttribution(req);
+      const verifiedTailscaleViewer =
+        opts?.auth?.allowTailscale === true &&
+        ingress?.kind === "tailscale-serve" &&
+        Boolean(await ingress.verifyIdentity());
       await serveControlUiIndexHtml(
         req,
         res,
@@ -480,7 +488,7 @@ export async function handleControlUiHttpRequest(
         publicAssetBuildId,
         opts?.sessionEntryPath,
         () => opts?.isSessionEntryCurrent?.() !== false,
-        opts?.auth?.mode === "trusted-proxy",
+        opts?.auth?.mode === "trusted-proxy" || verifiedTailscaleViewer,
         bootstrap?.config,
       );
       return true;
