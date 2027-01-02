@@ -91,6 +91,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 // Bounds one-shot search list fetches like the primary session list.
 internal const val SESSION_LIST_FETCH_LIMIT = 200
@@ -213,6 +214,12 @@ private data class ChatMetadataScope(
       if (sessionScoped) put("sessionKey", JsonPrimitive(sessionKey))
     }
 }
+
+private class ReceivedChatMetadata(
+  val revision: String?,
+  val commands: List<ChatCommandEntry>,
+  val swarmEnabled: Boolean,
+)
 
 private enum class ChatMetadataRefreshReason { Invalidation, Retry, Health, Status }
 
@@ -1103,6 +1110,9 @@ class ChatController internal constructor(
   private var lastHealthPollAtMs: Long? = null
   private val chatMetadataRequestSequence = AtomicLong(0)
   private var chatMetadataScope: ChatMetadataScope? = null
+  private val receivedChatMetadata = ConcurrentHashMap<ChatAgentSessionSelectionOwner, ReceivedChatMetadata>()
+
+  @Volatile private var legacyChatMetadataScope = AtomicReference<ChatCacheScope?>()
   private var chatMetadataLoaded = false
   private var chatMetadataRefresh: ChatMetadataRefresh? = null
   private var chatMetadataNeedsStatusRefresh = false
@@ -1361,6 +1371,7 @@ class ChatController internal constructor(
       clearSessionWindowWake()
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
+      legacyChatMetadataScope = AtomicReference()
       if (historyWindow?.disconnectedHello == null) {
         val owner = currentHistoryOwner()
         historyWindow =
@@ -1573,6 +1584,7 @@ class ChatController internal constructor(
     val gateway = gatewayId.trim().takeIf { it.isNotEmpty() } ?: return
     synchronized(gatewayScopeApplyLock) {
       lastSelectedChatSessionByOwner.keys.removeAll { it.gatewayStableId == gateway }
+      receivedChatMetadata.keys.removeAll { it.gatewayStableId == gateway }
       if (selectedManualTitle?.owner?.gatewayStableId == gateway) selectedManualTitle = null
       queuedRenames.entries.removeAll { it.value.gatewayId == gateway }
     }
@@ -6473,6 +6485,51 @@ class ChatController internal constructor(
     chatMetadataNeedsStatusRefresh = false
   }
 
+  private suspend fun requestChatMetadata(
+    cacheScope: ChatCacheScope?,
+    agentId: String,
+    params: JsonObject,
+  ): ReceivedChatMetadata {
+    val owner = ChatAgentSessionSelectionOwner(cacheScope?.gatewayId, agentId)
+    val received = receivedChatMetadata[owner]
+    val legacyScope = legacyChatMetadataScope
+    val response =
+      if (cacheScope != null && legacyScope.get() == cacheScope) {
+        requestGatewayJson(cacheScope.gatewayId, "chat.metadata", params)
+      } else {
+        val compactParams =
+          buildJsonObject {
+            params.forEach { (name, value) -> put(name, value) }
+            put("includeModels", JsonPrimitive(false))
+            received?.revision?.let { put("ifRevision", JsonPrimitive(it)) }
+          }
+        try {
+          requestGatewayJson(cacheScope?.gatewayId, "chat.metadata", compactParams)
+        } catch (err: GatewayRequestRejected) {
+          if (
+            err.gatewayError.code != "INVALID_REQUEST" ||
+            listOf("includeModels", "ifRevision").none { "unexpected property '$it'" in err.gatewayError.message }
+          ) {
+            throw err
+          }
+          if (cacheScope != null && cacheScope == currentCacheScope()) legacyScope.set(cacheScope)
+          requestGatewayJson(cacheScope?.gatewayId, "chat.metadata", params)
+        }
+      }
+    val root = response.asObjectOrNull()
+    if (received != null && root?.get("unchanged").asBooleanOrNull() == true) return received
+    val metadata =
+      ReceivedChatMetadata(
+        root.nonBlankString("revision"),
+        parseChatCommands(root),
+        root?.get("swarmEnabled").asBooleanOrNull() == true,
+      )
+    synchronized(gatewayScopeApplyLock) {
+      if (metadata.revision != null && cacheScope == currentCacheScope()) receivedChatMetadata[owner] = metadata
+    }
+    return metadata
+  }
+
   private fun isChatMetadataNotice(text: NativeText?): Boolean =
     text == chatMetadataLoadError || text == chatMetadataRefreshError ||
       (text != null && text == chatMetadataCatalogWarning)
@@ -6531,18 +6588,17 @@ class ChatController internal constructor(
         }
       var requestedSwarmState: Boolean? = null
       runCatchingCancellable {
-        val root =
-          requestGatewayJson(
-            requestCacheScope?.gatewayId,
-            "chat.metadata",
+        val metadata =
+          requestChatMetadata(
+            requestCacheScope,
+            metadataScope.agentId,
             metadataScope.params(gatewayAdvertisesCapability(SESSION_SCOPED_CHAT_METADATA_CAPABILITY) == true),
-          ).asObjectOrNull()
-        val metadataSwarmEnabled = root?.get("swarmEnabled").asBooleanOrNull() == true
+          )
         synchronized(gatewayScopeApplyLock) {
           if (!isCurrent()) return
-          _commands.value = parseChatCommands(root)
-          synchronized(swarmLock) { swarmEnabled = metadataSwarmEnabled }
-          requestedSwarmState = metadataSwarmEnabled
+          _commands.value = metadata.commands
+          synchronized(swarmLock) { swarmEnabled = metadata.swarmEnabled }
+          requestedSwarmState = metadata.swarmEnabled
         }
         metadataLoaded = true
         val catalogParams =

@@ -72,34 +72,98 @@ class ChatControllerCommandControlsTest {
   }
 
   @Test
-  fun healthEventRefreshesCommandsAfterReconnect() =
+  fun unchangedCommandsAreNotDownloadedAgainAfterReconnectOrChatSwitch() =
+    runTest {
+      var revision = "r1"
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.metadata") { paramsJson ->
+            if (paramsJson.orEmpty().contains("\"ifRevision\":\"$revision\"")) {
+              """{"unchanged":true,"swarmEnabled":true,"revision":"$revision"}"""
+            } else {
+              """{"commands":[{"name":"$revision","textAliases":["/$revision"]}],"swarmEnabled":true,"revision":"$revision"}"""
+            }
+          }
+          respond("chat.history", """{"sessionId":"loaded-session","messages":[]}""")
+          respond("health", "{}")
+          respond("sessions.list", """{"sessions":[]}""")
+        }
+
+      suspend fun sentRevision(read: suspend () -> Unit): String? {
+        val before = requests.size
+        read()
+        advanceUntilIdle()
+        val request = requests.drop(before).single { it.first == "chat.metadata" }
+        val params = json.parseToJsonElement(request.second.orEmpty()).jsonObject
+        assertEquals("false", params["includeModels"].toString())
+        return params["ifRevision"]?.jsonPrimitive?.content
+      }
+
+      fun names() = controller.commands.value.flatMap { it.textAliases }
+
+      assertNull(sentRevision { controller.handleGatewayEvent("health", null) })
+      assertEquals(listOf("/r1"), names())
+      controller.onDisconnected("gateway closed")
+      assertEquals(emptyList<String>(), names())
+      assertEquals("r1", sentRevision { controller.handleGatewayEvent("health", null) })
+      assertEquals(listOf("/r1"), names())
+      assertEquals("r1", sentRevision { controller.switchSession("agent:main:dashboard:other") })
+      assertEquals(listOf("/r1"), names())
+
+      revision = "r2"
+      val beforeWearRead = requests.size
+      assertEquals(true, controller.readSwarmSnapshotFor("agent:main:watch", "main")?.enabled)
+      val wearRequest = requests.drop(beforeWearRead).single { it.first == "chat.metadata" }
+      assertEquals("""{"agentId":"main"}""", wearRequest.second)
+
+      assertEquals("r1", sentRevision { controller.refreshCommands() })
+      assertEquals(listOf("/r2"), names())
+
+      controller.clearGatewayCache("gateway-test") {}
+      assertNull("Signing out drops the list", sentRevision { controller.refreshCommands() })
+    }
+
+  @Test
+  fun olderGatewaySkipsCompactMetadataAfterRejectionUntilReconnect() =
     runTest {
       val (controller, requests) =
         chatControllerTestSetup {
-          respond("chat.metadata", commandResponse("model", "Switch models", acceptsArgs = true))
+          respond("chat.metadata") { paramsJson ->
+            if (paramsJson.orEmpty().contains("includeModels")) {
+              throw GatewayRequestRejected(
+                ErrorShape(
+                  "INVALID_REQUEST",
+                  "invalid chat.metadata params: at root: unexpected property 'includeModels'",
+                ),
+              )
+            }
+            """{"commands":[{"name":"model","textAliases":["/model"]}],"swarmEnabled":true}"""
+          }
+          respond("sessions.list", """{"sessions":[]}""")
+        }
+
+      fun compactRequests() =
+        requests.filter { it.first == "chat.metadata" }.map { request ->
+          "includeModels" in json.parseToJsonElement(request.second.orEmpty()).jsonObject
         }
 
       controller.handleGatewayEvent("health", null)
       advanceUntilIdle()
-      assertEquals(
-        listOf("/model"),
-        controller.commands.value
-          .single()
-          .textAliases,
-      )
+
+      assertEquals(listOf("model"), controller.commands.value.map { it.name })
+      assertEquals(listOf(true, false), compactRequests())
+
+      controller.refreshCommands()
+      advanceUntilIdle()
+      assertEquals(listOf("model"), controller.commands.value.map { it.name })
+      assertEquals(true, controller.readSwarmSnapshotFor("agent:main:watch", "main")?.enabled)
+      assertEquals(listOf(true, false, false, false), compactRequests())
 
       controller.onDisconnected("gateway closed")
-      assertEquals(emptyList<ChatCommandEntry>(), controller.commands.value)
-
       controller.handleGatewayEvent("health", null)
       advanceUntilIdle()
-      assertEquals(
-        listOf("/model"),
-        controller.commands.value
-          .single()
-          .textAliases,
-      )
-      assertEquals(2, requests.count { it.first == "chat.metadata" })
+      assertEquals(listOf("model"), controller.commands.value.map { it.name })
+      assertEquals(listOf(true, false, false, false, true, false), compactRequests())
     }
 
   @Test
