@@ -82,6 +82,12 @@ the app to it. To hand over an existing app-managed Gateway, see
    npm install -g openclaw@<version> --allow-scripts=openclaw
    ```
 
+Existing asdf-managed Node installations can be reused. The app preserves its
+inherited environment, including `HOME`, when checking the Node and CLI versions.
+For pnpm installations, it searches both `~/Library/pnpm` and
+`~/Library/pnpm/bin` for the CLI. After changing a manual installation, choose
+**Check again** to repeat discovery.
+
 ## Launchd (Gateway as LaunchAgent)
 
 To run the Gateway as a background service, turn on **Keep OpenClaw running when
