@@ -31,6 +31,17 @@ export function probeTelegramRuntime(skill: string) {
   );
 }
 
+export function telegramUserStatus(skill: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
+  return execute(
+    ...telegramProofChild(process.execPath, [join(skill, "user-driver.mjs"), "status", "--json"], {
+      env,
+      timeout: 120_000,
+      maxBuffer: 65536,
+      signal,
+    }),
+  );
+}
+
 export function spawnTelegramRecorder(
   skill: string,
   args: string[],
@@ -39,9 +50,10 @@ export function spawnTelegramRecorder(
   signal: AbortSignal,
 ) {
   const [program, argv, options] = telegramProofChild(
-    "python3",
+    process.execPath,
     [
-      join(skill, "user-record.py"),
+      join(skill, "user-driver.mjs"),
+      "record",
       "--proof-parent-pid",
       String(process.pid),
       "--proof-deadline-unix-ms",
