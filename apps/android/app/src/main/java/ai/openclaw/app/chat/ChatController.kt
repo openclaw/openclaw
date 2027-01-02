@@ -729,6 +729,9 @@ class ChatController internal constructor(
   internal val selectedActiveRunPresentation: StateFlow<ChatActiveRunPresentation> =
     selectedActiveRunPresentationState.asStateFlow()
 
+  private val disconnectedReplyState = MutableStateFlow<ChatDisconnectedReply?>(null)
+  internal val disconnectedReply: StateFlow<ChatDisconnectedReply?> = disconnectedReplyState.asStateFlow()
+
   private val streamingAssistantState = MutableStateFlow<StreamingAssistant?>(null)
   internal val streamingAssistant: StateFlow<StreamingAssistant?> = streamingAssistantState.asStateFlow()
   private val refreshingRepliesState = MutableStateFlow<List<ReplyRefresh>>(emptyList())
@@ -1284,6 +1287,15 @@ class ChatController internal constructor(
     retireMainSessionReadiness()
     clearOutboxBranchReconciliation()
     synchronized(gatewayScopeApplyLock) {
+      val interrupted = selectedActiveRunPresentationState.value.takeIf { it.count > 0 && !it.stopping }
+      val interruptedOwner = currentChatComposerRoutingOwner()
+      val interruptedText = streamingAssistantState.value?.text.orEmpty()
+      // Each refused reconnect lands here again, after the live reply was cleared. Keep what the first drop saved.
+      val alreadySaved = interruptedText.isBlank() && disconnectedReplyState.value?.owner == interruptedOwner
+      if (interrupted != null && interruptedOwner != null && !alreadySaved) {
+        disconnectedReplyState.value =
+          ChatDisconnectedReply(interruptedOwner, interrupted.runId, interruptedText, turnToolCallsById.values.count { it.isComplete })
+      }
       clearSessionWindowWake()
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
@@ -1419,6 +1431,7 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       if (retireRunState) {
         restoreRunStateOnReconnect = false
+        disconnectedReplyState.value = null
         clearPendingRuns()
         clearLiveRunUi()
       }
@@ -6816,7 +6829,10 @@ class ChatController internal constructor(
           publishGatewayState(lease, ::isCurrent) {
             pendingHealthRefresh = null
             if (healthy == true) {
-              if (historyGeneration != null) restoreRunStateOnReconnect = false
+              if (historyGeneration != null) {
+                restoreRunStateOnReconnect = false
+                disconnectedReplyState.value = null
+              }
               markHealthOk()
             } else if (healthy == false) {
               _healthOk.value = false

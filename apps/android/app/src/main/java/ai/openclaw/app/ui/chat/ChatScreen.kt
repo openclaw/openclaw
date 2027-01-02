@@ -304,6 +304,11 @@ internal fun ChatScreen(
       messages = messages,
     )
   val stoppableUploadIds by viewModel.chatStoppableUploadIds.collectAsState()
+  val lastDisconnectedReply by viewModel.chatDisconnectedReply.collectAsState()
+  val disconnectedReply = lastDisconnectedReply?.takeIf { it.owner == composerOwner && !healthOk }
+
+  // A longer outage has its own panel with ways to fix the connection.
+  val replyInterrupted = disconnectedReply != null && offlineNotice != ChatOfflineNoticeKind.Panel
   var openDelivery by remember(composerOwner) { mutableStateOf<ChatOutboxItem?>(null) }
   val sendingMessageIds = remember(outboxItems) { chatSendingMessageIds(outboxItems) }
   val steeringMessages =
@@ -1054,7 +1059,7 @@ internal fun ChatScreen(
         is ChatCommandReceipt.Automatic -> automaticReview = receipt
       }
     },
-    streamingAssistant = streamingAssistant,
+    streamingAssistant = streamingAssistant ?: disconnectedReply?.asStreamingAssistant(),
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
@@ -1137,6 +1142,7 @@ internal fun ChatScreen(
         onEdit = viewModel::editQueuedChatMessage,
         onDiscard = viewModel::discardQueuedChatMessage,
       )
+      if (disconnectedReply != null && replyInterrupted) ChatInterruptedReplyStatus(disconnectedReply, viewModel::refreshGatewayConnection)
       if (inputDrafts.isRestored(composerOwner)) {
         ClawStatusStrip(
           text = nativeString("Draft restored"),
@@ -1282,7 +1288,7 @@ internal fun ChatScreen(
         modelPickerEnabled = canWriteSessionSettings && (gatewayConnectionDisplay.isConnected || thinkingSupported),
         permissionLabel = if (permissionModePending) nativeString("Applying permissions…") else chatPermissionModeLabel(activeSession?.permissionMode),
         permissionsEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-        offlineNotice = connectionNotice,
+        offlineNotice = if (replyInterrupted) ChatOfflineNoticeKind.None else connectionNotice,
         gatewayName = pairedGateways.firstOrNull { it.stableId == activeGatewayStableId }?.displayName ?: nativeString("Gateway"),
         offlineStatus = offlineStatus,
         activeRunCount = selectedActiveRun.count,
