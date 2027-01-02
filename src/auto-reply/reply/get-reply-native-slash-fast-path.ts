@@ -113,7 +113,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     if (
       persistence.status === "lifecycle-invalidated" &&
       persistence.entry &&
-      persistence.entry.sessionId !== sessionState.sessionId &&
+      persistence.entry.archivedAt === undefined &&
       !params.opts?.expectedExistingSessionId
     ) {
       sessionState = await initFastReplySessionState(params);
