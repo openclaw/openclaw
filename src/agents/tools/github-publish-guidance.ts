@@ -13,7 +13,7 @@ export function describeGitHubPublishTool(options: {
     "GitHub issues and PRs via Gateway credentials. Follow next.",
     "- readiness: observe only; optional publishingSessionKey and existing requestId. Never resubmit.",
     "- inspect_pr: read a PR by pullRequestUrl.",
-    "- create_issue: title, optional body (registered project).",
+    "- create_issue: title, optional body (maximum 8192 characters, registered project).",
     "- create_comment: issueNumber/body (same project).",
   ];
   if (options.publicationAvailable) {
