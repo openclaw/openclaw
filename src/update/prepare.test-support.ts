@@ -23,7 +23,12 @@ const nodeExecPath = requireNodeTool("node");
 export let root: string;
 export let bin: string;
 export let node: string;
+let retainRoot = false;
 const originalPath = process.env.PATH;
+
+export function retainPreparationFixture() {
+  retainRoot = true;
+}
 
 export async function executable(name: string, source: string, runtime = process.execPath) {
   const file = path.join(bin, name);
@@ -60,6 +65,7 @@ process.exit(result.status ?? 1);
 }
 
 beforeEach(async () => {
+  retainRoot = false;
   root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-prepare-"));
   bin = path.join(root, "bin");
   await fs.mkdir(bin);
@@ -88,7 +94,9 @@ afterEach(async () => {
   await closeDefaultRetainedNativeWorkerSource();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  await fs.rm(root, { recursive: true, force: true });
+  if (!retainRoot) {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 export async function repository(
