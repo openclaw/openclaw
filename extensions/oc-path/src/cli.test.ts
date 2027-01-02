@@ -263,6 +263,27 @@ describe("openclaw path CLI", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ count: 2 });
   });
 
+  it("uses --cwd for relative --file overrides across path commands", async () => {
+    const { workspaceDir, filePath } = fileFixture("override.json");
+    const options = { cwd: workspaceDir, file: "override.json", json: true };
+    const before = '{"count":2}';
+    writeFileSync(filePath, before);
+    const resolve = createTestRuntime();
+    const find = createTestRuntime();
+    const emit = createTestRuntime();
+    const set = createTestRuntime();
+    await pathResolveCommand("oc://alias.json/count", options, resolve);
+    await pathFindCommand("oc://alias.json/*", options, find);
+    await pathEmitCommand("alias.json", options, emit);
+    await pathSetCommand("oc://alias.json/count", "3", { ...options, dryRun: true }, set);
+    expect([resolve, find, emit, set].map((rt) => rt.exitCode)).toEqual([0, 0, 0, 0]);
+    expect(JSON.parse(stdoutText(resolve)).match.valueText).toBe("2");
+    expect(JSON.parse(stdoutText(find)).matches).toMatchObject([{ match: { valueText: "2" } }]);
+    expect(JSON.parse(stdoutText(emit)).bytes).toBe(before);
+    expect(JSON.parse(JSON.parse(stdoutText(set)).bytes)).toEqual({ count: 3 });
+    expect(readFileSync(filePath, "utf8")).toBe(before);
+  });
+
   describe("resolve", () => {
     it("CLI-R02 returns 1 for not-found path", async () => {
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");

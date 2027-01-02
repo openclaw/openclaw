@@ -157,11 +157,8 @@ async function loadOcPathFile(
   return parseMd(raw);
 }
 
-function resolveFsPath(path: OcPath, options: PathCommandOptions): string {
-  if (options.file !== undefined) {
-    return resolvePath(options.file);
-  }
-  return resolvePath(options.cwd ?? process.cwd(), path.file);
+function resolveFsPath(file: string, options: PathCommandOptions): string {
+  return resolvePath(options.cwd ?? process.cwd(), options.file ?? file);
 }
 
 function formatMatchHuman(match: OcMatch): string {
@@ -241,7 +238,11 @@ export function registerPathCli(program: Command): void {
     if (ocPath === null) {
       return;
     }
-    const ast = await loadOcPathFile(resolveFsPath(ocPath, options), inferKind(ocPath.file), mode);
+    const ast = await loadOcPathFile(
+      resolveFsPath(ocPath.file, options),
+      inferKind(ocPath.file),
+      mode,
+    );
     if (ast === null) {
       return;
     }
@@ -286,7 +287,7 @@ export function registerPathCli(program: Command): void {
       return;
     }
     const ast = await loadOcPathFile(
-      resolveFsPath(pattern, options),
+      resolveFsPath(pattern.file, options),
       inferKind(pattern.file),
       mode,
     );
@@ -353,7 +354,7 @@ export function registerPathCli(program: Command): void {
     if (ocPath === null) {
       return;
     }
-    const fsPath = resolveFsPath(ocPath, options);
+    const fsPath = resolveFsPath(ocPath.file, options);
     const ast = await loadOcPathFile(fsPath, inferKind(ocPath.file), mode, { requireUtf8: true });
     if (ast === null) {
       return;
@@ -496,10 +497,7 @@ export function registerPathCli(program: Command): void {
       .argument("<file>", "Path to a workspace file"),
   ).action(async (fileArg: string, options: PathCommandOptions) => {
     const mode = detectMode(options);
-    const fsPath =
-      options.file !== undefined
-        ? resolvePath(options.file)
-        : resolvePath(options.cwd ?? process.cwd(), fileArg);
+    const fsPath = resolveFsPath(fileArg, options);
     const ast = await loadOcPathFile(fsPath, inferKind(fsPath) ?? inferKind(fileArg), mode, {
       requireUtf8: true,
     });
