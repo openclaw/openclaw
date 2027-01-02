@@ -218,6 +218,17 @@ Run the [Gateway desktop](#gateway-desktop) commands and check the Gateway logs 
 | `COMPUTER_UNSUPPORTED_KEY`                           | A digit, punctuation, or unknown `key` value.                                                                                    | Send the text through `type`.                                                                                                                                                                                   |
 | `COMPUTER_DRIVER_ERROR` / `COMPUTER_INVALID_REQUEST` | The driver failed, or the action arguments were malformed.                                                                       | Check the driver state, take a screenshot, and correct the arguments.                                                                                                                                           |
 
+### Wayland screenshots
+
+On Linux, the driver uses X11. Its native Wayland support is off unless the node host's environment contains `CUA_DRIVER_RS_ENABLE_WAYLAND=1`.
+
+With that setting, some desktops let the driver take a screenshot directly. On others it uses the desktop portal, and `screen.snapshot` needs the desktop's permission:
+
+- `xdg-desktop-portal Screenshot denied`: the desktop refused. Allow screenshots for the node host in the desktop's privacy settings.
+- `xdg-desktop-portal Screenshot not granted`: the desktop ended the request and gave no reason. Check the logs of its portal service and the screenshot permission.
+
+Then take the screenshot again. You do not need to restart the node host.
+
 <a id="desktop-stream-troubleshooting" />
 
 ### Desktop stream
