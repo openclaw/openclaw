@@ -14425,6 +14425,22 @@ struct ChatViewModelSessionManagementTests {
         #expect(await MainActor.run { vm.errorText } == "Couldn’t update this chat.")
     }
 
+    @Test @MainActor func `archiving says whether the Gateway accepted it`() async {
+        for refused in [false, true] {
+            let transport = TestChatTransport(
+                historyResponses: [],
+                setSessionArchivedHook: { _, _ in
+                    if refused { throw OpenClawChatTransportSendError.notDispatched }
+                })
+            let model = OpenClawChatViewModel(sessionKey: "agent:main:topic", transport: transport)
+            defer { model.detachTransport() }
+            let side = sessionEntry(key: "agent:main:side", sessionId: "side-session")
+            model.sessions = [side]
+            #expect(await model.setSessionArchived(side, archived: true)?.value == !refused)
+            #expect(model.sessions.contains { $0.key == side.key } == refused)
+        }
+    }
+
     @Test @MainActor func `a failed chat rename keeps newer run activity`() async {
         let transport = TestChatTransport(
             historyResponses: [],

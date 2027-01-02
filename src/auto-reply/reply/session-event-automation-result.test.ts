@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -30,6 +31,7 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
@@ -214,6 +216,65 @@ it("does not replay a queued webhook after a transcript hook reads and blocks it
     await gateway().restoreDeferredSessionEvents(job);
     expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
   }));
+
+it.for([
+  ["reminder", { kind: "systemEvent", text: request }, true],
+  ["reminder made in that other chat", { kind: "systemEvent", text: request }, false],
+  ["agent turn", { kind: "agentTurn", message: request }, false],
+] as const)(
+  "checks who may use a chat's own workspace after an edit from another chat: %s",
+  ([label, payload, runs], { signal, onTestFinished }) =>
+    runEventFixture("edited-from-chat", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const scope = { agentId: "main", sessionKey: "agent:main:main" };
+      const project = path.join(state.workspaceDir, "project");
+      await fs.mkdir(project, { recursive: true });
+      await replaceSessionEntry(scope, {
+        sessionId: "main-session",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        spawnedCwd: project,
+      });
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      const job: CronStoredJob = {
+        ...makeCronJob({ agentId: "main", sessionTarget: "main", delivery: { mode: "none" } }),
+        payload,
+        ...(label === "reminder made in that other chat"
+          ? { owner: { agentId: "main", sessionKey: "agent:main:other" } }
+          : {}),
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          channelRequester: {
+            version: 1,
+            channel: "telegram",
+            accountId: "default",
+            senderId: "123",
+          },
+        },
+      };
+      const result = await runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        ...scope,
+        admissionSource: resolveCronRunAdmissionSource(job),
+        cfg,
+        job,
+        text: request,
+        deliveryAttemptFence: null,
+        abortSignal: signal,
+      });
+      expect(model.mock.calls.length, result.error).toBe(runs ? 1 : 0);
+      if (runs) {
+        expect(result.status).toBe("ok");
+        expect(model.mock.calls[0]?.[0].cwd).toBe(project);
+      } else {
+        expect(result.error).toContain("can only use the workspace of the conversation");
+      }
+    }),
+);
 
 it.for(["stop", "custody-changed"] as const)(
   "settles a scheduled notice when dispatch is reported after %s",

@@ -79,6 +79,29 @@ describe("fitOverWindowContext", () => {
     expect(fitted?.messages.filter(({ role }) => role === "toolResult")).toHaveLength(1);
   });
 
+  it("keeps the current turn's tool results and trims older messages around them", () => {
+    const older = Array.from({ length: 6 }, (_, index) => [
+      user(`old ${index} ${"word ".repeat(8_000)}`),
+      ...round(`old-${index}`),
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: `done ${index}` }],
+        stopReason: "stop",
+        timestamp: 1,
+      }) as Message,
+    ]).flat();
+    const active = [...round("a"), ...round("b")];
+    const results = active.filter(({ role }) => role === "toolResult");
+    const fitted = fit([...older, user("read both"), ...active], 20_000)!.messages;
+    expect(fitted).toEqual(expect.arrayContaining(results));
+  });
+
+  it("keeps the newest tool results when the whole turn is too large", () => {
+    const active = ["a", "b", "c", "d"].flatMap(round);
+    const fitted = fit([user("read all"), ...active], 6_000)!.messages;
+    expect(fitted).toContain(active.at(-1));
+    expect(JSON.stringify(fitted)).toContain("[tool result omitted");
+  });
+
   it("keeps every request still waiting for an answer, even before an operator update", () => {
     const steers = [1, 2].map((id) => user(`steer ${id} ${"word ".repeat(3_000)}`));
     const update: Message = {

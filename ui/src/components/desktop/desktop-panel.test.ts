@@ -152,6 +152,7 @@ describe("embedded desktop panel presentation", () => {
 
     await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
     await panel.updateComplete;
+    expect(document.title).toBe(`Desktop · ${desktopEnvironment.id}`);
     connect.mock.calls[0]?.[0].onDisconnect?.({ clean: true, code: 4000, reason });
 
     await waitForSolid(() => expect(panel.textContent).toContain(notice));
