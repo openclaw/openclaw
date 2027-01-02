@@ -127,6 +127,28 @@ afterEach(async () => {
 });
 
 describe("chat metadata store", () => {
+  it("invalidates a mounted chat when its account listing expires", async () => {
+    vi.useFakeTimers();
+    const listener = vi.fn();
+    mount(retained, listener);
+    const listing = {
+      id: "limited",
+      name: "Limited",
+      provider: "test",
+      listingValidUntil: Date.now() + 1000,
+    };
+    publishModelCatalogResult(beginModelCatalogRead(client, retained), retained, {
+      models: [listing],
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listener).toHaveBeenCalledWith({
+      type: "invalidated",
+      scope: "full",
+      refreshSessionFacts: false,
+    });
+    expect(peekModelCatalog(client, retained, { allowStale: true })?.models).toEqual([]);
+  });
+
   it("keeps the startup catalog when cron bindings load and refreshes on a catalog change", async () => {
     mount(retained);
     const snapshot = beginModelCatalogSnapshot(client, retained);

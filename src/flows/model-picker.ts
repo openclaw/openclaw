@@ -18,6 +18,7 @@ import {
   createProviderAuthChecker,
   type ProviderModelAuthChecker,
 } from "../agents/model-provider-auth.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { formatLiteralProviderPrefixedModelRef } from "../agents/model-ref-shared.js";
 import { createModelPickerVisibleProviderPredicate } from "../agents/model-runtime-aliases.js";
 import {
@@ -437,16 +438,16 @@ export async function promptDefaultModel(
   const canOffer = createPickerListingPolicy(
     loadManifestMetadataSnapshot({ config: cfg, workspaceDir: params.workspaceDir }),
   );
-  const canKeep = resolved && canOffer({ provider: resolved.provider, id: resolved.model });
-  const allowKeep = (params.allowKeep ?? true) && Boolean(canKeep);
-  const resolvedKey = canKeep ? modelKey(resolved.provider, resolved.model) : "";
-  const configuredKey = configuredRaw ? resolvedKey : "";
+  const resolvedKey = resolved ? modelKey(resolved.provider, resolved.model) : "";
+  const canSeed = resolved && canOffer({ provider: resolved.provider, id: resolved.model });
+  const allowKeep = (params.allowKeep ?? true) && Boolean(resolved && (configuredRaw || canSeed));
+  const configuredKey = configuredRaw && canSeed ? resolvedKey : "";
   const promptManual = async (allowBlank = allowKeep): Promise<PromptDefaultModelResult> => {
     const modelInput = await params.prompter.text({
       message: allowBlank
         ? t("wizard.model.defaultModelBlankToKeep")
         : t("wizard.model.defaultModel"),
-      initialValue: canKeep ? configuredRaw || resolvedKey || undefined : undefined,
+      initialValue: canSeed ? configuredRaw || resolvedKey || undefined : undefined,
       placeholder: "provider/model",
       validate: allowBlank
         ? undefined
@@ -681,7 +682,8 @@ export async function promptDefaultModel(
   const firstPreferredModelKey = firstPreferredModel
     ? modelCatalogEntryKey(firstPreferredModel)
     : undefined;
-  let initialValue: string | undefined = allowKeep ? KEEP_VALUE : configuredKey || undefined;
+  const currentChoice = configuredRaw && seen.has(resolvedKey) ? resolvedKey : configuredKey;
+  let initialValue: string | undefined = allowKeep ? KEEP_VALUE : currentChoice || undefined;
   if (!allowKeep && firstPreferredModelKey) {
     initialValue = firstPreferredModelKey;
   } else if (
@@ -743,8 +745,8 @@ export async function promptModelAllowlist(params: {
     }),
   );
   const canSeed = (key: string) => {
-    const entry = splitModelKey(key);
-    return !entry || canOffer(entry);
+    const entry = splitModelKey(splitTrailingAuthProfile(key).model);
+    return !entry || Boolean(canOffer(entry));
   };
   const existingKeys = resolveConfiguredModelKeys(cfg);
   const configuredRaw = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model) ?? "";
@@ -842,7 +844,14 @@ export async function promptModelAllowlist(params: {
         return {};
       }
     }
-    return { models: selected, ...(scopeKeys ? { scopeKeys } : {}) };
+    return scopeKeys
+      ? { models: selected, scopeKeys }
+      : {
+          models: seeds.retainHidden(
+            selected,
+            options.map(({ value }) => value),
+          ),
+        };
   };
 
   const scopedFastKeys =
@@ -930,7 +939,7 @@ export async function promptModelAllowlist(params: {
       placeholder: "provider/model, other-provider/model",
     });
     const models = normalizeModelKeys((raw ?? "").split(","));
-    return models.length > 0 ? { models } : {};
+    return models.length > 0 ? { models: seeds.retainHidden(models, []) } : {};
   }
 
   const literalPrefixProviders = await resolveLiteralPrefixProviderIds({

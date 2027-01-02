@@ -14,6 +14,7 @@ import {
 } from "./gateway-availability.ts";
 import {
   invalidateModelCatalogCache,
+  currentModelListings,
   peekModelCatalogByKey,
   isModelCatalogRetired,
   beginModelCatalogRead,
@@ -222,7 +223,13 @@ export async function loadModelCatalog(
               !params.refresh && pending.statusChanged,
             );
           }
-          pending.resolve(result);
+          pending.resolve(
+            currentModelListings(
+              result,
+              pending.retired ||
+                (pending.statusChanged && Boolean(result.pendingProviders?.length)),
+            ),
+          );
         }),
       (error: unknown) => settle(() => pending.reject(error)),
     )

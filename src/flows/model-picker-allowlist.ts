@@ -29,6 +29,7 @@ export function createPickerSeeds(params: {
   fallbacks: string[];
 }): {
   scoped: (scope: string[]) => string[];
+  retainHidden: (selection: string[], offered: string[]) => string[];
   text: (configuredKeys: string[]) => { message: string; initialValue: string };
 } {
   const policy =
@@ -56,6 +57,13 @@ export function createPickerSeeds(params: {
     agentId: params.agentId,
   }).refs;
   return {
+    retainHidden: (selection, offered) => {
+      const saved = fallbackOnly ? params.fallbacks : savedRefs;
+      const hidden = saved.filter(
+        (key) => params.canSeed && !params.canSeed(key) && !offered.includes(key),
+      );
+      return hidden.length ? normalizeModelKeys([...hidden, ...selection]) : selection;
+    },
     scoped: (scope) =>
       normalizeModelKeys([
         ...(fallbackOnly ? [params.primary, ...params.fallbacks] : params.initialSeeds),

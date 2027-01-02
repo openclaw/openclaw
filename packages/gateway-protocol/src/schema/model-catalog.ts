@@ -134,6 +134,7 @@ export const ModelChoiceSchema = closedObject({
   ...ProviderPresentationSchema.properties,
   alias: Type.Optional(NonEmptyString),
   family: Type.Optional(ModelFamilyString),
+  listingValidUntil: Type.Optional(Type.Integer({ minimum: 0 })),
   tags: Type.Optional(Type.Array(NonEmptyString)),
   ...ModelRuntimeProperties,
   agentRuntime: Type.Optional(GatewayAgentRuntimeSchema),

@@ -25,15 +25,11 @@ export function createPickerListingPolicy(metadata: PluginMetadataSnapshot) {
     snapshot?: ModelCatalogSnapshot,
     evaluation?: ModelAuthAvailabilityEvaluation,
     outcomes = snapshot?.providerOutcomes,
-  ): boolean => {
+  ): { listingValidUntil?: number } | undefined => {
     const provider = normalizeProviderId(entry.provider);
-    const models = required.get(provider);
-    if (!models) {
-      return true;
-    }
     const id = normalizeLowercaseStringOrEmpty(entry.id);
-    if (!models.has(id)) {
-      return true;
+    if (!required.get(provider)?.has(id)) {
+      return {};
     }
     if (
       !snapshot ||
@@ -46,19 +42,18 @@ export function createPickerListingPolicy(metadata: PluginMetadataSnapshot) {
           (!failure.provider || normalizeProviderId(failure.provider) === provider),
       )
     ) {
-      return false;
+      return undefined;
     }
-    return (
-      outcomes?.some(
-        (outcome) =>
-          outcome.status === "ready" &&
-          normalizeProviderId(outcome.provider) === provider &&
-          outcome.profileId === evaluation.selectedProfileId &&
-          (outcome.listingValidUntil ?? 0) > Date.now() &&
-          outcome.listedModelIds &&
-          indexListing(outcome.listedModelIds).has(id),
-      ) ?? false
+    const listing = outcomes?.find(
+      (outcome) =>
+        outcome.status === "ready" &&
+        normalizeProviderId(outcome.provider) === provider &&
+        outcome.profileId === evaluation.selectedProfileId &&
+        (outcome.listingValidUntil ?? 0) > Date.now() &&
+        outcome.listedModelIds &&
+        indexListing(outcome.listedModelIds).has(id),
     );
+    return listing ? { listingValidUntil: listing.listingValidUntil } : undefined;
   };
 }
 

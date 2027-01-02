@@ -1,7 +1,20 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
 import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
+import { discoveryOnlyModelRefs } from "../../../../src/shared/provider-names.generated.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
+
+export function requiresModelListing(value: string): boolean {
+  const { model } = splitTrailingAuthProfile(value);
+  return discoveryOnlyModelRefs.includes(normalizeAgentModelRefForConfig(model).toLowerCase());
+}
+
+export function hasCurrentModelListing(entry: ModelCatalogEntry): boolean {
+  return entry.listingValidUntil !== undefined
+    ? entry.listingValidUntil > Date.now()
+    : !discoveryOnlyModelRefs.includes(chatModelKey(entry).toLowerCase());
+}
 
 export function normalizeChatModelProviderId(provider: string): string {
   const normalized = provider.trim().toLowerCase();

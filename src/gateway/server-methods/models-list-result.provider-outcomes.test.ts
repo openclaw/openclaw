@@ -681,6 +681,10 @@ it("requires current, selected-account evidence for discovery-only picker entrie
         .map((model) => model.id);
       expect(ids, `${name}/${view}`).toContain(stable);
       expect(ids.includes(beta), `${name}/${view}`).toBe(visible);
+      expect(result.models.find((row) => row.id === beta)?.listingValidUntil).toBe(
+        visible ? ready.listingValidUntil : undefined,
+      );
+      expect(result.models.find((row) => row.id === stable)?.listingValidUntil).toBeUndefined();
     }
   }
 });
