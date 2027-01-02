@@ -6,8 +6,10 @@ import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import type { ChannelSetupPlugin } from "../../channels/plugins/setup-wizard-types.js";
 import { createConfigIO, readConfigFileSnapshot } from "../../config/config.js";
 import { hashConfigRaw } from "../../config/io.read-helpers.js";
+import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { coerceSecretRef } from "../../config/types.secrets.js";
+import * as channelSetup from "../../flows/channel-setup.js";
 import { listSecretStoreEntries, readSecretStoreValue } from "../../secrets/store/secret-store.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { restoreAndClearMocks } from "../../test-utils/mock-cleanup.js";
@@ -17,6 +19,8 @@ import { registerConfigureCommand } from "./register.configure.js";
 
 const mocks = vi.hoisted(() => ({
   select: vi.fn(),
+  confirm: vi.fn(),
+  note: vi.fn(),
   outro: vi.fn(),
   createClackPrompter: vi.fn(),
   listPlugins: vi.fn<() => ChannelSetupPlugin[]>(),
@@ -42,11 +46,15 @@ vi.mock("../../commands/configure.shared.js", async (importOriginal) => ({
   intro: vi.fn(),
   outro: mocks.outro,
   select: mocks.select,
+  confirm: mocks.confirm,
 }));
 vi.mock("../../wizard/clack-prompter.js", () => ({
   createClackPrompter: mocks.createClackPrompter,
 }));
-vi.mock("../../../packages/terminal-core/src/note.js", () => ({ note: vi.fn() }));
+vi.mock("../../../packages/terminal-core/src/note.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../packages/terminal-core/src/note.js")>()),
+  note: mocks.note,
+}));
 vi.mock("../../commands/onboard-helpers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../commands/onboard-helpers.js")>()),
   probeGatewayReachable: vi.fn(async () => ({ ok: true })),
@@ -62,7 +70,11 @@ vi.mock("../../commands/channel-setup/discovery.js", async (importOriginal) => (
   resolveChannelSetupEntries: mocks.discover,
 }));
 
-afterEach(restoreAndClearMocks);
+afterEach(() => {
+  restoreAndClearMocks();
+  mocks.select.mockReset();
+  mocks.confirm.mockReset();
+});
 
 it("registered configure continues with canonical config after the committed-path channel callback", () =>
   withOpenClawTestState(
@@ -175,6 +187,164 @@ it("registered configure continues with canonical config after the committed-pat
       expect(mocks.runtime.exit).not.toHaveBeenCalled();
     },
   ));
+
+const remove = (id: string) =>
+  mocks.select.mockResolvedValueOnce("remove").mockResolvedValueOnce({ kind: "channel", id });
+const smallChannel = { enabled: false };
+const rules = (count: number) =>
+  Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [`-100${index}`, { requireMention: true }]),
+  );
+const largeTelegram = { enabled: false, groups: rules(30) };
+
+async function runConfigure(...sections: string[]) {
+  const program = new Command();
+  registerConfigureCommand(program);
+  await program.parseAsync(
+    ["configure", ...sections.flatMap((section) => ["--section", section])],
+    { from: "user" },
+  );
+}
+
+it("registered configure saves a removal that empties most of the config", () =>
+  withOpenClawTestState({ layout: "split" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local", port: 19001 },
+      channels: { telegram: largeTelegram },
+    });
+    mocks.select.mockResolvedValueOnce("local");
+    remove("telegram");
+    mocks.confirm.mockResolvedValueOnce(true);
+
+    await runConfigure("channels", "health");
+
+    expect(JSON.parse(await fs.readFile(state.configPath, "utf8")).channels).toBeUndefined();
+    expect(mocks.health).toHaveBeenCalledOnce();
+  }));
+
+it.each([
+  { second: "larger removal", answer: "remove", channels: undefined },
+  { second: "account deletion", answer: "configure", channels: { telegram: largeTelegram } },
+])(
+  "registered configure checks the $second after a removal in the same run",
+  ({ answer, channels }) =>
+    withOpenClawTestState({ layout: "split" }, async (state) => {
+      await state.writeConfig({
+        gateway: { port: 19001 },
+        channels: { slack: smallChannel, telegram: largeTelegram },
+      });
+      vi.spyOn(channelSetup, "setupChannels").mockImplementation(async (cfg) => ({
+        ...cfg,
+        channels: {},
+      }));
+      for (const choice of [
+        "local",
+        "channels",
+        "remove",
+        { kind: "channel", id: "slack" },
+        { kind: "done" },
+        "channels",
+        answer,
+        ...(answer === "remove" ? [{ kind: "channel", id: "telegram" }, "__continue"] : []),
+      ]) {
+        mocks.select.mockResolvedValueOnce(choice);
+      }
+      mocks.confirm.mockResolvedValue(true);
+
+      if (channels) {
+        await expect(runConfigure()).rejects.toThrow("exit:1");
+      } else {
+        await runConfigure();
+      }
+
+      const written = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+      expect(written.channels).toEqual(channels);
+      expect(written.gateway).toEqual({ mode: "local", port: 19001 });
+    }),
+);
+
+it.each([
+  { change: "a port", gateway: { port: 19002 } },
+  { change: "a remote mode", gateway: { mode: "remote" } },
+  { change: "an account in the removed channel", telegram: { accounts: { ops: {} } } },
+  {
+    change: "a remote mode and a larger channel",
+    gateway: { mode: "remote" },
+    channels: { slack: { enabled: false, channels: rules(60) } },
+  },
+  { change: "a syntax error", suffix: "," },
+])("registered configure keeps $change saved during a large removal", (saved) =>
+  withOpenClawTestState({ layout: "split" }, async (state) => {
+    const gateway = { mode: "local", port: 19001 };
+    await state.writeConfig({ gateway, channels: { telegram: largeTelegram } });
+    mocks.select.mockResolvedValueOnce("local");
+    remove("telegram");
+    let current = "";
+    mocks.confirm.mockImplementationOnce(async () => {
+      await state.writeConfig({
+        gateway: { ...gateway, ...saved.gateway },
+        channels: { telegram: { ...largeTelegram, ...saved.telegram }, ...saved.channels },
+      });
+      await fs.appendFile(state.configPath, saved.suffix ?? "");
+      current = await fs.readFile(state.configPath, "utf8");
+      return true;
+    });
+
+    await expect(runConfigure("channels", "health")).rejects.toThrow("exit:1");
+
+    expect(await fs.readFile(state.configPath, "utf8")).toBe(current);
+    expect(mocks.health).not.toHaveBeenCalled();
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("run the command again"),
+      "Config",
+    );
+  }),
+);
+
+it("registered configure stops a removal when an included config target changes", () =>
+  withOpenClawTestState({ layout: "split" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local", port: 19001 },
+      channels: { telegram: smallChannel },
+    });
+    const before = await fs.readFile(state.configPath, "utf8");
+    remove("telegram");
+    mocks.confirm.mockResolvedValueOnce(true);
+    const write = vi
+      .spyOn(setupShared, "writeWizardConfigFile")
+      .mockRejectedValueOnce(
+        new ConfigMutationConflictError("included config target changed", { retryable: false }),
+      );
+
+    await expect(runConfigure("channels")).rejects.toThrow("exit:1");
+
+    expect(write).toHaveBeenCalledOnce();
+    expect(mocks.note).not.toHaveBeenCalledWith(
+      expect.stringContaining("run the command again"),
+      "Config",
+    );
+    expect(await fs.readFile(state.configPath, "utf8")).toBe(before);
+  }));
+
+it("registered configure applies a small removal to a port saved meanwhile", () =>
+  withOpenClawTestState({ layout: "split" }, async (state) => {
+    const config = {
+      gateway: { mode: "local", port: 19001 },
+      channels: { telegram: smallChannel },
+    };
+    await state.writeConfig(config);
+    remove("telegram");
+    mocks.confirm.mockImplementationOnce(async () => {
+      await state.writeConfig({ ...config, gateway: { mode: "local", port: 19002 } });
+      return true;
+    });
+
+    await runConfigure("channels");
+
+    const written = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+    expect(written.channels).toBeUndefined();
+    expect(written.gateway).toEqual({ mode: "local", port: 19002 });
+  }));
 
 it.each([false, true])("registered configure checks writability (read-only: %s)", (readOnly) =>
   withOpenClawTestState(

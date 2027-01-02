@@ -11,6 +11,7 @@ import { describeCodexNativeWebSearch } from "../agents/codex-native-web-search.
 import { formatCliCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshotForWrite, resolveGatewayPort } from "../config/config.js";
 import { logConfigUpdated } from "../config/logging.js";
+import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
 import { validateGatewayPortInput } from "../gateway/gateway-config-prompts.shared.js";
@@ -372,6 +373,8 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
 
     let nextConfig = { ...baseConfig };
     let mergeBaseConfig = structuredClone(baseConfig);
+    let savedHash = currentBaseHash;
+    let channelRemoved = false;
     let hasPendingConfig = shouldPromptGatewayRunMode && nextConfig.gateway?.mode !== "local";
     if (hasPendingConfig) {
       nextConfig = {
@@ -416,10 +419,26 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         previousConfig: mergeBaseConfig,
       });
 
-      const committed = await writeWizardConfigFile(nextConfig, {
-        mergeBase: mergeBaseConfig,
-        writeOptions: configWriteOwnership,
-      });
+      const save = (unchangedFile?: { allowConfigSizeDrop: true; baseHash: string }) =>
+        writeWizardConfigFile(nextConfig, {
+          ...unchangedFile,
+          mergeBase: mergeBaseConfig,
+          writeOptions: configWriteOwnership,
+        });
+      const committed = await (channelRemoved && savedHash
+        ? save({ allowConfigSizeDrop: true, baseHash: savedHash }).catch((error: unknown) => {
+            if (!(error instanceof ConfigMutationConflictError) || !error.retryable) {
+              throw error;
+            }
+            note(
+              "The config changed while the wizard was open. If this save is refused, run the command again.",
+              "Config",
+            );
+            return save();
+          })
+        : save());
+      savedHash = committed.persistedHash ?? undefined;
+      channelRemoved = false;
       mergeBaseConfig = structuredClone(committed.nextConfig);
       await channelSetup.runPostWriteHooks(committed.path);
       nextConfig = committed.nextConfig;
@@ -491,7 +510,9 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           onPostWriteHook: channelSetup.onPostWriteHook,
         });
       } else {
+        const before = nextConfig.channels;
         nextConfig = await removeChannelConfigWizard(nextConfig);
+        channelRemoved = nextConfig.channels !== before;
       }
     };
 

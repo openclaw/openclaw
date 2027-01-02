@@ -2498,7 +2498,6 @@
 ["src/cli/program/preaction-state-store.test.ts","../state-dir-gateway-check.js","f3ff38781e49ec1b06b8a372c5e324cec59f7b87c89b63ae726344a440fcdfdf",1]
 ["src/cli/program/preaction.test.ts","../state-dir-gateway-check.js","c77e993d19b405ab0d1e6e363fadc77209ed0e73ca8b040cb989689bb3a9d8c4",1]
 ["src/cli/program/private-qa-cli.test.ts","../../infra/openclaw-root.js","6263dba2ca413efea73554044777e71d6701c493eaa5d011b2aa4695e4cc1a60",1]
-["src/cli/program/register.configure.persistence.test.ts","../../../packages/terminal-core/src/note.js","336fc791de8ce9b19eba2b7bc282f83250c9743ee50617878e94ae793b1f1113",1]
 ["src/cli/program/register.configure.persistence.test.ts","../../commands/health.js","db596ce533196156f1c609f725ac5d597a8c4f92f327a60cda66fda2945704ea",1]
 ["src/cli/program/register.configure.persistence.test.ts","../../wizard/clack-prompter.js","c0d6e11b060ed5b9d5e8888abb377b74ac50c8ecebd66dfc7d62b54be9413a15",1]
 ["src/cli/program/register.configure.persistence.test.ts","../terminal-interactivity.js","e5e1a520250ef2b04b1be6bf6167d3582dec90243c9152e0abfb8574d41c732c",1]
