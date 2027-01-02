@@ -117,7 +117,7 @@ function prepare() {
     "--store-dir",
     lock,
   );
-  const git = (...args: string[]) => run("git", "--no-lazy-fetch", "-C", source, ...args);
+  const git = (...args: string[]) => run("git", "-C", source, ...args);
   git("init", "--quiet", "--template=", "-b", "main");
   git("config", "user.name", "Synthetic Fixture");
   git("config", "user.email", "fixture@example.invalid");
