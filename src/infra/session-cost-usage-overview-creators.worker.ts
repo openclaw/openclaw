@@ -39,7 +39,7 @@ export type UsageOverviewSqlViewer = {
   sessionCap: "write" | "suggest" | "view" | "invited" | "none";
 };
 
-export type UsageOverviewSqlPageRow = {
+type UsageOverviewSqlPageRow = {
   sessionId: string;
   sessionKey: string;
   mtimeMs: number;
@@ -95,7 +95,7 @@ export type UsageOverviewSqlReport = {
   refreshFiles: string[];
 };
 
-export type UsageOverviewSqlMatched = Pick<
+type UsageOverviewSqlMatched = Pick<
   UsageOverviewSqlReport,
   | "population"
   | "counted"
