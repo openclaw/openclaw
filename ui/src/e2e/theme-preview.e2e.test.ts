@@ -270,7 +270,7 @@ suite.define(() => {
       name: "Operations",
       total: 2,
       active: 2,
-      byStatus: { todo: 1, doing: 1 },
+      byStatus: { todo: 1, running: 1 },
     });
     const cards = [
       makeCard({
@@ -283,7 +283,7 @@ suite.define(() => {
       makeCard({
         id: "verify",
         title: "Verify light-mode column surface",
-        status: "doing",
+        status: "running",
         agentId: "main",
         metadata: { automation: { boardId: "ops" } },
       }),
@@ -302,7 +302,7 @@ suite.define(() => {
             themes: [...BUILTIN_THEMES, neutralPersonal],
           },
           "workboard.boards.list": { boards: [board] },
-          "workboard.cards.list": { boards: [board], cards, statuses: ["todo", "doing", "done"] },
+          "workboard.cards.list": { boards: [board], cards, statuses: ["todo", "running", "done"] },
         },
       },
       {
