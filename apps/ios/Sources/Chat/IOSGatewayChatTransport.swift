@@ -116,6 +116,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     typealias ImageCacheContext = (cache: OpenClawChatMediaCache, gatewayID: String, binding: String)
     typealias ImageCacheProvider = @MainActor @Sendable () async -> ImageCacheContext?
     let imageCacheProvider: ImageCacheProvider?
+    typealias ImageScopeProvider = @MainActor @Sendable (SessionTarget) -> OpenClawChatImageScope?
+    let imageScopeProvider: ImageScopeProvider?
     let mediaArtifactLoader: IOSMediaArtifactLoader?
     let sourceResourceLoader: IOSSourceResourceLoader?
 
@@ -136,6 +138,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         outboxGatewayID: String? = nil,
         mediaArtifactLoader: IOSMediaArtifactLoader? = nil,
         imageCacheProvider: ImageCacheProvider? = nil,
+        imageScopeProvider: ImageScopeProvider? = nil,
         sourceResourceLoader: IOSSourceResourceLoader? = nil,
         subscriptions: IOSChatMessageSubscriptions = IOSChatMessageSubscriptions(),
         viewers: IOSChatSessionViewers = IOSChatSessionViewers())
@@ -146,6 +149,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         self.outboxGatewayID = GatewayStableIdentifier.exact(outboxGatewayID)
         self.mediaArtifactLoader = mediaArtifactLoader
         self.imageCacheProvider = imageCacheProvider
+        self.imageScopeProvider = imageScopeProvider
         self.sourceResourceLoader = sourceResourceLoader
         self.subscriptions = subscriptions
         self.viewers = viewers
