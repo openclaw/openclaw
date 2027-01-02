@@ -20,6 +20,7 @@ import {
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { createDiscordRestClient } from "../client.js";
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
+import { buildDiscordDmTranscriptRoute } from "../outbound-session-route.js";
 import { resolveAgentComponentRoute } from "./agent-components-context.js";
 import type {
   AgentComponentContext,
@@ -305,6 +306,15 @@ export async function dispatchDiscordComponentEvent(params: {
             const result = await deliverDiscordReply({
               cfg: ctx.cfg,
               sessionKey,
+              transcriptRoute: interactionCtx.isDirectMessage
+                ? await buildDiscordDmTranscriptRoute({
+                    cfg: ctx.cfg,
+                    agentId,
+                    accountId,
+                    userId: interactionCtx.userId,
+                    sessionKey,
+                  })
+                : undefined,
               replies: [payload],
               target: deliverTarget,
               token,

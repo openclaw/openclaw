@@ -32,6 +32,7 @@ import { getChannelMessage } from "../internal/api.messages.js";
 import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
 import { Message } from "../internal/structures.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
+import { buildDiscordDmTranscriptRoute } from "../outbound-session-route.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
 import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
@@ -436,6 +437,19 @@ async function processDiscordMessageWithHistory(
       return { visibleReplySent: false };
     }
     const deliverySession = options?.deliverySession ?? getGroupThreadDeliverySession();
+    const transcriptRoute =
+      isDirectMessage &&
+      !deliverySession &&
+      ctxPayload.SessionKey &&
+      deliverTarget === `channel:${messageChannelId}`
+        ? await buildDiscordDmTranscriptRoute({
+            cfg,
+            agentId: route.agentId,
+            accountId,
+            userId: ctx.author.id,
+            sessionKey: ctxPayload.SessionKey,
+          })
+        : undefined;
     const deliveryOptions = {
       cfg,
       token,
@@ -447,6 +461,7 @@ async function processDiscordMessageWithHistory(
       tableMode,
       chunkMode,
       sessionKey: deliverySession?.sessionKey ?? ctxPayload.SessionKey,
+      transcriptRoute,
       threadBindings,
       mediaLocalRoots: deliverySession
         ? getAgentScopedMediaLocalRoots(cfg, deliverySession.agentId)

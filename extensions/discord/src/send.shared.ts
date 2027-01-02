@@ -17,6 +17,11 @@ import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtim
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { chunkDiscordTextWithMode } from "./chunk.js";
 import { createDiscordClient, resolveDiscordRest, type DiscordClientOpts } from "./client.js";
+import {
+  lookupDiscordDmChannelId,
+  rememberDiscordDmChannel,
+  type DiscordDmChannelCacheScope,
+} from "./dm-channel-cache.js";
 import { createChannelMessage, getChannel } from "./internal/api.messages.js";
 import { createUserDmChannel } from "./internal/api.users.js";
 import { DiscordError, RequestClient } from "./internal/rest.js";
@@ -190,15 +195,23 @@ async function resolveChannelId(
   rest: RequestClient,
   recipient: Pick<DiscordTarget, "kind" | "id">,
   request: DiscordRequest,
+  scope?: DiscordDmChannelCacheScope,
 ): Promise<{ channelId: string; dm?: boolean }> {
   if (recipient.kind === "channel") {
     return { channelId: recipient.id };
+  }
+  const knownChannelId = scope ? lookupDiscordDmChannelId(scope, recipient.id) : undefined;
+  if (knownChannelId) {
+    return { channelId: knownChannelId, dm: true };
   }
   const dmChannel = await request(() => createUserDmChannel(rest, recipient.id), "dm-channel", {
     allowDmOpenThrottleRetry: true,
   });
   if (!dmChannel?.id) {
     throw new Error("Failed to create Discord DM channel");
+  }
+  if (scope) {
+    rememberDiscordDmChannel(scope, dmChannel.id, recipient.id);
   }
   return { channelId: dmChannel.id, dm: true };
 }
@@ -213,8 +226,11 @@ async function resolveDiscordTargetChannelId(
     { cfg, accountId: opts.accountId },
     { defaultKind: "channel" },
   );
-  const { rest, request } = createDiscordClient(opts);
-  return await resolveChannelId(rest, recipient, request);
+  const { rest, request, token, account } = createDiscordClient(opts);
+  return await resolveChannelId(rest, recipient, request, {
+    accountId: account.accountId,
+    token,
+  });
 }
 
 export async function resolveDiscordChannel(
