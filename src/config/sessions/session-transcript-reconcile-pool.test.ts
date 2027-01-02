@@ -250,28 +250,24 @@ it("reconciles a dirty projection while the parent retains serving Gateway owner
   }
 }, 30_000);
 
-it("finishes a rebuild whose cleanup and saves each outlast the stall deadline", async () => {
+it("finishes a rebuild whose cleanup and saves outlast the stall deadline", async () => {
   const { stateDir, options } = fixture("slow-writes");
-  const total = 1_100;
   try {
-    await persistSessionTranscriptTurn(
-      { ...options, sessionId: "slow-writes", sessionKey: "agent:main:slow-writes" },
-      {
-        messages: Array.from({ length: total }, (_, index) => ({
-          eventId: `message-${index}`,
-          message: { role: "user", content: "still advancing" },
-        })),
-        touchSessionEntry: false,
-      },
-    );
-    await waitForReconcile(options);
+    await seed(options, "slow-writes", "still advancing");
     const { database } = await openDirtyDatabase(options);
+    database.db.exec(`
+      PRAGMA foreign_keys = OFF;
+      WITH RECURSIVE stale(position) AS (
+        SELECT 1000 UNION ALL SELECT position + 1 FROM stale WHERE position < 2099
+      )
+      INSERT INTO session_transcript_active_events (session_id, active_position, event_seq)
+      SELECT 'slow-writes', position, position FROM stale;
+      PRAGMA foreign_keys = ON;
+    `);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     gatewayYield.wait = async () => void (await vi.advanceTimersByTimeAsync(70_000));
     await expectReconciled(options, 1);
-    expect(
-      database.db.prepare("SELECT count(*) AS rows FROM session_transcript_fts").get(),
-    ).toEqual({ rows: total });
+    expectFts(database, "seed", "still advancing");
   } finally {
     gatewayYield.wait = async () => {};
     vi.useRealTimers();
