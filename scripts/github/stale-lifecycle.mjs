@@ -1250,7 +1250,8 @@ export function verifiedMaintainerWait(snapshot, now) {
   }
   const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
   const activeAuthor = labelsOf(pr).some((label) => AUTHOR_STATUSES.includes(label));
-  if (snapshot.changeRequestedAt || (activeAuthor && !(authorAt && reviewStart > authorAt))) {
+  const renewed = reviewStart > authorAt ? reviewStart : handoff.since;
+  if (snapshot.changeRequestedAt || (activeAuthor && !(authorAt && renewed > authorAt))) {
     return { state: "not-ready" };
   }
   if (ci.task || since < handoff.since) {
@@ -1258,7 +1259,7 @@ export function verifiedMaintainerWait(snapshot, now) {
     if (current?.state === "needs-changes") {
       return { state: "not-ready" };
     }
-    const cleared = activeAuthor ? reviewStart : labelTime(snapshot, AUTHOR_STATUSES, "unlabeled");
+    const cleared = activeAuthor ? renewed : labelTime(snapshot, AUTHOR_STATUSES, "unlabeled");
     if (
       !Number.isFinite(authorAt) ||
       !Number.isFinite(cleared) ||
@@ -1267,7 +1268,7 @@ export function verifiedMaintainerWait(snapshot, now) {
       return { state: "unknown" };
     }
     if (authorAt) {
-      const resumed = reviewStart > authorAt ? Math.min(reviewStart, cleared) : cleared;
+      const resumed = renewed > authorAt ? Math.min(renewed, cleared) : cleared;
       since = Math.max(since, resumed);
     }
     for (const request of snapshot.changeRequests) {

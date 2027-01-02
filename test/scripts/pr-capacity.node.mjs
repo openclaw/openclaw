@@ -680,6 +680,16 @@ describe("read-only maintainer queue", () => {
     timeline.push({ event: "labeled", label, actor: sweeper, created_at: "2026-12-24T00:00:00Z" });
     pr.labels.push(label);
     assert.deepEqual((await scan(h))[0].rows, []);
+    blockCi(h.rows.get(1), "2026-12-23T12:00:00Z");
+    refresh("2026-12-30T00:00:00Z");
+    comments[0].body = [
+      "<!-- clawsweeper-review-history v=1 total=1 -->",
+      `- reviewed 2026-12-23T00:00:00Z sha ${pr.head.sha} :: passed. :: none`,
+      "</details>",
+      comments[0].body,
+    ].join("\n");
+    assert.partialDeepStrictEqual((await scan(h))[0].rows[0], { task: "authorize CI", days: 3 });
+    h.rows.get(1).workflows = [];
     pr.labels.pop();
     timeline.push({
       event: "unlabeled",
@@ -687,7 +697,6 @@ describe("read-only maintainer queue", () => {
       actor: sweeper,
       created_at: "2026-12-25T00:00:00Z",
     });
-    refresh("2026-12-30T00:00:00Z");
     assert.equal((await scan(h))[0].rows[0].days, 3);
   });
 
