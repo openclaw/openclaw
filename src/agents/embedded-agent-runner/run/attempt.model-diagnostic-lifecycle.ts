@@ -2,7 +2,9 @@ import {
   markModelPayloadObserver,
   modelRequestBodyState,
 } from "@openclaw/ai/internal/model-request-body";
+import { providerRequestObservation } from "@openclaw/ai/internal/shared";
 import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
+import { getStreamTimingInterest, setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -19,6 +21,7 @@ import {
 } from "../../../infra/diagnostic-error-metadata.js";
 import {
   hasInternalDiagnosticEventInterest,
+  hasModelCallOutputTimingInterest,
   hasModelCallPromptStatsInterest,
 } from "../../../infra/diagnostic-event-listener-presence.js";
 import {
@@ -28,6 +31,7 @@ import {
   type DiagnosticMemoryUsage,
 } from "../../../infra/diagnostic-events.js";
 import type { DiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
+import type { DiagnosticModelRetryEvent } from "../../../infra/diagnostic-model-call-types.js";
 import type { CoreModelRequestOwnerGeneration } from "../../../infra/diagnostic-model-request-provenance.js";
 import {
   emitCoreModelRequestEndedDiagnosticEvent,
@@ -57,6 +61,7 @@ import type {
   PluginHookModelCallEndedEvent,
   PluginHookModelCallStartedEvent,
 } from "../../../plugins/hook-types.js";
+import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import type { EmbeddedAgentEvent } from "../../embedded-agent-subscribe.shared-types.js";
 import type { ModelOutputDeltaKind } from "../../model-run-output-observers.js";
@@ -105,8 +110,15 @@ const TRACEPARENT_HEADER_NAME = "traceparent";
 const TIMELINE_ATTRIBUTE_MAX_LENGTH = 256;
 type ModelCallStreamOptions = Parameters<StreamFn>[2];
 
-function modelContentPrivateData(modelContent: DiagnosticModelCallContent | undefined) {
-  return modelContent ? { modelContent } : undefined;
+function modelContentPrivateData(
+  modelContent: DiagnosticModelCallContent | undefined,
+  modelServerAddress?: string,
+) {
+  return modelServerAddress
+    ? { modelServerAddress, ...(modelContent ? { modelContent } : {}) }
+    : modelContent
+      ? { modelContent }
+      : undefined;
 }
 
 function isModelOutputDelta(chunk: unknown): chunk is { type: ModelOutputDeltaKind } {
@@ -214,13 +226,20 @@ function dispatchModelCallHook(
 
 export function createModelLifecycle(params: {
   ctx: ModelCallDiagnosticContext;
-  modelReasoning: boolean;
+  model: Pick<Parameters<StreamFn>[0], "reasoning" | "baseUrl">;
   options: ModelCallStreamOptions;
   requestTimeoutMs?: number;
   createObserver: (capturePromptStats: boolean, captureByteStats: boolean) => ModelCallObserver;
 }) {
   const callId = params.ctx.nextCallId();
   const runContext = getAgentRunContext(params.ctx.runId);
+  let retryEvents: DiagnosticModelRetryEvent[] | undefined;
+  let rejectedStatus: number | undefined;
+  function recordRetry(event: DiagnosticModelRetryEvent) {
+    if (!observer.state.terminalEventEmitted && (retryEvents?.length ?? 0) < 16) {
+      (retryEvents ??= []).push(event);
+    }
+  }
   const transportContext: Parameters<typeof withModelTransportContext>[0] = {
     sessionKey: params.ctx.sessionKey,
     runId: params.ctx.runId,
@@ -240,7 +259,9 @@ export function createModelLifecycle(params: {
         ? clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.headersTimeoutMs)
         : undefined,
     onRateLimitWait: (retryAt: number) => {
-      const delayMs = Math.max(0, retryAt - Date.now());
+      const timestamp = Date.now();
+      const delayMs = Math.max(0, retryAt - timestamp);
+      recordRetry({ kind: "backoff", timestamp, delayMs });
       reportStatus({
         phase: "retrying",
         reason: "rate_limit",
@@ -252,14 +273,20 @@ export function createModelLifecycle(params: {
     },
   };
   const trace = freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace));
-  const observer = params.createObserver(
-    areDiagnosticsEnabledForProcess() && hasModelCallPromptStatsInterest(),
-    (areDiagnosticsEnabledForProcess() &&
+  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+  const observeOutputTiming =
+    diagnosticsEnabled &&
+    (hasModelCallOutputTimingInterest() || hasDiagnosticTracePropagationConsumer());
+  const captureByteStats =
+    observeOutputTiming ||
+    (diagnosticsEnabled &&
       (hasInternalDiagnosticEventInterest("model.call.completed", true) ||
-        hasInternalDiagnosticEventInterest("model.call.error", true) ||
-        hasDiagnosticTracePropagationConsumer())) ||
-      (params.ctx.suppressPluginHooks !== true &&
-        getGlobalHookRunner()?.hasHooks("model_call_ended") === true),
+        hasInternalDiagnosticEventInterest("model.call.error", true))) ||
+    (params.ctx.suppressPluginHooks !== true &&
+      getGlobalHookRunner()?.hasHooks("model_call_ended") === true);
+  const observer = params.createObserver(
+    diagnosticsEnabled && hasModelCallPromptStatsInterest(),
+    captureByteStats,
   );
   const eventBase: ModelCallEventBase = {
     ...modelCallHookEventBase({ ...params.ctx, callId }),
@@ -329,6 +356,14 @@ export function createModelLifecycle(params: {
     if (!observer.state.terminalEventEmitted) {
       observer.state.responseStatus = response.status;
       observer.state.lastProviderActivityAtMs = Date.now();
+      if (rejectedStatus !== undefined) {
+        recordRetry({
+          kind: "retry",
+          timestamp: observer.state.lastProviderActivityAtMs,
+          status: rejectedStatus,
+        });
+      }
+      rejectedStatus = response.status >= 400 ? response.status : undefined;
     }
     return originalOnResponse?.(response, model);
   };
@@ -352,6 +387,41 @@ export function createModelLifecycle(params: {
   };
   if (ctx.providerRetryMaxRetries !== undefined) {
     requestOptions.openclawProviderRetryManaged = true;
+  }
+  let serverAddress: string | undefined;
+  let dispatchedAddress: string | undefined;
+  const diagnostics = ctx.config?.diagnostics;
+  const otel = diagnostics?.otel;
+  if (
+    diagnostics?.enabled !== false &&
+    otel?.enabled === true &&
+    otel.traces !== false &&
+    otel.captureModelServerAddress === true &&
+    getModelProviderRuntimePluginHandle(params.model)?.plugin?.transportIgnoresBaseUrl !== true
+  ) {
+    const hostname = (endpoint: string) => {
+      const url = URL.parse(endpoint);
+      return url &&
+        ["http:", "https:", "ws:", "wss:"].includes(url.protocol) &&
+        url.hostname.length <= 253
+        ? url.hostname
+        : undefined;
+    };
+    observer.request.onEndpoint = (endpoint) => {
+      serverAddress = hostname(endpoint);
+    };
+    transportContext.onEndpoint = observer.request.onDispatch = (endpoint) => {
+      dispatchedAddress = hostname(endpoint);
+    };
+  }
+  if (observeOutputTiming) {
+    transportContext.onBufferedResponse = () => {
+      observer.request.snapshot ??= { kind: "buffered", timestamp: Date.now() };
+    };
+  }
+  if (observeOutputTiming || observer.request.onEndpoint) {
+    observer.request.observeOutputTiming = observeOutputTiming;
+    providerRequestObservation.attach(requestOptions, observer.request);
   }
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
@@ -420,7 +490,7 @@ export function createModelLifecycle(params: {
   signal?.addEventListener("abort", clearWait, { once: true });
   function emitModelCallEnded(failure: { error: unknown } | undefined): void {
     const { ownerGeneration, config } = params.ctx;
-    if (observer.state.reasoningSuppressed && !params.modelReasoning) {
+    if (observer.state.reasoningSuppressed && !params.model.reasoning) {
       const warning = recordReasoningSuppressedDiagnostic(
         {
           sessionKey: eventBase.sessionKey,
@@ -481,7 +551,7 @@ export function createModelLifecycle(params: {
         ...(responseStatus !== undefined ? { status: responseStatus } : {}),
         attributes: {
           observationUnit: "logical-call",
-          ...modelUsageTimelineAttributes(observer.terminalFields().usage),
+          ...modelUsageTimelineAttributes(observer.state.usage),
           ...(observer.state.responseModel ? { responseModel: observer.state.responseModel } : {}),
           ...(eventBase.sessionId ? { sessionId: eventBase.sessionId } : {}),
           traceId: trace.traceId,
@@ -507,10 +577,17 @@ export function createModelLifecycle(params: {
         durationMs,
         ...providerTimingFields,
         ...sizeTimingFields,
-        ...observer.terminalFields(),
+        ...(retryEvents ? { retryEvents } : {}),
+        ...observer.terminalFields(startedAt, failure === undefined),
       },
       ownerGeneration,
-      modelContentPrivateData(observer.completedContent()),
+      modelContentPrivateData(
+        observer.completedContent(),
+        dispatchedAddress ??
+          (!failure || observer.state.responseStatus !== undefined || providerAcceptanceKind
+            ? serverAddress
+            : undefined),
+      ),
     );
     if (!observer.state.suppressPluginHooks) {
       dispatchModelCallHook(eventBase, {
@@ -528,6 +605,11 @@ export function createModelLifecycle(params: {
     if (!finishedNotified) {
       finishedNotified = true;
       transportContext.onRateLimitWait = undefined;
+      transportContext.onEndpoint = undefined;
+      transportContext.onBufferedResponse = undefined;
+      observer.request.onEndpoint = undefined;
+      observer.request.onDispatch = undefined;
+      observer.request.onCompletionChunk = undefined;
       clearWait();
       signal?.removeEventListener("abort", clearWait);
       params.ctx.onFinished?.(callId);
@@ -542,15 +624,22 @@ export function createModelLifecycle(params: {
     notifyFinished();
     throw error;
   }
+  transportContext.observeOutputTiming = observeOutputTiming;
   return {
     eventBase,
     observer,
     propagatedOptions,
+    bindStream(stream: object) {
+      setStreamTimingInterest(stream, observeOutputTiming);
+      transportContext.observeOutputTiming = getStreamTimingInterest(stream) === true;
+    },
     runInTransportContext<T>(run: () => T): T {
       return withModelTransportContext(transportContext, run);
     },
     startedAt,
     observeChunk(chunk: unknown) {
+      const output = isModelOutputDelta(chunk);
+      observer.observeResponseChunk(startedAt, chunk, output, observeOutputTiming);
       firstEventObserved = true;
       clearWait();
       if (
@@ -558,18 +647,16 @@ export function createModelLifecycle(params: {
         !signal?.aborted &&
         !observer.state.terminalEventEmitted &&
         isRecord(chunk) &&
-        (chunk.type === "toolcall_start" ||
-          (chunk.type === "toolcall_delta" && isModelOutputDelta(chunk)))
+        (chunk.type === "toolcall_start" || (chunk.type === "toolcall_delta" && output))
       ) {
         reportedToolPreparation = true;
         reportStatus({ phase: "preparing_tool" });
       }
-      observer.observeResponseChunk(startedAt, chunk);
       if (params.ctx.onReplyUsage) {
         replyUsage = reportedReplyUsage(chunk) ?? replyUsage;
       }
       reportStreamProgress(observer.state.terminalEventEmitted ? undefined : callId);
-      if (params.ctx.onOutputDelta && isModelOutputDelta(chunk)) {
+      if (params.ctx.onOutputDelta && output) {
         params.ctx.onOutputDelta(chunk.type);
       }
     },

@@ -4,7 +4,6 @@ import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { ProviderCatalogOutcome } from "../plugins/provider-catalog-outcome.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { listManifestSyntheticAuthProviderRefs } from "../plugins/synthetic-auth.runtime.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -27,6 +26,7 @@ import type {
   PreparedModelCatalogAuth,
   PreparedModelRuntimeAuth,
   PreparedModelRuntimeAuthScope,
+  SelectedAccountCatalogOutcome,
 } from "./prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeCatalogAccessParams } from "./prepared-model-runtime.catalog-contract.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
@@ -50,7 +50,7 @@ type AccountCatalogCredential =
   | { source: "direct"; provider: string; credential: ReturnType<typeof readDirectBinding> };
 type AccountCatalogObservation = AccountCatalogCredential & {
   pending?: { refresh: boolean; promise: Promise<AccountCatalogObservation> };
-  outcomes?: readonly ProviderCatalogOutcome[];
+  outcomes?: readonly SelectedAccountCatalogOutcome[];
   serviceTierObservations?: readonly (ModelServiceTierObservation & { expiresAt: number })[];
 };
 

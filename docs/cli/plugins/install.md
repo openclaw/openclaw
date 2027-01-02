@@ -213,6 +213,7 @@ openclaw plugins enable <ids...> --accept-capabilities
 openclaw plugins disable <ids...>
 ```
 
+A blank or whitespace-only id stops the whole batch before anything changes.
 Both commands handle the ids in order and stop at the first failure. Earlier changes stay.
 
 `enable` does not override `plugins.deny` or globally disabled plugins. A restrictive

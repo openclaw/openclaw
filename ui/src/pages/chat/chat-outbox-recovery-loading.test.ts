@@ -55,11 +55,10 @@ function createHost(name: string) {
 }
 function seedRecovery(host: ReturnType<typeof createHost>["host"], text: string, queued = false) {
   const target = storageTargetForGateway(host.settings.gatewayUrl);
-  const key = queued ? target.key : target.previousKey;
   sessionStorage.setItem(
-    key,
+    target.key,
     JSON.stringify({
-      version: queued ? 4 : 2,
+      version: 4,
       gatewayOwner: target.gatewayOwner,
       recovery: {},
       sessions: {

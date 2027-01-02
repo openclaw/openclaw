@@ -470,7 +470,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
     let nativeAuth: ControlUINativeGatewayAuthHandler
     private let embedCompatibility: DashboardEmbedCompatibility?
-    private let documentState: AuthenticatedControlUIDocumentState?
+    fileprivate let documentState: AuthenticatedControlUIDocumentState?
     private var reloadID: Int
     private var compatibilityDocumentID: UUID?
     private let url: URL
@@ -557,6 +557,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         self.nativeAuth.document.retire()
         self.nativeAuth.webView = nil
         self.activeNavigation = nil
+        self.documentState?.cancel(in: webView)
         self.retireEmbedCompatibility()
         webView.navigationDelegate = nil
         webView.stopLoading()
@@ -639,7 +640,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         self.activeNavigation = navigation
-        self.documentState?.phase = .loading
+        self.documentState?.begin(in: webView)
         self.deviceSettingsBridge?.willNavigate(in: webView)
         self.nativeAuth.document.startNavigation()
         self.installUserScripts(in: webView.configuration.userContentController)
@@ -655,7 +656,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard self.activeNavigation === navigation else { return }
-        self.documentState?.phase = .ready
+        self.documentState?.didFinishLoading(in: webView)
         guard let compatibilityDocumentID else { return }
         self.embedCompatibility?.didFinishLoading(documentID: compatibilityDocumentID, in: webView)
     }
@@ -673,7 +674,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     {
         guard self.activeNavigation === navigation else { return }
         self.activeNavigation = nil
-        self.documentState?.phase = .failed
+        self.documentState?.fail(error.localizedDescription)
         if self.accessCookie != nil { self.embedCompatibility?.didFailAccessNavigation(error) }
         self.deviceSettingsBridge?.didFailProvisionalNavigation(in: webView)
         self.nativeAuth.document.failProvisionalNavigation()
@@ -685,7 +686,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     }
 
     private func retireFailedDocument(in webView: WKWebView, error: (any Error)? = nil) {
-        self.documentState?.phase = .failed
+        self.documentState?.fail(error?.localizedDescription)
         self.retireEmbedCompatibility()
         if self.accessCookie != nil { self.embedCompatibility?.didFailAccessNavigation(error) }
         self.deviceSettingsBridge?.retireDocument(in: webView)
@@ -815,8 +816,11 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         httpErrorStatus: Int?,
         decisionHandler: @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
     {
-        if let documentState, httpErrorStatus != nil {
-            documentState.phase = .failed
+        if self.embedCompatibility == nil, let documentState, let httpErrorStatus {
+            documentState.fail(String(
+                format: String(localized: "The Gateway returned HTTP %ld (%@)."),
+                httpErrorStatus,
+                HTTPURLResponse.localizedString(forStatusCode: httpErrorStatus).capitalized))
             decisionHandler(.cancel)
             return
         }
@@ -1181,6 +1185,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         _ webView: WKWebView,
         coordinator: AuthenticatedControlUIWebViewCoordinator)
     {
+        coordinator.documentState?.cancel(in: webView)
         coordinator.retireAccess(in: webView)
         coordinator.retireEmbedCompatibility()
         coordinator.deviceSettingsBridge?.detach(from: webView)

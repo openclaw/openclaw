@@ -184,7 +184,7 @@ Environment variables:
   OPENCLAW_INSTALL_METHOD=git|npm
   OPENCLAW_HOME=...
   OPENCLAW_PREFIX=...
-  OPENCLAW_VERSION=latest|next|<semver>
+  OPENCLAW_VERSION=latest|beta|<semver>
   OPENCLAW_GIT_DIR=...
   OPENCLAW_GIT_UPDATE=0|1
 EOF
@@ -217,7 +217,7 @@ sha256_file() {
 JSON_STRING=""
 quote_json_string() {
   local value="${1:-}"
-  local char code escaped index
+  local char code escaped index lead needed offset next valid
 
 
   local LC_ALL=C
@@ -232,6 +232,35 @@ quote_json_string() {
         printf -v code '%d' "'$char"
 
         if ((code >= 0 && code < 32)); then
+          printf -v escaped '\\u%04x' "$code"
+          JSON_STRING+="$escaped"
+        elif ((code >= 0xC2 && code <= 0xF4)); then
+          needed=1
+          case "$code" in
+            22[4-9] | 23[0-9]) needed=2 ;;
+            24[0-4]) needed=3 ;;
+          esac
+          valid=1
+          for ((offset = 1; offset <= needed; offset++)); do
+            next="${value:index+offset:1}"
+            printf -v lead '%d' "'$next"
+            if ((lead < 0x80 || lead > 0xBF)) ||
+              ((offset == 1 && code == 0xE0 && lead < 0xA0)) ||
+              ((offset == 1 && code == 0xED && lead > 0x9F)) ||
+              ((offset == 1 && code == 0xF0 && lead < 0x90)) ||
+              ((offset == 1 && code == 0xF4 && lead > 0x8F)); then
+              valid=0
+              break
+            fi
+          done
+          if ((valid)); then
+            JSON_STRING+="${value:index:needed+1}"
+            index=$((index + needed))
+          else
+            printf -v escaped '\\u%04x' "$code"
+            JSON_STRING+="$escaped"
+          fi
+        elif ((code >= 0x80)); then
           printf -v escaped '\\u%04x' "$code"
           JSON_STRING+="$escaped"
         else
@@ -939,6 +968,15 @@ publish_node_archive() {
   done
 }
 
+download_node_file() {
+  local status
+  download_file "$1" "$2" || {
+    status=$?
+    installer_error "Could not download $1. Check your network or proxy settings, then rerun the installer. If it persists, try another --node-version."
+    exit "$status"
+  }
+}
+
 install_node() {
 
 
@@ -1007,13 +1045,13 @@ install_node() {
   detect_downloader
   require_bin tar
 
-  download_file "${base_url}/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
+  download_node_file "${base_url}/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
   expected_sha="$(grep "  ${tarball}$" "$tmp/SHASUMS256.txt" | awk '{print $1}' | head -n 1 || true)"
   if [[ -z "${expected_sha}" ]]; then
     fail "Failed to resolve Node shasum for ${tarball}; check your network or proxy settings, then rerun the installer. If it persists, try another --node-version or check the published checksums at ${base_url}/SHASUMS256.txt"
   fi
 
-  download_file "$url" "$tmp/node.tgz"
+  download_node_file "$url" "$tmp/node.tgz"
   actual_sha="$(sha256_file "$tmp/node.tgz")"
   if [[ "$actual_sha" != "$expected_sha" ]]; then
     fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha}); check your network or proxy settings, then rerun the installer. If it persists, try another --node-version or verify the tarball at ${url}"
@@ -1173,6 +1211,7 @@ commit_wrapper_backup() {
 }
 
 install_openclaw() {
+  installer_warn_blank_npm_version "$OPENCLAW_VERSION"
   local requested="${OPENCLAW_VERSION:-latest}"
   if is_openclaw_source_package_install_spec "$requested"; then
     if [[ "$(os_detect)" == "freebsd" ]]; then

@@ -1,6 +1,7 @@
 package ai.openclaw.app.node
 
 import ai.openclaw.app.MainActivity
+import ai.openclaw.app.R
 import android.Manifest
 import android.app.Application
 import android.app.NotificationChannel
@@ -165,6 +166,7 @@ class SystemHandlerTest {
         request = SystemNotifyRequest("OpenClaw", "done", sound = null, priority = null),
       )
 
+    assertEquals(R.drawable.ic_notification, notification.smallIcon.resId)
     val pendingIntent = notification.contentIntent
     assertNotNull(pendingIntent)
     assertTrue(pendingIntent.isImmutable)

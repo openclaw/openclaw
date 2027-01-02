@@ -36,6 +36,7 @@ import {
   joinTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramNonTextBody,
+  isCaptionlessTelegramAudio,
   resolveTelegramPrimaryMedia,
   resolveTelegramQuoteText,
   resolveTelegramRichMessagePlaceholder,
@@ -62,6 +63,7 @@ export {
   isBinaryContent,
   joinTelegramTextParts,
   normalizeForwardedContext,
+  isCaptionlessTelegramAudio,
   resolveTelegramPrimaryMedia,
 };
 

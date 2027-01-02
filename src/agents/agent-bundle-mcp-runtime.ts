@@ -517,7 +517,7 @@ function createServerMcpRuntime(
             !createdSession.retiring &&
             currentSession === createdSession
           ) {
-            awaitSessionRecovery ||= createdSession.transportType === "sse";
+            awaitSessionRecovery ||= createdSession.transportType !== "stdio";
             scheduleCatalogServerRetry("mcp transport closed");
             logWarn(`bundle-mcp: server "${serverName}" closed; next request reconnects`);
           }
@@ -702,7 +702,10 @@ function createServerMcpRuntime(
     }
   };
 
-  const getCatalog = async (discoveryContext?: NativeMcpClientContext): Promise<McpToolCatalog> => {
+  const getCatalog = async (
+    discoveryContext?: NativeMcpClientContext,
+    awaitStartupRetry = false,
+  ): Promise<McpToolCatalog> => {
     failIfDisposed();
     if (catalogRecovery) {
       return catalogRecovery;
@@ -742,8 +745,10 @@ function createServerMcpRuntime(
       return catalog;
     }
     if (
-      !catalog &&
-      (!lastListedCatalog || (lastListedCatalog.tools.length === 0 && scheduledScribe.getStore()))
+      (!catalog &&
+        (!lastListedCatalog ||
+          (lastListedCatalog.tools.length === 0 && scheduledScribe.getStore()))) ||
+      (!lastListedCatalog && awaitStartupRetry && startupFailure !== undefined)
     ) {
       return loadCatalog(discoveryContext);
     }
@@ -848,7 +853,7 @@ function createServerMcpRuntime(
         activeLeases -= 1;
       };
     },
-    getCatalog,
+    getCatalog: (options) => getCatalog(undefined, options?.awaitStartupRetry),
     get retiredCatalog() {
       return retiredCatalog;
     },

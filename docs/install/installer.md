@@ -239,7 +239,7 @@ When the Gateway runs the requested version, run the installer again.
 | Variable                                          | Description                                                        |
 | ------------------------------------------------- | ------------------------------------------------------------------ |
 | `OPENCLAW_INSTALL_METHOD=git\|npm`                | Install method                                                     |
-| `OPENCLAW_VERSION=latest\|next\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
+| `OPENCLAW_VERSION=latest\|beta\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
 | `OPENCLAW_RUNTIME=node\|bun`                      | Runtime (default: `node`)                                          |
 | `OPENCLAW_BUN_PATH=<absolute path>`               | Existing OpenClaw Bun fork executable                              |
 | `OPENCLAW_BETA=0\|1`                              | Use beta if available                                              |
@@ -512,8 +512,8 @@ Pass options by name. For help, use `-Help`, with either the scriptblock form or
   </Tab>
   <Tab title="install.sh (non-interactive git)">
     ```bash
-    OPENCLAW_INSTALL_METHOD=git OPENCLAW_NO_PROMPT=1 \
-      curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash
+    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | \
+      OPENCLAW_INSTALL_METHOD=git OPENCLAW_NO_PROMPT=1 bash
     ```
   </Tab>
   <Tab title="install-cli.sh (JSON)">

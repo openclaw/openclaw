@@ -20,6 +20,7 @@ import type {
 import { withActor, type Fixture, type Mutation } from "./session-actor-worker.test-support.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import { timedMessageEvent } from "./transcript-message.test-support.js";
+import type { SessionEntry } from "./types.js";
 
 // mock-isolation: Actor ownership proof must not schedule unrelated background maintenance.
 vi.mock("./session-accessor.sqlite-maintenance-kick.js", () => ({
@@ -44,14 +45,29 @@ const usageReducer = {
 
 type Completion = Extract<Mutation, { type: "session.actor.completeTurn" }>;
 
+function patchFields(f: Fixture, patch: Pick<SessionEntry, "label" | "goal">) {
+  f.patchEntry({
+    selection: { kind: "entry", sessionKey: f.target.sessionKey, exact: true },
+    sessionKey: f.target.sessionKey,
+    operation: { kind: "fields", patch },
+    operationLabel: "session-entry.patch",
+    validateCanonicalKeys: false,
+    preserveActivity: true,
+  });
+}
+
+function budgetGoal(entry: SessionEntry) {
+  return buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 100 }, 1);
+}
+
 function completion(
   f: Fixture,
+  before: ReturnType<Fixture["read"]>,
   commandId: string,
   input: Pick<Completion["input"], "reducers" | "activitySummary" | "pendingFinalDelivery"> & {
     phaseId?: string;
   },
 ): Completion {
-  const before = f.read();
   return {
     type: "session.actor.completeTurn",
     input: {
@@ -72,10 +88,10 @@ function completion(
 
 function recap(
   f: Fixture,
+  source: ReturnType<Fixture["read"]>,
   text: string,
   leafEntryId: string | null = null,
 ): SessionActivitySummary {
-  const source = f.read();
   return {
     version: 1,
     formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
@@ -99,17 +115,10 @@ it("commits final custody, recap, usage, together across rollback and restart", 
       activeWriterRunId: "writer",
     });
     f.read();
-    f.patchEntry({
-      selection: { kind: "entry", sessionKey: f.target.sessionKey, exact: true },
-      sessionKey: f.target.sessionKey,
-      operation: { kind: "fields", patch: { label: "entry owner committed" } },
-      operationLabel: "session-entry.patch",
-      validateCanonicalKeys: false,
-      preserveActivity: true,
-    });
+    patchFields(f, { label: "entry owner committed" });
     const before = f.read();
     expect(before.entry?.label).toBe("entry owner committed");
-    const activitySummary = recap(f, "Completed the synthetic task");
+    const activitySummary = recap(f, before, "Completed the synthetic task");
     const pending: SessionActorPendingFinalDelivery = {
       kind: "replayable",
       text: "recoverable final",
@@ -117,7 +126,7 @@ it("commits final custody, recap, usage, together across rollback and restart", 
       intentId: "intent",
       deliveries: [{ id: "payload", state: "prepared" }],
     };
-    const command = completion(f, "complete-with-cleanup", {
+    const command = completion(f, before, "complete-with-cleanup", {
       activitySummary,
       pendingFinalDelivery: pending,
       reducers: [{ kind: "group-intro", needsSystemIntro: false }, usageReducer],
@@ -181,7 +190,7 @@ it("retains stale recap text but skips another session's recap without losing co
         }),
       ]);
     });
-    const activitySummary = recap(f, "The original input", "recapped-message");
+    const activitySummary = recap(f, f.read(), "The original input", "recapped-message");
     runSqliteImmediateTransactionSync(f.database.db, () =>
       appendTranscriptEventsInTransaction(f.database, f.scope, [
         timedMessageEvent("newer-message", "recapped-message", "2026-01-01T00:00:02Z", {
@@ -196,7 +205,7 @@ it("retains stale recap text but skips another session's recap without losing co
       { ...activitySummary, lifecycleRevision: "replaced-lifecycle", text: "Old lifecycle text" },
     ];
     for (const [index, candidate] of candidates.entries()) {
-      const command = completion(f, `complete-recap-${index}`, {
+      const command = completion(f, f.read(), `complete-recap-${index}`, {
         activitySummary: candidate,
         reducers: [
           {
@@ -248,7 +257,7 @@ it.each(["active", "complete", "replaced", "cleared"] as const)(
               },
       });
       const before = f.read();
-      const command = completion(f, "goal-turn-complete", {
+      const command = completion(f, before, "goal-turn-complete", {
         phaseId: "goal-turn",
         reducers: [{ kind: "goal-continuation", goalId: "admitted-goal" }],
       });
@@ -274,16 +283,16 @@ it.each(["active", "complete", "replaced", "cleared"] as const)(
 it("keeps committed Goal usage across actor restart without recharging a replay", async () => {
   await withActor(async (f) => {
     const entry = f.nativeEntry()!;
-    const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 100 }, 1);
+    const goal = budgetGoal(entry);
     f.writeEntry({ ...entry, activeWriterRunId: "goal-writer", goal });
     const reducers: SessionActorReducer[] = [
       { kind: "goal-usage", admitted: { id: goal.id, tokensUsed: 0 }, tokens: 60, updatedAt: 2 },
     ];
-    const command = completion(f, "goal-usage", { reducers });
+    const command = completion(f, f.read(), "goal-usage", { reducers });
     await f.prepare(command);
     expect(f.mutate(command)).toMatchObject({ kind: "committed" });
     f.restartActor();
-    const replay = completion(f, "goal-usage-retry", { reducers });
+    const replay = completion(f, f.read(), "goal-usage-retry", { reducers });
     await f.prepare(replay);
     expect(f.mutate(replay)).toMatchObject({ kind: "committed" });
     expect(f.read().entry?.goal).toMatchObject({ status: "active", tokensUsed: 60 });
@@ -299,17 +308,13 @@ it.each([
   async ({ tokens, intervening, limited }) => {
     await withActor(async (f) => {
       const entry = f.nativeEntry()!;
-      const goal = buildCreatedSessionGoal(
-        entry,
-        { objective: "Index poems", tokenBudget: 100 },
-        1,
-      );
+      const goal = budgetGoal(entry);
       f.writeEntry({ ...entry, activeWriterRunId: "goal-writer", goal });
       const admitted = captureSessionGoalBudget(goal)!;
       const reducers: SessionActorReducer[] = [
         { kind: "goal-usage", admitted, tokens, updatedAt: 2 },
       ];
-      const command = completion(f, "first-budget-settlement", { reducers });
+      const command = completion(f, f.read(), "first-budget-settlement", { reducers });
       await f.prepare(command);
       expect(f.mutate(command)).toMatchObject({ kind: "committed" });
       expect(f.read().entry?.goal).toMatchObject({ status: limited, tokensUsed: tokens ?? 0 });
@@ -321,16 +326,9 @@ it.each([
           }
         : limitedEntry;
       const resumed = buildUpdatedSessionGoalStatus(resumable, { status: "active" }, 4);
-      f.patchEntry({
-        selection: { kind: "entry", sessionKey: f.target.sessionKey, exact: true },
-        sessionKey: f.target.sessionKey,
-        operation: { kind: "fields", patch: { goal: resumed } },
-        operationLabel: "session-entry.patch",
-        validateCanonicalKeys: false,
-        preserveActivity: true,
-      });
+      patchFields(f, { goal: resumed });
       f.restartActor();
-      const replay = completion(f, "old-budget-settlement-retry", { reducers });
+      const replay = completion(f, f.read(), "old-budget-settlement-retry", { reducers });
       await f.prepare(replay);
       expect(f.mutate(replay)).toMatchObject({ kind: "committed" });
       expect(f.read().entry?.goal).toMatchObject({ id: goal.id, status: "active", tokensUsed: 0 });
@@ -342,18 +340,14 @@ it.each(["paused", "blocked", "complete"] as const)(
   async (status) => {
     await withActor(async (f) => {
       const entry = f.nativeEntry()!;
-      const goal = buildCreatedSessionGoal(
-        entry,
-        { objective: "Index poems", tokenBudget: 100 },
-        1,
-      );
+      const goal = budgetGoal(entry);
       const admitted = captureSessionGoalBudget(goal)!;
       f.writeEntry({
         ...entry,
         activeWriterRunId: "goal-writer",
         goal: { ...goal, status, lastStatusNote: "Operator note" },
       });
-      const command = completion(f, "missing-usage-status-change", {
+      const command = completion(f, f.read(), "missing-usage-status-change", {
         reducers: [{ kind: "goal-usage", admitted, tokens: undefined, updatedAt: 2 }],
       });
       await f.prepare(command);

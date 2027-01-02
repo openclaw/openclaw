@@ -127,8 +127,8 @@ class FoldAwareContentTest {
       }
       val host = with(composeRule.density) { IntRect(origin, IntSize(nextWidth.roundToPx(), nextHeight.roundToPx())) }
       verify(
-        if (permanent) host.copy(right = host.left + 540) else null,
-        if (permanent) host.copy(left = host.left + 540) else host,
+        if (permanent) host.copy(right = host.left + 480) else null,
+        if (permanent) host.copy(left = host.left + 480) else host,
       )
     }
     composeRule.runOnIdle {
@@ -136,7 +136,7 @@ class FoldAwareContentTest {
       height = 800.dp
     }
     val host = IntRect(150, 75, 1650, 1275)
-    val flat = host.copy(right = 690) to host.copy(left = 690)
+    val flat = host.copy(right = 630) to host.copy(left = 630)
     val book = host.copy(right = 750) to host.copy(left = 780)
     val cases =
       listOf(
@@ -147,7 +147,7 @@ class FoldAwareContentTest {
         listOf(testFold(Rect(750, 0, 780, 1500))) to book,
         listOf(testFold(Rect(750, 0, 780, 1500), state = FoldingFeature.State.FLAT)) to book,
         listOf(testFold(Rect(750, 0, 780, 1500), separating = false, occlusion = FoldingFeature.OcclusionType.FULL)) to book,
-        listOf(testFold(Rect(600, 0, 600, 1500))) to (host.copy(right = 600) to host.copy(left = 600)),
+        listOf(testFold(Rect(600, 0, 600, 1500))) to (host.copy(right = 591) to host.copy(left = 609)),
         listOf(testFold(Rect(750, 75, 780, 300))) to (null to host.copy(top = 300)),
         listOf(testFold(Rect(750, 0, 780, 1500)), testFold(Rect(1200, 0, 1230, 1500))) to (null to host.copy(right = 750)),
         listOf(testFold(Rect(150, 675, 1650, 705))) to (null to host.copy(bottom = 675)),
@@ -172,9 +172,9 @@ class FoldAwareContentTest {
       features = emptyList()
       direction = LayoutDirection.Rtl
     }
-    verify(host.copy(left = 1110), host.copy(right = 1110))
+    verify(host.copy(left = 1170), host.copy(right = 1170))
     composeRule.runOnIdle { origin = IntOffset(173, 97) }
-    verify(IntRect(1133, 97, 1673, 1297), IntRect(173, 97, 1133, 1297))
+    verify(IntRect(1193, 97, 1673, 1297), IntRect(173, 97, 1193, 1297))
     composeRule.runOnIdle { features = listOf(testFold(Rect(750, 0, 780, 1500))) }
     verify(IntRect(780, 97, 1673, 1297), IntRect(173, 97, 750, 1297))
     composeRule.runOnIdle { origin = IntOffset(150, 75) }

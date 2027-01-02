@@ -1,6 +1,8 @@
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { t } from "../../../i18n/index.ts";
+import { registerChatComposerOptionalEnglish } from "../../../i18n/locales/en-chat-composer-optional.ts";
 import { UserFacingError } from "../../../lib/format-error.ts";
+import { registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import {
   deviceIssueFromError,
@@ -8,6 +10,8 @@ import {
   realtimeTalkDeviceIssueMessage,
   type RealtimeTalkDeviceKind,
 } from "./input.ts";
+
+registerEnglishCatalog(registerChatComposerOptionalEnglish);
 
 function realtimeTalkAbortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error

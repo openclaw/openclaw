@@ -26,6 +26,7 @@ import {
   stdoutText,
   type TestRuntime,
 } from "./cli.test-support.js";
+import { MAX_TRAVERSAL_DEPTH } from "./oc-path/oc-path.js";
 
 const JSONC_INPUT_LIMIT_BYTES = 16 * 1024 * 1024;
 
@@ -820,6 +821,42 @@ describe("openclaw path CLI", () => {
         },
       );
     });
+    it("explains how to preserve an ID after a precision refusal", async () => {
+      const { filePath } = fileFixture("scores.json");
+      writeFileSync(filePath, '{"id":1}\n');
+      const address = "oc://scores.json/id";
+      const rt = createTestRuntime();
+      await pathSetCommand(address, "9007199254740993", { file: filePath, json: true }, rt);
+      const { detail } = JSON.parse(stdoutText(rt));
+      expect(detail).toContain("--value-json");
+      expect(detail).toContain("editor");
+
+      const retry = createTestRuntime();
+      await pathSetCommand(
+        address,
+        '"9007199254740993"',
+        { file: filePath, valueJson: true, json: true },
+        retry,
+      );
+      expect(retry.exitCode, stderrText(retry)).toBe(0);
+      expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ id: "9007199254740993" });
+    });
+
+    it.each([
+      ["scores.json", "id", "9007199254740993"],
+      ["events.jsonl", "+", '{"id":9007199254740993}'],
+    ])("leaves %s unchanged when an incoming ID would round", async (name, target, value) => {
+      const { filePath } = fileFixture(name);
+      const before = '{"id":1}\r\n';
+      writeFileSync(filePath, before);
+      const rt = createTestRuntime();
+      await pathSetCommand(`oc://${name}/${target}`, value, { file: filePath, json: true }, rt);
+
+      expect(rt.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ ok: false, reason: "parse-error" });
+      expect(readFileSync(filePath, "utf8")).toBe(before);
+    });
+
     it.each(["\n", "\r\n", "mixed"])(
       "preserves JSONL bytes outside a leaf and across append with %j separators",
       async (ending) => {
@@ -1177,6 +1214,41 @@ describe("openclaw path CLI", () => {
       }
       expect(readFileSync(join(options.cwd, filename), "utf-8")).toBe(before);
     });
+
+    async function findInNestedYaml(depth: number, mode: "json" | "human") {
+      const { filePath } = fileFixture("deep.yaml");
+      writeFileSync(filePath, "[".repeat(depth) + "1" + "]".repeat(depth));
+      const rt = createTestRuntime();
+      await pathFindCommand("oc://deep.yaml/**/missing", { file: filePath, [mode]: true }, rt);
+      return rt;
+    }
+
+    it("completes a recursive search at the depth limit", async () => {
+      const rt = await findInNestedYaml(MAX_TRAVERSAL_DEPTH, "json");
+      expect(rt.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ count: 0, matches: [] });
+    });
+
+    it.each(["json", "human"] as const)(
+      "reports recursive find depth errors in %s mode",
+      async (mode) => {
+        const rt = await findInNestedYaml(MAX_TRAVERSAL_DEPTH + 1, mode);
+        expect(rt.exitCode).toBe(2);
+        if (mode === "json") {
+          expect(JSON.parse(stdoutText(rt))).toMatchObject({
+            ok: false,
+            error: {
+              type: "cli_error",
+              code: "OC_PATH_DEPTH_EXCEEDED",
+              message: expect.any(String),
+            },
+          });
+        } else {
+          expect(stdoutText(rt)).toBe("");
+          expect(stderrText(rt)).toContain("OC_PATH_DEPTH_EXCEEDED");
+        }
+      },
+    );
 
     it("CLI-F03 file-slot wildcard rejected with clear error (no ENOENT)", async () => {
       const workspaceDir = tempDirs.make("oc-path-cli-");

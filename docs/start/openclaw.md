@@ -75,13 +75,15 @@ openclaw setup --baseline
 Full workspace layout + backup guide: [Agent workspace](/concepts/agent-workspace)
 Memory workflow: [Memory](/concepts/memory)
 
-Optional: choose a different workspace with `agents.defaults.workspace` (supports `~`).
+Optional: choose a different workspace with `agents.entries.main.workspace` (supports `~`). If your agent's ID isn't `main`, use its ID instead. Copy any files you want to keep to the new folder first; the [FAQ](/help/faq/where-things-live-on-disk) has the full steps.
 
 ```json5
 {
   agents: {
-    defaults: {
-      workspace: "~/.openclaw/workspace",
+    entries: {
+      main: {
+        workspace: "~/my-workspace",
+      },
     },
   },
 }

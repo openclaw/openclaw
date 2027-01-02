@@ -11,7 +11,10 @@ import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-st
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
+import {
+  isOwnerAccessMissing,
+  refuseMissingCronPinnedAccount,
+} from "../../gateway/operator-refusal.js";
 import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
@@ -29,6 +32,7 @@ import {
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronCreatorActor } from "../creator-actor.js";
 import { checksCronOwnerAtStart } from "../execution-context.js";
+import { CronHostRefusalError } from "../host-refusal.js";
 import { cronExecutionActor } from "../human-owner.js";
 import {
   isMissingCronPinnedProfile,
@@ -344,7 +348,10 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         sessionPreparationEffect,
         isFastTestEnv: params.isFastTestEnv,
         childParent: input.occurrence.childParent,
-        admitRequester: () => input.occurrence.admitRequester({ agentId }),
+        admitRequester: () =>
+          input.occurrence.admitRequester({ agentId }).catch((error: unknown) => {
+            throw isOwnerAccessMissing(error) ? new CronHostRefusalError(error) : error;
+          }),
       });
       workspaceLease = selectedWorkspace.lease;
       const workspaceDir = selectedWorkspace.workspaceDir;
@@ -585,7 +592,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         const legacyProfileId = jobProfileId
           ? undefined
           : resolveCronLegacyPinnedProfileId(input.job, provider);
-        const selectAuth = (configuredProfileId: string | undefined) =>
+        const selectAuth = (configuredProfileId: string | undefined, hasJobPin = false) =>
           resolveCronAuthSelection({
             agentId,
             cfg: admittedConfig,
@@ -602,6 +609,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
               cronSession.sessionEntry,
               agentSessionKey,
               configuredProfileId,
+              hasJobPin,
             ),
           });
         const ownerAccount =
@@ -623,19 +631,20 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
                 approvedProfileId: ownerAccount,
               })
             : undefined
-          : await selectAuth(jobProfileId ?? legacyProfileId ?? selectedProfileId).catch(
-              (error: unknown) => {
-                if (isMissingCronPinnedProfile(error, legacyProfileId)) {
-                  logWarn(
-                    `[cron:${input.job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
-                  );
-                  return selectAuth(selectedProfileId);
-                }
-                throw isMissingCronPinnedProfile(error, jobProfileId)
-                  ? refuseMissingCronPinnedAccount(error)
-                  : error;
-              },
-            );
+          : await selectAuth(
+              jobProfileId ?? legacyProfileId ?? selectedProfileId,
+              Boolean(jobProfileId ?? legacyProfileId),
+            ).catch((error: unknown) => {
+              if (isMissingCronPinnedProfile(error, legacyProfileId)) {
+                logWarn(
+                  `[cron:${input.job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+                );
+                return selectAuth(selectedProfileId);
+              }
+              throw isMissingCronPinnedProfile(error, jobProfileId)
+                ? refuseMissingCronPinnedAccount(error)
+                : error;
+            });
         const authProfileId = authSelection?.profileId;
         const liveSelection: LiveSessionModelSelection = {
           provider,

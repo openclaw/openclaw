@@ -325,6 +325,7 @@ export async function createMcpOAuthClientProvider(params: {
           throw error;
         }
       }
+      params.refreshBoundary?.tokensSaved();
       params.login?.assertCurrent();
     },
     async redirectToAuthorization(authorizationUrl) {

@@ -13,6 +13,7 @@ import {
   limitMcpOAuthRefreshRequest,
   mcpOAuthRefreshScopeRejectedError,
 } from "./mcp-oauth-scope-limit.js";
+import { retireUnresolvedMcpOAuthRefresh } from "./mcp-oauth-store.authorization.js";
 import { mutateMcpOAuthStore, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import type { McpOAuthScopeLimit } from "./mcp-oauth-store.types.js";
 
@@ -26,6 +27,7 @@ export function createMcpOAuthRefreshBoundary(
   let claimed = false;
   let dispatched = false;
   let requestedScope: string | undefined;
+  let pendingAuthorizationId: string | undefined;
   let failure: Error | undefined;
   const unknown = (cause?: unknown) =>
     createOAuthRefreshError(
@@ -44,6 +46,9 @@ export function createMcpOAuthRefreshBoundary(
     },
     get requestedScope() {
       return requestedScope;
+    },
+    tokensSaved() {
+      pendingAuthorizationId = undefined;
     },
     assertTokens(tokens: OAuthTokens) {
       if (!dispatched) {
@@ -91,6 +96,7 @@ export function createMcpOAuthRefreshBoundary(
             if (!claimed) {
               throw unknown();
             }
+            pendingAuthorizationId = result.store.authorizationId;
             if (scopeLimit) {
               const body = limitMcpOAuthRefreshRequest(form, scopeLimit, result.store);
               requestedScope = body.get("scope") ?? undefined;
@@ -160,6 +166,13 @@ export function createMcpOAuthRefreshBoundary(
       };
     },
     async finish({ redirected = false }: { redirected?: boolean } = {}) {
+      if (dispatched && pendingAuthorizationId) {
+        retireUnresolvedMcpOAuthRefresh(
+          options.context.admission,
+          options.storeKey,
+          pendingAuthorizationId,
+        );
+      }
       if (claimed && !dispatched) {
         await mutateMcpOAuthStore(
           options,

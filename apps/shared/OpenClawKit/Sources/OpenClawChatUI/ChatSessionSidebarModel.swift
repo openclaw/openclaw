@@ -747,13 +747,20 @@ public enum ChatSessionSidebarModel {
         return normalized != "main" && normalized != "global" && normalized != normalizedMain
     }
 
+    /// Whether a chat's menus list Archive: every saved chat but the main one.
+    public static func offersArchive(_ session: OpenClawChatSessionEntry, mainSessionKey: String) -> Bool {
+        ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) != nil &&
+            self.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey)
+    }
+
     public static func canArchiveSession(
         _ session: OpenClawChatSessionEntry,
         mainSessionKey: String) -> Bool
     {
-        ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) != nil &&
-            self.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey) &&
-            !self.isRunning(session) && session.hasActiveSubagentRun != true
+        var own = session
+        own.hasActiveRun = session.hasOwnActiveRun
+        return self.offersArchive(session, mainSessionKey: mainSessionKey) &&
+            !self.isRunning(own) && session.hasActiveSubagentRun != true
     }
 
     public static func isSessionInActiveAgentScope(

@@ -89,6 +89,7 @@ import {
   prepareSessionEventTargetForHost as prepareTarget,
   readSessionEventTargetRequesterOrigin,
   readSessionEventTargetRequesterSteerEligible,
+  readSessionEventTargetTurnSender,
 } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 const dispatch = vi.hoisted(() =>
@@ -1464,6 +1465,18 @@ describe("session event requester origin", () => {
     messageThreadId: undefined,
   });
 
+  const threadOrigin = makeOrigin({
+    messageProvider: "discord",
+    chatType: "channel",
+    conversationId: "parent-1",
+    messageThreadId: "thread-1",
+  });
+  const threadRoute: DeliveryContext = {
+    channel: "discord",
+    to: "channel:thread-1",
+    accountId: "event-account",
+  };
+
   type OriginOpts = {
     source?: SessionEventOptions["source"];
     callerKey?: string;
@@ -1565,12 +1578,71 @@ describe("session event requester origin", () => {
       undefined,
     ],
     ["direct-DM keeps", { delivery: dmRoute, origin: discordDm }, discordDm],
+    ["Discord thread keeps", { delivery: threadRoute, origin: threadOrigin }, threadOrigin],
+    [
+      "another Discord thread drops",
+      { delivery: { ...threadRoute, to: "channel:thread-2" }, origin: threadOrigin },
+      undefined,
+    ],
+    [
+      "another bot in the Discord thread drops",
+      { delivery: { ...threadRoute, accountId: "second-bot" }, origin: threadOrigin },
+      undefined,
+    ],
+    [
+      "chat named like the topic drops",
+      { delivery: { ...topicRoute, to: "telegram:77" }, origin: topicOrigin },
+      undefined,
+    ],
     ["cross-session drops", { callerKey: "agent:main:other" }, undefined],
     ["private wake drops", { delivery: null }, undefined],
     ["mismatched peer drops", { delivery: { ...route, to: "1003" } }, undefined],
     ["scheduled caller drops", { runId: "s1", scheduled: true }, undefined],
     ["cron source drops", { source: "cron" }, undefined],
   ];
+
+  it("keeps the sender of a turn that has no conversation of its own", ({
+    receiptState: { env },
+  }) =>
+    withCaller({ origin: { ...noConv, senderName: "Alice" } }, async () => {
+      const target = await captureTarget("main", sessionKey, {
+        env,
+        retainRequesterOwner: true,
+      });
+      expect(readSessionEventTargetRequesterOrigin(target)).toBeUndefined();
+      expect(readSessionEventTargetTurnSender(target)?.senderName).toBe("Alice");
+    }));
+
+  it.for(["ordinary", "mcp", "scheduled"] as const)(
+    "preserves the model-policy origin facts for a completed %s result",
+    async (kind, { receiptState: { env }, signal }) => {
+      const target = await withCaller(
+        { runId: `completion-${kind}`, scheduled: kind === "scheduled" ? true : undefined },
+        () => captureTarget("main", sessionKey, { env, retainScheduledOrigin: true }),
+      );
+      const receipt = enqueueEvent("Finished result", {
+        ...eventScope,
+        source: "exec",
+        expectedTarget: target,
+        execResultStored: true,
+        mcpTask: kind === "mcp" ? true : undefined,
+      });
+      await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
+        error: expect.stringContaining("Unexpected reply dispatch"),
+      });
+      expect(dispatch).toHaveBeenCalledOnce();
+      const call = dispatch.mock.calls[0]?.[0];
+      expect(call?.ctx.InputProvenance).toMatchObject({
+        kind: "internal_system",
+        sourceTool: "exec",
+      });
+      expect(call?.ctx.InputProvenance?.mcpTask).toBe(kind === "mcp" ? true : undefined);
+      expect(call?.replyOptions?.internalEventExecution?.execCompletion).toBe(true);
+      expect(call?.replyOptions?.internalEventExecution?.scheduledOrigin).toBe(
+        kind === "scheduled" ? true : undefined,
+      );
+    },
+  );
 
   it.for(originCases)(
     "%s",

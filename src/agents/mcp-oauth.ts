@@ -8,6 +8,7 @@ import {
 } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import { buildMcpOAuthAuthorizationFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import { hasStoredMcpOAuthCallbackRelay } from "./mcp-oauth-callback-relay.js";
 import {
@@ -115,6 +116,7 @@ async function withMcpOAuthCredentialLease<T>(
 
 type ResolveMcpOAuthAccessTokenParams = {
   identity: McpOAuthIdentity;
+  expectedAuthorizationId?: string;
   config?: McpOAuthConfig;
   fetchFn?: FetchLike;
   acceptUnknownExpiry?: boolean;
@@ -162,10 +164,19 @@ export async function resolveMcpOAuthAccessToken(
   const storeKey = params.identity.storeKey;
   const scopeLimit = resolveMcpOAuthScopeLimit(params.config);
   const caller = params.signal;
+  const checkGrant = (store: McpOAuthStore) => {
+    if (
+      params.expectedAuthorizationId !== undefined &&
+      store.authorizationId !== params.expectedAuthorizationId
+    ) {
+      throw new McpConnectionAuthorityError("retired");
+    }
+  };
   caller?.throwIfAborted();
   if (params.authorizationChallenge !== true) {
     const store = applyMcpOAuthScopeLimit(await readMcpOAuthStoreReadOnly(storeKey), scopeLimit);
     caller?.throwIfAborted();
+    checkGrant(store);
     if (
       store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
       !store.refreshClaim &&
@@ -184,6 +195,7 @@ export async function resolveMcpOAuthAccessToken(
     async (lease, context) => {
       admitted = true;
       const saved = await readMcpOAuthStore(storeKey, context);
+      checkGrant(saved);
       await lease.assertOwned();
       const store = applyMcpOAuthScopeLimit(saved, scopeLimit);
       const canDiscoverWithoutGrant =

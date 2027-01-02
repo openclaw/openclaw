@@ -92,6 +92,7 @@ export type PluginManifestChannelCommandDefaults = {
 };
 
 export type PluginManifestModelSupport = {
+  discoveryOnlyModelIds?: string[];
   modelPrefixes?: string[];
   modelPatterns?: string[];
 };

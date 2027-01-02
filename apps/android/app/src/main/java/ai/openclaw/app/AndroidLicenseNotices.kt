@@ -38,3 +38,16 @@ internal fun androidLicenseTitleFromFileName(fileName: String): String =
     .substringBeforeLast('.')
     .trim()
     .ifBlank { "License" }
+
+/** A notice split only for display: [artifacts] it covers, then the rest of the file exactly as packaged. */
+internal data class AndroidLicenseSections(
+  val artifacts: List<String>,
+  val legalText: String,
+)
+
+internal fun androidLicenseSections(text: String): AndroidLicenseSections {
+  val header = text.substringBefore("\n\n").lines()
+  val artifacts = header.drop(2).map { it.removePrefix("- ") }
+  val recognized = header.getOrNull(1) == "Artifacts:" && header.drop(2).all { it.startsWith("- ") && ':' in it } && artifacts.isNotEmpty()
+  return if (recognized) AndroidLicenseSections(artifacts, text.substringAfter("\n\n")) else AndroidLicenseSections(emptyList(), text)
+}

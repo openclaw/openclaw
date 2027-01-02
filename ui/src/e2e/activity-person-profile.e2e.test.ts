@@ -20,6 +20,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { captureUiProof, chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installNativeWebChrome } from "./native-nav.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Activity person profile",
@@ -1011,6 +1012,18 @@ suite.define(() => {
           creatorKey: JSON.stringify(["profile", priya.id]),
         });
         await page.locator(".activity-profile__curve-line").waitFor();
+      },
+    ));
+
+  it("starts the profile color at the bottom edge of the macOS title bar", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        await installNativeWebChrome(page);
+        await openProfile(page, maya.id, "light");
+        const top = async (selector: string) => (await page.locator(selector).boundingBox())!.y;
+        await expect.poll(() => top(".activity-profile__wash")).toBe(40);
+        expect(await top(".activity-profile__crumb a")).toBeGreaterThanOrEqual(40);
       },
     ));
 

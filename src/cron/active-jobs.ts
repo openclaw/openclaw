@@ -49,7 +49,6 @@ export function bindCronSelfRemovalCommitGuard(
       !marker ||
       !owner ||
       owner.context.operationalRunInstance.instanceId !== instance.instanceId ||
-      owner.context.operationalRunInstance.runId !== instance.runId ||
       getCurrentCronActiveJobMarker(jobId) !== marker ||
       admittedJobRuns.get(marker) !== owner
     ) {
@@ -80,6 +79,19 @@ export function bindCronSelfRemovalCommitGuard(
     }
   });
   return selfRemovalGuard;
+}
+
+export function bindCronReportRemovalCommitGuard(
+  jobId: string,
+  reportingRunId: string | undefined,
+  commitGuard: () => void,
+): void {
+  const { admittedJobRuns, selfRemovalOwners } = getCronActiveJobState();
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  const run = marker && admittedJobRuns.get(marker)?.context.operationalRunInstance;
+  if (run && run.runId === reportingRunId) {
+    selfRemovalOwners.set(commitGuard, () => marker);
+  }
 }
 
 export type WatcherMatch = {

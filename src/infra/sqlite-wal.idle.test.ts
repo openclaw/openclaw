@@ -12,6 +12,8 @@ import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
+import { refreshSqlitePlannerStatistics } from "./sqlite-planner-statistics.js";
+import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import {
   createSqliteWalMaintenanceScheduler,
   registerDeferredSqliteWalWriteAdmission,
@@ -613,6 +615,32 @@ describe("idle WAL checkpoint ticks", () => {
       await clock.advanceBy(10_000);
       expect(statements.counts.checkpoint).toBe(count);
     }
+  });
+
+  it("reports planner contention separately from the checkpoint and recovers on the next pass", () => {
+    const { writer, sibling, maintenance } = fixture({ checkpointIntervalMs: 0 });
+    writer.exec("CREATE INDEX by_value ON events(value); INSERT INTO events VALUES ('a')");
+    const run = () =>
+      maintenance.maintainPeriodic?.({ ...tick, maxPages: 1 }, undefined, () => {
+        runSqliteImmediateTransactionSync(writer, () => refreshSqlitePlannerStatistics(writer));
+      });
+
+    sibling.exec("BEGIN IMMEDIATE");
+    try {
+      const busy = run();
+      expect(busy?.checkpoint?.health.state).toBe("complete");
+      expect(busy?.deferred).toBeUndefined();
+      expect(busy?.plannerStatisticsDeferred).toBe(true);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+
+    const recovered = run();
+    expect(recovered?.checkpoint?.health.state).toBe("complete");
+    expect(recovered?.plannerStatisticsDeferred).toBeUndefined();
+    expect(writer.prepare("SELECT stat FROM sqlite_stat1 WHERE idx='by_value'").get()?.stat).toBe(
+      "1 1",
+    );
   });
 
   it.each([0, 512])(
