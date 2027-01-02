@@ -254,7 +254,7 @@ const MIRROR_RUNTIME_LOOKUP_SCRIPT = `workdir=$1; paths=\${2:+$2:}$PATH:; shift 
 while [ -n "$paths" ]; do
   dir=\${paths%%:*}; paths=\${paths#*:}
   case "$dir" in /*) ;; *) dir=$workdir/$dir ;; esac
-  for entry in "$dir" "$dir/node" "$dir/bun"; do
+  for entry in "$dir" "$dir/node" "$dir/bun" "$dir/python3" "$dir/python"; do
     [ "$entry" = "$dir" ] || [ -L "$entry" ] || continue
     cursor=$entry; suffix=
     while [ ! -e "$cursor" ] && [ ! -L "$cursor" ]; do

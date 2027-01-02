@@ -857,27 +857,36 @@ it.skipIf(process.platform === "win32").each([
 );
 
 it.skipIf(process.platform === "win32").each([
-  { alias: "directory", prior: "stale", current: "" },
-  { alias: "executable", prior: "old", current: "new" },
-  { alias: "absent", prior: "", current: "added" },
-  { alias: "unrelated", prior: "image", current: "unused" },
+  { name: "node", alias: "directory", prior: "stale", current: "" },
+  { name: "node", alias: "executable", prior: "old", current: "new" },
+  { name: "node", alias: "absent", prior: "", current: "added" },
+  { name: "node", alias: "unrelated", prior: "image", current: "unused" },
+  ...["bun", "python3", "python"].flatMap((name) => [
+    { name, alias: "executable", prior: "", current: "added" },
+    { name, alias: "executable", prior: "stale", current: "" },
+  ]),
 ] as const)(
-  "resolves a guest $alias alias before probing a mirror",
-  async ({ alias, prior, current }) => {
+  "qualifies the $name $alias alias against the next mirror contents ($prior to $current)",
+  async ({ name, alias, prior, current }) => {
     const workspaceDir = await createWorkspace();
     const guest = await connectProbeGuest();
     const outside = await createWorkspace("outside");
     const target = alias === "unrelated" ? outside : guest;
-    if (prior) {
-      await writeFiles(target, { "bin/node": prior });
-    }
-    if (current) {
-      await writeFiles(workspaceDir, { "bin/node": current });
+    const file = path.join("bin", name);
+    const program = (value: string) => "#!/bin/sh\nprintf " + value + "\n";
+    for (const [root, value] of [
+      [target, prior],
+      [workspaceDir, current],
+    ] as const) {
+      if (value) {
+        await writeFiles(root, { [file]: program(value) });
+        await fs.chmod(path.join(root, file), 0o755);
+      }
     }
     const lookup = path.join(outside, "project-bin");
     if (alias === "executable") {
       await fs.mkdir(lookup);
-      await fs.symlink(path.join(target, "bin/node"), path.join(lookup, "node"));
+      await fs.symlink(path.join(target, file), path.join(lookup, name));
     } else {
       await fs.symlink(path.join(target, "bin"), lookup);
     }
@@ -889,8 +898,9 @@ it.skipIf(process.platform === "win32").each([
     await transport.prepare();
     const reply = await transport.runCommand(
       {
-        script: 'exe=$(cat); if [ -f "$exe" ]; then cat "$exe"; else printf missing; fi',
-        stdin: path.join(lookup, "node"),
+        script:
+          'exe=$(cat); PATH=${exe%/*}; if [ -x "$exe" ]; then "${exe##*/}"; else printf missing; fi',
+        stdin: path.join(lookup, name),
       },
       [lookup, "../outside"],
     );
@@ -899,6 +909,14 @@ it.skipIf(process.platform === "win32").each([
       expect(seedUploadCalls()).toHaveLength(0);
     } else {
       expect(reply.stdout.toString()).toBe(current || "missing");
+      await withExec(backend, async () => {
+        const executable = path.join(lookup, name);
+        if (current) {
+          expect(await fs.readFile(executable, "utf8")).toBe(program(current));
+        } else {
+          await expect(fs.stat(executable)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      });
     }
   },
 );
