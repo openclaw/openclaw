@@ -1427,6 +1427,13 @@ async function prepareCliRunContextWithinReadFence(
                 : undefined,
             contextFiles,
           });
+    const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
+    const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
+    const forkSource =
+      isClaudeCli && params.sessionManager ? params.cliForkHistorySource : undefined;
+    const cliHistoryAdmission = !isSideQuestion
+      ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
+      : undefined;
     const ignoreCliSessionCandidate = backend.sessionMode === "none";
     let reusableCliSession: CliReusableSession = { mode: "none" };
     if (!ignoreCliSessionCandidate) {
@@ -1455,6 +1462,9 @@ async function prepareCliRunContextWithinReadFence(
       } else if (params.cliSessionId) {
         reusableCliSession = { mode: "reuse", sessionId: params.cliSessionId };
       }
+    }
+    if (!isControlOperation && cliHistoryAdmission?.invalidatesNativeSession) {
+      reusableCliSession = { mode: "invalidate", invalidatedReason: "auth-epoch" };
     }
     const candidateId = resolveCliSessionId(reusableCliSession)?.trim();
     let managedClaudeLiveSessionGeneration: string | undefined;
@@ -1585,13 +1595,6 @@ async function prepareCliRunContextWithinReadFence(
     const preparingFork = freshFork || params.forkCliSessionOnResume;
     const allowRawTranscriptReseed =
       backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true || freshFork;
-    const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
-    const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
-    const forkSource =
-      isClaudeCli && params.sessionManager ? params.cliForkHistorySource : undefined;
-    const cliHistoryAdmission = !isSideQuestion
-      ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
-      : undefined;
     if (
       forkSource &&
       !cliHistoryAdmission?.replaysHistory &&

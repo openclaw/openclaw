@@ -102,6 +102,9 @@ export function buildCliSessionBinding(
     ...(output.resumeCheckpointId ? { resumeCheckpointId: output.resumeCheckpointId } : {}),
     ...(context.authEpoch ? { authEpoch: context.authEpoch } : {}),
     authEpochVersion: context.authEpochVersion,
+    ...(context.cliHistoryAdmission?.bindsNativeLogin
+      ? { nativeLoginFingerprint: context.cliHistoryAdmission.accountFingerprint }
+      : {}),
     ...(context.extraSystemPromptHash
       ? { extraSystemPromptHash: context.extraSystemPromptHash }
       : {}),

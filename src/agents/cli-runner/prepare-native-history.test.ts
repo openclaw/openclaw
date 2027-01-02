@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockClaudeManagedSettings } from "../../../test/helpers/claude-managed-settings.js";
+import type { CliSessionBinding, SessionEntry } from "../../config/sessions.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
@@ -11,8 +12,10 @@ import {
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackServer,
 } from "../cli-runner.test-helpers.js";
+import { getCliSessionBinding, setCliSessionBinding } from "../cli-session.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentUserMessage } from "../test-helpers/agent-message-fixtures.js";
+import { buildCliSessionBinding } from "./cli-run-settlement.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
 import {
   mockCliMcpPreparation,
@@ -66,6 +69,7 @@ describe("native Claude login history on preparation", () => {
   });
 
   beforeEach(() => {
+    profile.mockClear();
     profileUnavailable = false;
     vi.stubGlobal("fetch", profile);
     setRawCliBackendForPrepareTest({
@@ -189,6 +193,87 @@ describe("native Claude login history on preparation", () => {
       admission.close();
     }
   }
+
+  it.each([
+    { account: "a", legacy: false, attest: true, resumes: true },
+    { account: "b", legacy: false, attest: true, resumes: false },
+    { account: "a", legacy: true, attest: true, resumes: true },
+    { account: "b", legacy: true, attest: true, resumes: false },
+    { account: "b", legacy: true, attest: false, resumes: true },
+  ] as const)(
+    "prepares ordinary native turns for $account with legacy binding $legacy and attestation $attest",
+    async ({ account, legacy, attest, resumes }) => {
+      const config = attest ? attestNativeLogin : {};
+      const { dir, sessionTarget } = fixture.session;
+      const entry: SessionEntry = { sessionId: sessionTarget.sessionId, updatedAt: 1 };
+      const prepare = (binding?: CliSessionBinding) =>
+        fixture.prepare({
+          config,
+          provider: "claude-cli",
+          model: "sonnet",
+          sessionKey: sessionTarget.sessionKey,
+          cliSessionBinding: binding,
+        });
+      const settle = async (context: Awaited<ReturnType<typeof prepare>>, id: string) => {
+        const project = path.join(
+          dir,
+          "claude-config",
+          "projects",
+          dir.replace(/[^a-zA-Z0-9]/g, "-"),
+        );
+        fs.mkdirSync(project, { recursive: true });
+        fs.writeFileSync(
+          path.join(project, id + ".jsonl"),
+          JSON.stringify({
+            type: "assistant",
+            message: { role: "assistant", content: [{ type: "text", text: "prior native reply" }] },
+          }) + "\n",
+        );
+        setCliSessionBinding(entry, "claude-cli", buildCliSessionBinding(context, id, {}));
+        await context.preparedBackend.cleanup?.();
+        return getCliSessionBinding(entry, "claude-cli");
+      };
+      login();
+      const binding = await settle(await prepare(), "native-a");
+      expect(binding).toBeDefined();
+      if (legacy) {
+        delete binding!.nativeLoginFingerprint;
+      }
+      fixture.appendTranscript({
+        id: "prior",
+        parentId: null,
+        timestamp: "2020-01-01T00:00:00.000Z",
+        message: { role: "user", content: "native canary", timestamp: 1 },
+      });
+      login(Date.parse("2031-01-01T00:00:00Z"), account);
+      const next = await prepare(binding);
+      if (resumes) {
+        expect(next.reusableCliSession).toMatchObject({ sessionId: "native-a" });
+        await next.preparedBackend.cleanup?.();
+      } else {
+        expect(next.reusableCliSession).toEqual({
+          mode: "invalidate",
+          invalidatedReason: "auth-epoch",
+        });
+        expect(next.openClawHistoryPrompt).toBeUndefined();
+        const replacement = await settle(next, "native-b");
+        login(Date.parse("2032-01-01T00:00:00Z"), "b");
+        const continued = await prepare(replacement);
+        expect(continued.reusableCliSession).toMatchObject({ sessionId: "native-b" });
+        expect(continued.openClawHistoryPrompt).toBeUndefined();
+        await continued.preparedBackend.cleanup?.();
+        login();
+        const switchedBack = await prepare(replacement);
+        expect(switchedBack.reusableCliSession).toEqual({
+          mode: "invalidate",
+          invalidatedReason: "auth-epoch",
+        });
+        expect(switchedBack.openClawHistoryPrompt).toBeUndefined();
+        await switchedBack.preparedBackend.cleanup?.();
+      }
+      if (!attest) expect(profile).not.toHaveBeenCalled();
+    },
+  );
 
   it("seeds saved history for the same native login with no auth profile", async () => {
     const context = await prepareAfterTurn();

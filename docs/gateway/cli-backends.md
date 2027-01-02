@@ -213,7 +213,7 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 ## Sessions
 
-**Resume.** After restart, `claude-cli` resumes by session ID or starts fresh without its project transcript (`reason=missing-transcript`). Stops and timeouts preserve sessions. Claude receives the eight latest missed messages, including mid-turn results, plus the omitted count. Quoted scheduler notices count toward omissions but not the limit.
+**Resume.** After restart, `claude-cli` resumes by session ID or starts fresh without its project transcript (`reason=missing-transcript`). With native-login attestation enabled, a different or no longer identifiable account starts fresh instead. The same account keeps resuming, including after token rotation. Stops and timeouts preserve sessions. Claude receives the eight latest missed messages, including mid-turn results, plus the omitted count. Quoted scheduler notices count toward omissions but not the limit.
 
 **Reset.** Automatic reset is disabled by default. `/reset` and daily or idle `session.reset` policies start a new CLI session. So does a changed auth profile id, static API key, static token, or OAuth account identity, but not token rotation. Changed MCP tool names also do, logged as `cli session reset: provider=<backend> reason=prompt-tools`.
 
@@ -231,7 +231,7 @@ Saved history is replayed only to the account that first ran the session. An ide
 | Same as recorded                                 | Saved history replays.                                                                          |
 | Different or unidentified after one was recorded | No saved history for that turn or any later CLI turn in the session, even after switching back. |
 
-`/new` starts a session with no recorded account. A fork keeps its parent's state, and compaction does not clear it. Chats with `unknown` records from older releases refuse saved history until `/new`.
+`/new` starts a session with no recorded account. A fork keeps its parent's state, and compaction does not clear it. Chats with `unknown` records from older releases refuse saved history until `/new`. After an attested login changes, the new native session can resume its own subsequent turns; the earlier account's saved history stays withheld.
 
 When history is withheld, the transcript stays intact, and Claude can read earlier messages through `sessions_history` when tool policy allows. Changing your plan or token does not change the account. Moving it between the native login and a saved credential does.
 
@@ -353,7 +353,7 @@ On Linux and Windows, you can keep the existing login while using separate setti
 
 On macOS, a nonempty secure-storage directory selects its own Keychain entry and does not reuse the default login. Set only `CLAUDE_CONFIG_DIR` and log in for that directory.
 
-When the two directories differ, OpenClaw cannot attest the native login for [history recovery](#history-account-boundaries). Native resume still works.
+When the two directories differ, OpenClaw cannot attest the native login for [history recovery](#history-account-boundaries). Without attestation, native resume is unchanged. With attestation enabled, losing a previously identified account starts a fresh native session.
 
 A skill can also set `CLAUDE_CONFIG_DIR` through `skills.entries.<skill>.env`. The directory then applies only to runs that load that skill, and OpenClaw resumes their Claude sessions from it. Keep the skill available on later turns; without it, the session file is not found and a new Claude session starts.
 
