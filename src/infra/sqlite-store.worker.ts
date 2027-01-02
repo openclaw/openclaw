@@ -15,6 +15,7 @@ import {
   getDatabaseEngineSelection,
   installDatabaseEngineSelection,
 } from "./database-engine/context.js";
+import { withPostgresWriter } from "./database-engine/writer-operation.js";
 import { captureSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { bindPostgresPool, postgresPoolWorkerFailure } from "./postgres-sync/pool-state.js";
 import { readProcessTimeMs } from "./process-clock.js";
@@ -106,6 +107,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
     | undefined;
   type StagedInput = {
+    writerOperation?: true;
     postgresTrace?: SqliteWorkerRequest["postgresTrace"];
     requestId: number;
     actor: number;
@@ -445,6 +447,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
           throw new Error("SQLite worker received unexpected command staging");
         }
         const input: StagedInput = {
+          writerOperation: request.writerOperation,
           postgresTrace,
           requestId: request.id,
           actor: request.actor,
@@ -473,7 +476,8 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
           }
           pendingInput = undefined;
           retire = false;
-          await executeCommand(input.command, input.transferredInput);
+          const run = () => executeCommand(input.command, input.transferredInput);
+          await (input.writerOperation ? withPostgresWriter(run) : run());
         } else {
           inputNext = true;
           retire = false;
@@ -583,7 +587,8 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         actors.delete(request.actor);
         stateContexts.delete(request.actor);
       } else {
-        await executeCommand(deserialize(request.input));
+        const run = () => executeCommand(deserialize(request.input));
+        await (request.writerOperation ? withPostgresWriter(run) : run());
       }
       const poolFailure = postgresPoolWorkerFailure();
       if (poolFailure) {

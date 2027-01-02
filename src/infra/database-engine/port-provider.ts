@@ -19,6 +19,7 @@ import {
 import { statePortProvider } from "./state-port.js";
 import { teamReportsPortProvider } from "./team-reports-port.js";
 import { workboardPortProvider } from "./workboard-port.js";
+import { isPostgresWriterOperation } from "./writer-operation.js";
 export { assertDatabasePortNamespaceOwner } from "./postgres-store-metadata.js";
 
 export const databasePortProviders: readonly DatabasePortProvider[] = [
@@ -78,7 +79,7 @@ export async function withDatabasePortConnection<T>(
     );
   }
   const { readOnly, ...connectionOptions } = options ?? {};
-  if (!readOnly || !input.reader) {
+  if (!readOnly || !input.reader || isPostgresWriterOperation()) {
     return withPostgresConnection(input, run, connectionOptions);
   }
   return withPostgresReadConnection(

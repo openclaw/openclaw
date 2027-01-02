@@ -1,7 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { channel } from "node:diagnostics_channel";
+import { describe, expect, it, vi } from "vitest";
+import * as subsystem from "../../logging/subsystem.js";
 import { postgresPoolState } from "../postgres-sync/pool-state.js";
+import { observePostgresReader, postgresReaderStatus } from "./postgres-reader-status.js";
 import {
   assessPostgresReader,
+  describeReplicaLag,
+  postgresReaderBlocked,
   assertReaderSource,
   publishWriterReceipt,
   requiredReplayPosition,
@@ -30,6 +35,58 @@ describe("PostgreSQL reader diagnostics", () => {
       routing: "reader",
       reason: "lagging",
     });
+  });
+
+  it("debounces lag in both directions but reports blocked reads immediately", () => {
+    const previous = postgresPoolState.endpoints;
+    const readerObservation = new SharedArrayBuffer(2 * BigInt64Array.BYTES_PER_ELEMENT);
+    postgresPoolState.endpoints = {
+      services: [],
+      allocation: new SharedArrayBuffer(4),
+      readerObservation,
+    };
+    const logger = subsystem.createSubsystemLogger("postgres");
+    const logs = vi.spyOn(logger, "info").mockImplementation(() => {});
+    const factory = vi.spyOn(subsystem, "createSubsystemLogger").mockReturnValue(logger);
+    const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const changes = channel("openclaw.postgres.reader");
+    const events = vi.fn();
+    changes.subscribe(events);
+    const observe = (lag: number) => {
+      observePostgresReader(describeReplicaLag(lag, 50));
+      return postgresReaderStatus().reason;
+    };
+    try {
+      expect(observe(0)).toBe("available");
+      expect.soft(observe(51)).toBe("available");
+      expect(observe(2)).toBe("available");
+      expect.soft(observe(100)).toBe("available");
+      expect(observe(110)).toBe("lagging");
+      expect.soft(observe(0)).toBe("lagging");
+      expect(observe(2)).toBe("available");
+      observePostgresReader(postgresReaderBlocked("replay-pending", 90));
+      expect(postgresReaderStatus()).toMatchObject({
+        routing: "blocked",
+        reason: "replay-pending",
+        lagMs: 90,
+      });
+      expect(events.mock.calls.map(([observation]) => observation.reason)).toEqual([
+        "available",
+        "lagging",
+        "available",
+        "replay-pending",
+      ]);
+      expect(logs).toHaveBeenCalledTimes(1);
+      now.mockReturnValue(130_000);
+      expect(observe(0)).toBe("available");
+      expect(logs).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+      factory.mockRestore();
+      logs.mockRestore();
+      changes.unsubscribe(events);
+      postgresPoolState.endpoints = previous;
+    }
   });
 
   it("rejects a higher position from a different timeline", () => {

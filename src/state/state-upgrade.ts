@@ -14,6 +14,7 @@ import type { ConfigFileSnapshot } from "../config/types.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
@@ -122,7 +123,9 @@ function hasLegacyHeartbeatKeys(raw: unknown): boolean {
   return false;
 }
 
-export async function upgradeStateDirectory(params: {
+export const upgradeStateDirectory = postgresWriterOperation(runUpgradeStateDirectory);
+
+async function runUpgradeStateDirectory(params: {
   env: NodeJS.ProcessEnv;
   log: { info: (message: string) => void; warn: (message: string) => void };
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;

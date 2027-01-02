@@ -39,6 +39,7 @@ export type DatabaseEngineFamily =
   | "package-activation";
 
 export type DatabaseEngineSelection = Readonly<{
+  writerOperation?: true;
   effectiveEngines: Readonly<Record<DatabaseEngineFamily, DatabaseEngineId>>;
   postgres?: Exclude<DatabaseEngineInput, undefined>;
 }>;

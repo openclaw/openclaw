@@ -1,4 +1,5 @@
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import type { DoctorDatabasePreflight } from "./doctor-database-preflight.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
@@ -188,7 +189,11 @@ export async function doctorCommand(
   }
   const doctorHealth = await import("../flows/doctor-health.js");
   try {
-    await doctorHealth.runDoctorHealthFlow(runtime, options, undefined, databasePreflight);
+    const { resolveDoctorRepairMode } = await import("./doctor-repair-mode.js");
+    const mode = resolveDoctorRepairMode(options ?? {});
+    const run = () =>
+      doctorHealth.runDoctorHealthFlow(runtime, options, undefined, databasePreflight);
+    await (mode.shouldRepair || mode.updateInProgress ? withPostgresWriter(run) : run());
   } catch (error) {
     const { diagnoseDoctorStateStorageFailure } = await import("./doctor-database-preflight.js");
     throw diagnoseDoctorStateStorageFailure(error) ?? error;

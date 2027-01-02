@@ -8,6 +8,7 @@ import { readConfigFileSnapshot, resolveStateDir } from "../config/config.js";
 import { isValidEnvSecretRefId } from "../config/types.secrets.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import { prepareRestoredClientCredentials } from "../infra/client-credential-restore.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
@@ -277,7 +278,9 @@ function formatRestoreResult(result: BackupRestoreResult): string {
   ].join("\n");
 }
 
-export async function backupRestoreCommand(
+export const backupRestoreCommand = postgresWriterOperation(runBackupRestoreCommand);
+
+async function runBackupRestoreCommand(
   runtime: RuntimeEnv,
   options: {
     archive: string;

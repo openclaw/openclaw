@@ -7,6 +7,7 @@ import { z } from "zod";
 import { getProcessStartTime } from "../shared/pid-alive.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { postgresWriterOperation } from "./database-engine/writer-operation.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import { resolveLegacyGatewayLockPath } from "./gateway-lock-legacy.js";
 import {
@@ -331,7 +332,9 @@ function assertTerminatedNamespace(
   }
 }
 
-export async function recoverGatewayLock(
+export const recoverGatewayLock = postgresWriterOperation(runRecoverGatewayLock);
+
+async function runRecoverGatewayLock(
   options: { confirmation: string } | { terminatedNamespace: unknown },
 ) {
   const inspection = await inspectGatewayLockRecovery({

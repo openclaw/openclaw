@@ -76,13 +76,25 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-function openStore(databasePath: string) {
+function openStore(databasePath: string, offlineReader = false) {
   return withDatabaseEngineSelection(
     {
       effectiveEngines: resolveDatabaseFamilyEngines({
         database: { families: { "team-reports": { engine: "postgres" } } },
       }),
-      postgres: { connection: connection!, schemaPrefix },
+      postgres: {
+        connection: connection!,
+        schemaPrefix,
+        ...(offlineReader
+          ? {
+              reader: {
+                connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+                maxLagMs: 1000,
+                timeoutMs: 500,
+              },
+            }
+          : {}),
+      },
     },
     () =>
       createTeamReportsStore({
@@ -106,6 +118,53 @@ describe.skipIf(!connection)("Team Reports PostgreSQL worker recovery", () => {
       vi.restoreAllMocks();
       vi.useRealTimers();
     }
+  });
+
+  it("saves a Team Reports period with the reader offline and refuses independent lookups", async () => {
+    const databasePath = path.join(realpathSync(tempDirs.make("reports-split-")), "anchor.sqlite");
+    store = await openStore(databasePath, true);
+    const config = parseTeamReportsConfig({
+      github: {
+        orgs: ["sample"],
+        token: { source: "env", provider: "default", id: "REPORT_FIXTURE_INPUT" },
+      },
+      people: [{ github: ["alex"] }],
+      summaries: { enabled: false },
+    });
+    const runner = new TeamReportsRunner(
+      new URL("./run-worker.collection.test-support.ts", import.meta.url),
+    );
+    const period = describePeriod("day", "2026-08-19");
+    try {
+      await runner.run({
+        config,
+        store,
+        periods: [period],
+        resolved: {
+          github: { ...config.github, token: "", ignoreCommentPatterns: [] },
+          people: config.people ?? [],
+        },
+        runtime: {
+          signal: new AbortController().signal,
+          logger: { info() {}, warn() {}, error() {} },
+        },
+        onRoster() {},
+        llm: {
+          async complete() {
+            throw new Error("Summaries disabled");
+          },
+        },
+      });
+      await expect(store.getPeriod(period.period, period.key)).rejects.toThrow(/reader/i);
+    } finally {
+      await runner.close();
+    }
+    await store.close();
+    store = await openStore(databasePath);
+    expect((await store.getPeriod(period.period, period.key))?.report.period).toMatchObject({
+      period: period.period,
+      key: period.key,
+    });
   });
 
   it("reopens after a terminated write without replay and with fresh collection scratch", async () => {

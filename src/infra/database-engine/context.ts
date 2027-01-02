@@ -7,6 +7,7 @@ import type {
   DatabaseEngineSelection,
   PostgresOwnerLock,
 } from "./types.js";
+import { withPostgresWriter, isPostgresWriterOperation } from "./writer-operation.js";
 export type { DatabaseEngineSelection } from "./types.js";
 
 const state = resolveGlobalSingleton(
@@ -51,6 +52,13 @@ export function getDatabaseEngineSelection() {
   return withOwnerLock(maintenance.getStore() ?? state.selection);
 }
 
+export function captureDatabaseEngineSelection() {
+  const selection = getDatabaseEngineSelection();
+  return selection?.postgres?.reader && isPostgresWriterOperation() && !selection.writerOperation
+    ? { ...selection, writerOperation: true as const }
+    : selection;
+}
+
 export function getScopedDatabaseEngineSelection() {
   return withOwnerLock(maintenance.getStore());
 }
@@ -69,7 +77,9 @@ export function withDatabaseEngineSelection<T>(
   selection: DatabaseEngineSelection,
   run: () => T,
 ): T {
-  return maintenance.run(selection, run);
+  return selection.writerOperation
+    ? withPostgresWriter(() => maintenance.run(selection, run))
+    : maintenance.run(selection, run);
 }
 
 export function getDatabaseEngineInput(family: DatabaseEngineFamily): DatabaseEngineInput {
@@ -107,7 +117,11 @@ export function installDatabaseEngineSelection(selection: DatabaseEngineSelectio
     Object.freeze(selection.postgres.reader);
     Object.freeze(selection.postgres);
   }
-  state.selection = Object.freeze(selection);
+  state.selection = Object.freeze(
+    selection.writerOperation
+      ? { effectiveEngines: selection.effectiveEngines, postgres: selection.postgres }
+      : selection,
+  );
 }
 
 function assertSameDatabaseEngineSelection(

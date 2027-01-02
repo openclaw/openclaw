@@ -159,6 +159,43 @@ it.skipIf(!connection)(
     }),
 );
 
+it.skipIf(!connection)("restores a protected exact backup with the reader offline", () =>
+  withSeededWorkboard(
+    async ({ state, anchorPath, config, namespace, namespaces, storeId, client }) => {
+      const split = offlineReader(config);
+      const directory = state.path("protected-backup");
+      const expected = (
+        await client.query('SELECT title FROM "' + namespace + '".workboard_cards ORDER BY id')
+      ).rows;
+      expect(expected.length).toBeGreaterThan(0);
+      await databaseBackup.capturePostgresBackup({
+        config: split,
+        sourcePath: anchorPath,
+        directory,
+        profile: "exact",
+        assertCurrent() {},
+      });
+      const restored = await preparePostgresRestore({
+        directory,
+        anchorPath: state.path("restored.sqlite"),
+        config: split,
+        profile: "exact",
+        expectedSource: { storeId, namespace },
+        assertCurrent() {},
+      });
+      namespaces.add(restored.namespace);
+      expect(restored.namespace).not.toBe(namespace);
+      expect(
+        (
+          await client.query(
+            'SELECT title FROM "' + restored.namespace + '".workboard_cards ORDER BY id',
+          )
+        ).rows,
+      ).toEqual(expected);
+    },
+  ),
+);
+
 it.skipIf(!connection)(
   "keeps protected Doctor retention on the writer with a disconnected replica",
   () =>

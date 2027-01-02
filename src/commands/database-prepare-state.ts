@@ -5,6 +5,7 @@ import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
 import { postgresStoreNamespace } from "../infra/database-engine/postgres-schema.js";
 import { withPostgresConnection } from "../infra/database-engine/postgres-store-metadata.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { assertDatabasePortStartupAllowed } from "../infra/database-port-recovery.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { createGatewayPostgresCustody } from "../infra/gateway-postgres-custody.js";
@@ -21,7 +22,9 @@ import { readConfigSnapshotForEngineSelection } from "./config-preflight-snapsho
 
 class StatePreparationError extends Error {}
 
-export async function prepareDatabaseState(options: {
+export const prepareDatabaseState = postgresWriterOperation(runPrepareDatabaseState);
+
+async function runPrepareDatabaseState(options: {
   expectedStoreId: string;
   expectedNamespace: string;
 }) {

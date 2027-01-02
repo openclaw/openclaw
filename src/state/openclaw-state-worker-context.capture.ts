@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
-import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { captureDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { getGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
@@ -69,7 +69,7 @@ export function captureOpenClawStateReadContextWithAdmission(
       });
   }
   return {
-    databaseEngineSelection: getDatabaseEngineSelection(),
+    databaseEngineSelection: captureDatabaseEngineSelection(),
     maintenanceScope: getOpenClawDatabaseMaintenanceScope(),
     admission,
     assertPublicationCurrent,

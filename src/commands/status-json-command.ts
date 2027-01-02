@@ -119,6 +119,9 @@ export async function runStatusJsonCommand(params: {
   const databaseFamilies = describeDatabaseEngineSelection(surface.cfg, databaseEngines.stores);
   const payload = {
     ...scan.summary,
+    ...(scan.summary.unavailable?.includes("sessions")
+      ? { sessions: { ...scan.summary.sessions, count: null } }
+      : {}),
     recoveryCopies:
       scan.recoveryCopies ??
       (await collectRecoveryDiskUsage({ cfg: scan.cfg, env: scan.env ?? process.env })),

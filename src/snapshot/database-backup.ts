@@ -17,6 +17,7 @@ import { readBackupEngineImage } from "../infra/database-engine/physical-store-i
 import { readBackupEngine, type BackupEngine } from "../infra/database-engine/physical-store.js";
 import type { DatabasePortPluginOwners } from "../infra/database-engine/port-descriptor.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/types.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { hasActiveGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
@@ -144,6 +145,17 @@ export async function runOfflineDatabaseBackup<T>(
 }
 
 async function runBackupTask<T>(task: BackupTask, assertCurrent: () => void): Promise<T> {
+  const inspect =
+    task.operation === "family"
+      ? task.params.purpose === "inspection"
+      : task.operation === "capture" &&
+        task.params.profile === "user-backup" &&
+        !task.params.carrier;
+  const run = () => dispatchBackupTask<T>(task, assertCurrent);
+  return inspect ? run() : withPostgresWriter(run);
+}
+
+async function dispatchBackupTask<T>(task: BackupTask, assertCurrent: () => void): Promise<T> {
   assertCurrent();
   const { WorkerTaskPool } = await import("../infra/worker-task-pool.js");
   const source = captureRuntimeWorkerSource(

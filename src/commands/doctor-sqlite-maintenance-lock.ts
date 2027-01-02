@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync, resolveRootPathSync } from "../infra/boundary-path.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatGatewayLockFailure } from "../infra/gateway-lock-diagnostics.js";
 import { acquireGatewayLock, GatewayLockError } from "../infra/gateway-lock.js";
@@ -178,22 +179,24 @@ export async function withDoctorSqliteMaintenanceLock<T>(params: {
 
   let active = true;
   try {
-    return await lock.run(async () => {
-      await assertMaintenancePathsOwnedByStateDir(
-        env,
-        params.operation,
-        params.protectedPaths ?? [],
-        params.reconcileHardlink,
-      );
-      return await params.run({
-        assertCurrent() {
-          if (!active) {
-            throw new Error("Doctor SQLite maintenance authority has expired.");
-          }
-          lock.assertCurrent();
-        },
-      });
-    });
+    return await withPostgresWriter(() =>
+      lock.run(async () => {
+        await assertMaintenancePathsOwnedByStateDir(
+          env,
+          params.operation,
+          params.protectedPaths ?? [],
+          params.reconcileHardlink,
+        );
+        return await params.run({
+          assertCurrent() {
+            if (!active) {
+              throw new Error("Doctor SQLite maintenance authority has expired.");
+            }
+            lock.assertCurrent();
+          },
+        });
+      }),
+    );
   } finally {
     active = false;
     await lock.release();

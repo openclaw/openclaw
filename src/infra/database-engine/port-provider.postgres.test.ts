@@ -16,6 +16,103 @@ const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const streamingReader: unknown = getEnvironmentData("openclaw.test.state.conformance.reader");
 
+it.skipIf(!connection || typeof streamingReader !== "string").each(["setup", "replay"] as const)(
+  "keeps standalone replica %s within one admission deadline separate from statement timeout",
+  async (stage) => {
+    if (!connection || typeof streamingReader !== "string") {
+      throw new Error("Expected the streaming PostgreSQL pair");
+    }
+    const original = Object.getOwnPropertyDescriptors(Client.prototype).query.value;
+    if (!original) {
+      throw new Error("Missing PostgreSQL query implementation");
+    }
+    let delayed = 0;
+    using interceptor = vi.spyOn(Client.prototype, "query").mockImplementation(function (
+      this: Client,
+      ...args: Parameters<Client["query"]>
+    ) {
+      const request: unknown = args[0];
+      if (
+        request &&
+        typeof request === "object" &&
+        "text" in request &&
+        typeof request.text === "string"
+      ) {
+        if (
+          stage === "setup" &&
+          (request.text.includes("openclaw:reader:maintenance") ||
+            request.text.includes("AS aurora"))
+        ) {
+          request.text += ", pg_catalog.pg_sleep(0.25)";
+          delayed++;
+        } else if (stage === "replay" && delayed === 0 && request.text.endsWith("AS status")) {
+          request.text += " CROSS JOIN pg_catalog.pg_sleep(0.75)";
+          delayed++;
+        }
+      }
+      return original.apply(this, args);
+    });
+    const config = {
+      database: {
+        engine: "postgres" as const,
+        postgres: {
+          connection,
+          readConnection: streamingReader,
+          readTimeoutMs: stage === "setup" ? 400 : 1500,
+        },
+      },
+    };
+    const read = vi.fn(
+      async (client: Client) =>
+        (await client.query("SELECT pg_is_in_recovery() AS replica")).rows[0],
+    );
+    const operation = withDatabasePortConnection(config, read, undefined, {
+      readOnly: true,
+      query_timeout: stage === "setup" ? 3000 : 500,
+    });
+    if (stage === "setup") {
+      await expect(operation).rejects.toThrow(/reader/i);
+      expect(read).not.toHaveBeenCalled();
+      expect(delayed).toBe(2);
+    } else {
+      await expect(operation).resolves.toEqual({ replica: true });
+      expect(delayed).toBe(1);
+    }
+    expect(interceptor).toHaveBeenCalled();
+  },
+);
+
+it.skipIf(!connection || typeof streamingReader !== "string")(
+  "gives standalone replica statements their maintenance budget after reader admission",
+  async () => {
+    if (!connection || typeof streamingReader !== "string") {
+      throw new Error("Expected the streaming PostgreSQL pair");
+    }
+    const config = {
+      database: {
+        engine: "postgres" as const,
+        postgres: { connection, readConnection: streamingReader },
+      },
+    };
+    const read = async (client: Client) =>
+      (
+        await client.query(
+          "SELECT pg_is_in_recovery() AS replica, current_setting('transaction_read_only') AS read_only FROM pg_sleep(1.7)",
+        )
+      ).rows[0];
+    await expect(
+      withDatabasePortConnection(config, read, undefined, { readOnly: true }),
+    ).resolves.toEqual({ replica: true, read_only: "on" });
+    await expect(
+      withDatabasePortConnection(config, read, undefined, {
+        readOnly: true,
+        query_timeout: 500,
+        deferControl: true,
+      }),
+    ).rejects.toThrow(/reader query failed/i);
+  },
+);
+
 it.skipIf(!connection || typeof streamingReader !== "string")(
   "routes direct maintenance reads only to a real read-only replica",
   async () => {

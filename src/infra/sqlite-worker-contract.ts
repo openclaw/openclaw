@@ -129,6 +129,7 @@ export type SqliteWorkerStore<Operations extends SqliteWorkerOperations> = {
 };
 
 export type SqliteWorkerRequest = {
+  writerOperation?: true;
   id: number;
   actor: number;
   postgresPool?: PostgresPoolEndpoints;

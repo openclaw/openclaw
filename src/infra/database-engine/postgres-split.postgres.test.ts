@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -34,13 +35,14 @@ import { createPluginRuntimeProcessEntrypoint } from "../runtime-process-manifes
 import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
 import { withEngineStoreAdmission, installDatabaseProcessRole } from "./admission-scope.js";
 import { createConformanceWorker, conformanceWorkerResult } from "./conformance.test-support.js";
-import { installDatabaseEngineSelection } from "./context.js";
+import { installDatabaseEngineSelection, withDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 import {
   createPostgresEngineTestFixture,
   openPostgresEngineTestStore,
 } from "./engine-store.test-support.js";
 import { runOwnedReadSnapshotSync } from "./owned-read-snapshot.js";
+import { postgresReaderStatus } from "./postgres-reader-status.js";
 import {
   markReceiptFailure,
   replayReceiptPending,
@@ -49,6 +51,7 @@ import {
 import { withPostgresConnection, withPostgresReadConnection } from "./postgres-store-metadata.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
 import { openEngineWorkerStore, runEngineStoreOperation } from "./worker-store.js";
+import { withPostgresWriter } from "./writer-operation.js";
 
 const writer: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const reader: unknown = getEnvironmentData("openclaw.test.state.conformance.reader");
@@ -451,6 +454,168 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       expect(discovered.targets).toContainEqual(
         expect.objectContaining({ agentId: "fresh", version: 0 }),
       );
+    });
+
+    it("resets session inventory and sibling stores with the reader offline", async () => {
+      installDatabaseProcessRole("cli-oneshot");
+      const { removeAgentSessions } = await import("../../commands/cleanup-utils.js");
+      const stateDir = dirs.make("reset-split-");
+      const configPath = path.join(stateDir, "openclaw.json");
+      const env = {
+        ...process.env,
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: configPath,
+      };
+      const agentIds = ["first", "second"];
+      const pg = input();
+      const readConnection = "postgresql://localhost/test?host=/nonexistent&sslmode=disable";
+      const cfg = {
+        agents: { entries: { first: {}, second: {} } },
+        database: {
+          engine: "postgres" as const,
+          postgres: { connection: pg.connection, schemaPrefix: prefix, readConnection },
+        },
+      };
+      const selection = {
+        effectiveEngines: resolveDatabaseFamilyEngines(cfg),
+        postgres: { ...pg, reader: { ...pg.reader, connection: readConnection } },
+      };
+      const { sessionColdResetStoreBinding, SESSION_RESET_COLD_FILES_SCOPE } =
+        await import("../../config/sessions/session-cold-storage-reset-files.js");
+      const { resolveSessionColdArchivePath } =
+        await import("../../config/sessions/session-cold-storage-codec.js");
+      const { readBackupEngine } = await import("./physical-store.js");
+      const tables: string[] = [];
+      const anchors: string[] = [];
+      const retained = Buffer.from("retained archive");
+      const hash = createHash("sha256").update(retained).digest();
+      const filename = hash.toString("hex") + ".jsonl.zst";
+      for (const agentId of agentIds) {
+        const { db, path: dbPath } = openOpenClawAgentDatabase({ agentId, env });
+        db.prepare(
+          "INSERT INTO session_nodes (session_key,current_session_id,entry_json,updated_at) VALUES (?, ?, ?, 1)",
+        ).run(
+          "agent:" + agentId + ":main",
+          agentId,
+          JSON.stringify({ sessionId: agentId, updatedAt: 1 }),
+        );
+        anchors.push(dbPath);
+        db.prepare(
+          "INSERT INTO cache_entries (scope,key,value_json,blob,updated_at) VALUES (?,?,?,?,1)",
+        ).run(SESSION_RESET_COLD_FILES_SCOPE, filename, sessionColdResetStoreBinding({ db }), hash);
+        const archive = resolveSessionColdArchivePath(dbPath, filename);
+        fs.mkdirSync(path.dirname(archive), { recursive: true });
+        fs.writeFileSync(archive, retained);
+        const anchor = readBackupEngine(dbPath);
+        assert(anchor.engine === "postgres");
+        tables.push(primary.escapeIdentifier(anchor.namespace) + ".session_nodes");
+      }
+      await closeOpenClawAgentDatabasesAsync();
+      const shared = path.join(path.dirname(anchors[0]!), "sibling.sqlite");
+      fs.linkSync(anchors[1]!, shared);
+      const runtime = {
+        log: vi.fn(),
+        error: vi.fn(),
+        exit: (code: number): never => {
+          throw new Error("unexpected exit " + code);
+        },
+      };
+      await withDatabaseEngineSelection(selection, () =>
+        removeAgentSessions({ stateDir, configPath, env, cfg }, runtime),
+      );
+      for (const table of tables) {
+        expect((await primary.query("SELECT count(*)::int AS n FROM " + table)).rows).toEqual([
+          { n: 0 },
+        ]);
+      }
+      expect(fs.readFileSync(resolveSessionColdArchivePath(anchors[0]!, filename))).toEqual(
+        retained,
+      );
+      expect(fs.existsSync(resolveSessionColdArchivePath(anchors[1]!, filename))).toBe(false);
+    });
+
+    it("keeps maintenance intent local to one async operation on a reused state connection", async () => {
+      installDatabaseProcessRole("cli-oneshot");
+      const { db } = openOpenClawStateDatabase();
+      const prepared = db.prepare("SELECT pg_is_in_recovery()::int AS replica");
+      const read = () => prepared.get();
+      const concurrent = withPostgresWriter(async () => {
+        await Promise.resolve();
+        return read();
+      });
+      expect(read()).toEqual({ replica: 1 });
+      expect(await concurrent).toEqual({ replica: 0 });
+      db.exec("BEGIN READ ONLY");
+      try {
+        expect(() => withPostgresWriter(read)).toThrow(/active reader snapshot/);
+      } finally {
+        db.exec("ROLLBACK");
+      }
+      expect(read()).toEqual({ replica: 1 });
+    });
+
+    it("does not announce lagging during steady writes to a caught-up physical standby", async () => {
+      const pg = input();
+      const schema = {
+        id: "lag_probe",
+        version: 1,
+        sqlite: "",
+        postgres: "CREATE TABLE items (id bigint PRIMARY KEY)",
+      };
+      using fixture = createPostgresEngineTestFixture({
+        directory: dirs.make("split-activity-"),
+        connection: pg.connection,
+        reader: { ...pg.reader, maxLagMs: 20 },
+        schemaPrefix: prefix,
+        schema,
+      });
+      const db = withEngineStoreAdmission(() => fixture.open());
+      const changes = channel("openclaw.postgres.reader");
+      const events = vi.fn();
+      changes.subscribe(events);
+      const idlePosition = async () => {
+        const result = await standby.query<{ position: string }>(
+          "SELECT pg_last_wal_replay_lsn()::text AS position WHERE pg_last_wal_replay_lsn() = pg_last_wal_receive_lsn() AND clock_timestamp() - pg_last_xact_replay_timestamp() > interval '30 milliseconds'",
+        );
+        return result.rows[0]?.position;
+      };
+      try {
+        for (let i = 0; i < 4; i++) {
+          withEngineStoreAdmission(() => db.prepare("INSERT INTO items VALUES (?)").run(i));
+          let observed: unknown;
+          await expect
+            .poll(
+              async () => {
+                const before = await idlePosition();
+                if (!before) {
+                  return false;
+                }
+                const result = withEngineStoreAdmission(() =>
+                  db
+                    .prepare(
+                      "SELECT pg_is_in_recovery()::int AS replica, count(*)::int AS n FROM items",
+                    )
+                    .get(),
+                );
+                const status = postgresReaderStatus();
+                if (before !== (await idlePosition())) {
+                  return false;
+                }
+                observed = { result, status };
+                return true;
+              },
+              { timeout: 8000 },
+            )
+            .toBe(true);
+          expect(observed).toMatchObject({
+            result: { replica: 1, n: i + 1 },
+            status: { reason: "available", lagMs: 0 },
+          });
+        }
+        expect(events.mock.calls.map(([sample]) => sample.reason)).not.toContain("lagging");
+      } finally {
+        changes.unsubscribe(events);
+      }
     });
 
     async function observeStandbyScans(table: string) {

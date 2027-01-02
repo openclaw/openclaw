@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { readBackupEngineInProcess } from "../infra/database-engine/physical-store-inspection.js";
 import type { DatabaseEngineInput } from "../infra/database-engine/types.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
@@ -161,7 +162,11 @@ export function createDoctorPostgresLiveSchemaReader(env: NodeJS.ProcessEnv) {
   };
 }
 
-export async function backupDoctorPostgresMigration(
+export const backupDoctorPostgresMigration = postgresWriterOperation(
+  runBackupDoctorPostgresMigration,
+);
+
+async function runBackupDoctorPostgresMigration(
   sourcePath: string,
   input: NonNullable<DatabaseEngineInput>,
   maintenance: { assertAdmission(): void },

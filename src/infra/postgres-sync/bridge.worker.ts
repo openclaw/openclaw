@@ -207,14 +207,25 @@ function createStatementCache(client: pg.Client) {
   };
 }
 
+class PostgresWriterReadOnlyError extends Error {
+  override name = "PostgresWriterReadOnlyError";
+  readonly code = "25006";
+  constructor() {
+    super(
+      "PostgreSQL writer endpoint is read-only (25006). Check the failover state of database.postgres.connection.",
+    );
+  }
+}
+
 class PostgresWriterAdmissionError extends Error {
   override name = "PostgresWriterAdmissionError";
 }
 
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
-  const readerTimeoutMs = data.readOnly ? data.readerTimeoutMs : undefined;
-  const setupTimeoutMs = readerTimeoutMs ?? TRANSPORT_TIMEOUT_MS;
+  const budgetMs = data.readerTimeoutMs;
+  const readerTimeoutMs = data.readOnly ? budgetMs : undefined;
+  const setupTimeoutMs = budgetMs ?? TRANSPORT_TIMEOUT_MS;
   let startupName = "";
   let schema = data.schema;
   let store = "other";
@@ -229,7 +240,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       return;
     }
     port.close();
-    if (readerTimeoutMs !== undefined) {
+    if (budgetMs !== undefined) {
       client?.connection.stream.destroy();
     }
     void client?.end().catch(() => {});
@@ -310,9 +321,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       data.requireWritable &&
       (row?.transaction_read_only !== "off" || row.in_recovery !== false)
     ) {
-      throw Object.assign(new Error("PostgreSQL writer endpoint is not writable"), {
-        code: "25006",
-      });
+      throw new PostgresWriterReadOnlyError();
     }
     if (initial && data.readOnly) {
       const readOnly = {
@@ -343,8 +352,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     backendPid = undefined;
     ({ client, startupName } = createNamedPostgresClient(pg.Client, {
       connectionString: url,
-      connectionTimeoutMillis: readerTimeoutMs ?? connectTimeoutMs,
-      ...(readerTimeoutMs === undefined ? {} : { query_timeout: readerTimeoutMs }),
+      connectionTimeoutMillis: budgetMs ?? connectTimeoutMs,
+      ...(budgetMs === undefined ? {} : { query_timeout: budgetMs }),
       keepAlive: true,
       keepAliveInitialDelayMillis: TRANSPORT_TIMEOUT_MS,
       types: {
@@ -599,7 +608,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     let cutoff: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     let readerTimeout: Error | undefined;
-    if (readerTimeoutMs !== undefined) {
+    if (budgetMs !== undefined) {
       cutoff = setTimeout(
         () => {
           readerTimeout = Object.assign(new Error("PostgreSQL reader request timed out"), {
@@ -608,7 +617,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           connectionError = readerTimeout;
           client?.connection.stream.destroy(readerTimeout);
         },
-        Math.min(request.deadlineMs, readerTimeoutMs),
+        Math.min(request.deadlineMs, budgetMs),
       );
     } else if (request.operation === "query" || request.operation === "recovery-generation") {
       const cutoffAt = performance.now() + request.deadlineMs - 20_000;
@@ -735,14 +744,15 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       }
     } catch (error) {
       const failure = readerTimeout ?? (error instanceof Error ? error : new Error(String(error)));
-      const setting = readerTimeoutMs === undefined ? "connection" : "readConnection";
-      const reported =
-        request.operation === "connect"
-          ? new Error(
-              `PostgreSQL connection failed: ${failure.message}. Check database.postgres.${setting}, network, and credentials.`,
-            )
-          : failure;
-      if (request.operation === "connect") {
+      const code = "code" in failure && typeof failure.code === "string" ? failure.code : undefined;
+      let reported = failure;
+      if (data.requireWritable && code === "25006") {
+        reported = new PostgresWriterReadOnlyError();
+      } else if (request.operation === "connect") {
+        const setting = readerTimeoutMs === undefined ? "connection" : "readConnection";
+        reported = new Error(
+          `PostgreSQL connection failed: ${failure.message}. Check database.postgres.${setting}, network, and credentials.`,
+        );
         reported.name = "PostgresConnectionError";
       }
       const details: PostgresErrorData = {
@@ -750,7 +760,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         message: reported.message,
         stack: reported.stack,
       };
-      const code = "code" in failure && typeof failure.code === "string" ? failure.code : undefined;
       if (
         request.operation === "connect" ||
         readerTimeout ||

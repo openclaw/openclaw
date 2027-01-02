@@ -110,9 +110,36 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
     };
   }
 
-  it.skipIf(process.platform !== "linux")(
-    "recovers only the PostgreSQL Gateway lease attributable to the supplied namespace incarnation",
-    async () => {
+  function offlineSelection(h: Awaited<ReturnType<typeof fixture>>) {
+    return {
+      ...h.selected,
+      postgres: {
+        ...h.selected.postgres,
+        reader: {
+          connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          maxLagMs: 1,
+          timeoutMs: 500,
+        },
+      },
+    };
+  }
+  it("recovers a confirmed lease with the reader offline but refuses standalone inspection", async () => {
+    const h = await fixture();
+    const { confirmation } = await h.run(() => inspectGatewayLockRecovery());
+    const before = await h.rows();
+    await withDatabaseEngineSelection(offlineSelection(h), async () => {
+      await expect(inspectGatewayLockRecovery()).rejects.toThrow(/reader/i);
+      await expect(recoverGatewayLock({ confirmation })).resolves.toEqual({
+        recovered: true,
+        removed: 1,
+      });
+      await expect(inspectGatewayLockRecovery()).rejects.toThrow(/reader/i);
+    });
+    expect(await h.rows()).toEqual(before.filter((row) => row.scope !== "gateway-owner"));
+  });
+  it.skipIf(process.platform !== "linux").each([false, true])(
+    "recovers only the PostgreSQL Gateway lease attributable to the supplied namespace incarnation (offline reader: %s)",
+    async (offline) => {
       const h = await fixture();
       const namespace = readGatewayLockProcessNamespace();
       const initStart = getProcessStartTime(1);
@@ -128,7 +155,7 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
       );
       const before = await h.rows();
 
-      await h.run(async () => {
+      await withDatabaseEngineSelection(offline ? offlineSelection(h) : h.selected, async () => {
         await expect(
           recoverGatewayLock({
             terminatedNamespace: { ...proof, pidNsInitStartTicks: initStart + 1 },

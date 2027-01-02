@@ -6,6 +6,7 @@ import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
 import { resolveStateDir } from "../config/paths.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { getGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
@@ -154,7 +155,11 @@ async function readDrivingUpdater(sharedContentUpgrade = false) {
   }
 }
 
-export async function guardUpdateDoctorSchemaUpgrade(options: {
+export const guardUpdateDoctorSchemaUpgrade = postgresWriterOperation(
+  runGuardUpdateDoctorSchemaUpgrade,
+);
+
+async function runGuardUpdateDoctorSchemaUpgrade(options: {
   schemas?: DoctorDatabasePreflight;
   runtime?: RuntimeEnv;
   json?: boolean;

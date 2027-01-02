@@ -89,13 +89,15 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
         ...config,
         database: { ...config.database, postgres: { connection, readConnection, readMaxLagMs } },
       });
-      const available = reason === "available" || reason === "lagging";
+      const available = reason === "available";
       for (const relative of Object.values(diagnosticPaths)) {
         const store = stores.find((entry) => entry.path === path.join(postgresRoot, relative));
         expect(store).toMatchObject({
           reader: { configured: true, routing: available ? "reader" : "blocked", reason },
         });
-        if (!available) {
+        if (available) {
+          expect(store?.reader?.lagMs).toBe(0);
+        } else {
           expect(store?.schema.version).toBeNull();
         }
       }
@@ -106,8 +108,22 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
     );
     await checkReader(connection!, "wrong-role");
     if (typeof replica === "string") {
-      await checkReader(replica, "lagging", 1);
-      await checkReader(replica, "available", 60_000);
+      const standby = new Client({ connectionString: replica });
+      await standby.connect();
+      try {
+        await expect
+          .poll(async () => {
+            const result = await standby.query(
+              "SELECT pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() AS caught_up, clock_timestamp()-pg_last_xact_replay_timestamp() > interval '1 millisecond' AS quiet",
+            );
+            return result.rows[0];
+          })
+          .toMatchObject({ caught_up: true, quiet: true });
+        await checkReader(replica, "available", 1);
+        await checkReader(replica, "available", 60_000);
+      } finally {
+        await standby.end();
+      }
     }
   });
 

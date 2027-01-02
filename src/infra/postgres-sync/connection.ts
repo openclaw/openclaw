@@ -20,6 +20,7 @@ import {
   requiredReplayPosition,
 } from "../database-engine/postgres-reader.js";
 import type { PostgresOwnerLock, PostgresReaderInput } from "../database-engine/types.js";
+import { isPostgresWriterOperation } from "../database-engine/writer-operation.js";
 import type {
   PostgresSqlConnection,
   PostgresTransactionOptions,
@@ -146,6 +147,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     writerUrl: string,
     reuse?: boolean,
   ) {
+    if (isPostgresWriterOperation()) {
+      throw new Error("PostgreSQL reader cannot open during a writer operation");
+    }
     let reader: PostgresSyncConnection | undefined;
     try {
       reader = new PostgresSyncConnection(input.connection, schema, anchor, storeId, {
@@ -189,15 +193,15 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (!pid || !started) {
       throw mismatch();
     }
+    const matches = () =>
+      this.prepare(
+        "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid = ?::int AND datname = current_database() AND (extract(epoch FROM backend_start)*1000000)::bigint = ?::bigint",
+      ).get(pid, started);
+    if (matches()) {
+      return;
+    }
     let delay = 0;
     for (;;) {
-      if (
-        this.prepare(
-          "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid = ?::int AND datname = current_database() AND (extract(epoch FROM backend_start)*1000000)::bigint = ?::bigint",
-        ).get(pid, started)
-      ) {
-        return;
-      }
       const bridge = this.bridge!;
       bridge.port.close();
       this.bridge = undefined;
@@ -208,7 +212,17 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         Atomics.wait(bridge.control, 0, Atomics.load(bridge.control, 0), delay);
       }
       delay = Math.min(100, delay * 2 + 5);
-      this.connect();
+      try {
+        this.connect();
+        if (matches()) {
+          return;
+        }
+      } catch (error) {
+        if (performance.now() >= deadline) {
+          throw mismatch();
+        }
+        throw error;
+      }
     }
   }
 
@@ -524,8 +538,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     readBigInts: boolean,
   ) {
     validatePostgresBindings(parameters);
+    const writerOnly = (this.reader || this.explicitReader) && isPostgresWriterOperation();
+    if (writerOnly && (this.explicitReader || this.snapshot)) {
+      throw new Error("PostgreSQL writer operation cannot use an active reader snapshot");
+    }
     const readerInstance = prepared.route === "snapshot" ? snapshotReaderInstance(this) : undefined;
-    if (readerInstance && !(this.reader || this.explicitReader)) {
+    if (readerInstance && (writerOnly || !(this.reader || this.explicitReader))) {
       throw new ReaderAdmissionError(postgresReaderBlocked("wrong-instance"));
     }
     if (this.explicitReader && !this.isTransaction) {
@@ -568,7 +586,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     }
     if (
       this.snapshot ||
-      (this.reader && !this.isTransaction && (route === "read" || route === "snapshot"))
+      (this.reader &&
+        !writerOnly &&
+        !this.isTransaction &&
+        (route === "read" || route === "snapshot"))
     ) {
       return this.executeOnReader(prepared, parameters, readBigInts, readerInstance);
     }

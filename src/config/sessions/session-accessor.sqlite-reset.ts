@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { postgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import { syncDirectoryIfSupported } from "../../infra/directory-durability.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -210,7 +211,9 @@ export function previewSessionStoreReset(
   };
 }
 
-export async function resetSessionStore(
+export const resetSessionStore = postgresWriterOperation(runResetSessionStore);
+
+async function runResetSessionStore(
   scope: SessionStoreResetScope,
   stores: Pick<SessionResetStorePaths, "configured"> = {},
 ): Promise<void> {

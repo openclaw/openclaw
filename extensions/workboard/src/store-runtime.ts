@@ -5,6 +5,7 @@ import type {
   WorkboardChange,
   WorkboardListResult,
 } from "@openclaw/workboard-contract";
+import { runEngineStoreOperation } from "openclaw/plugin-sdk/database-engine-runtime";
 import type {
   WorkboardCardStore,
   WorkboardKeyedStore,
@@ -215,12 +216,14 @@ export class WorkboardStoreRuntime {
     assertCurrent?: () => void,
   ): Promise<T> {
     if (!assertCurrent) {
-      return await run();
+      return await runEngineStoreOperation({ intent: "write", run });
     }
     if (!this.runWithWriteAuthority) {
       throw new Error("Workboard persistence does not support current-owner admission.");
     }
-    return await this.runWithWriteAuthority(assertCurrent, run);
+    return await this.runWithWriteAuthority(assertCurrent, () =>
+      runEngineStoreOperation({ intent: "write", run }),
+    );
   }
 
   private async runMutation<T>(run: () => Promise<T>): Promise<T> {

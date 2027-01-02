@@ -10,7 +10,7 @@ import {
 } from "../infra/child-runtime-viability.js";
 import {
   getDatabaseEngineInput,
-  getDatabaseEngineSelection,
+  captureDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { remainingStateMaintenanceWaitMs } from "../infra/gateway-state-owner-cold-admission.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -221,7 +221,7 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           !input.inspectEmptyStore;
         let postgresAgent = Boolean(getDatabaseEngineInput("agent"));
         let postgresAgentId: string | undefined;
-        const selection = getDatabaseEngineSelection();
+        const selection = captureDatabaseEngineSelection();
         if (schemaOnly && selection?.postgres) {
           if (!existsSync(snapshotPath ?? input.pathname)) {
             return null;

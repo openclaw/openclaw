@@ -4,6 +4,7 @@ import { postgresWriterAdmission } from "./context.js";
 import { postgresPhysicalFactsKey } from "./physical-facts-contract.js";
 import { listDatabaseEngineStores } from "./registry.js";
 import type { DatabaseEngineSelection } from "./types.js";
+import { isPostgresWriterOperation } from "./writer-operation.js";
 
 export function prepareAdmittedPostgresBridge(
   location: string,
@@ -23,7 +24,10 @@ export function prepareAdmittedPostgresBridge(
   if (!family || selection.effectiveEngines[family.id] !== "postgres") {
     return undefined;
   }
-  const reader = selection.postgres.readOnly ? selection.postgres.reader : undefined;
+  const reader =
+    selection.postgres.readOnly && !isPostgresWriterOperation() && !selection.writerOperation
+      ? selection.postgres.reader
+      : undefined;
   return preparePostgresBridge(
     {
       url: reader?.connection ?? selection.postgres.connection,

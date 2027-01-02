@@ -4,6 +4,7 @@ import v8 from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { isPostgresWriterOperation } from "./database-engine/writer-operation.js";
 import type {
   Actor,
   EnqueueOptions,
@@ -142,6 +143,7 @@ export function createSqliteWorkerClient<Operations extends SqliteWorkerOperatio
       const operation = owner.dispatch(
         {
           type: "execute",
+          ...(isPostgresWriterOperation() ? { writerOperation: true as const } : {}),
           actor: owner.actor.id,
           databaseIdentity: owner.databaseIdentity,
           input: payload,

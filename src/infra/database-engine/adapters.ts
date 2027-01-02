@@ -20,6 +20,7 @@ import {
 } from "./postgres-schema.js";
 import { admitPostgresSearch } from "./postgres-search-schema.js";
 import type { DatabaseEngineInput } from "./types.js";
+import { isPostgresWriterOperation } from "./writer-operation.js";
 
 export { admitStoreSearch } from "./search-admission.js";
 
@@ -43,7 +44,7 @@ export const databaseEngineAdapters: {
       if (!store.input || !store.storeId || !store.namespace) {
         throw new Error("PostgreSQL store is not admitted");
       }
-      if (store.input.readOnly && store.input.reader) {
+      if (store.input.readOnly && store.input.reader && !isPostgresWriterOperation()) {
         return PostgresSyncConnection.openReader(
           store.input.reader,
           store.namespace,
@@ -68,6 +69,9 @@ export const databaseEngineAdapters: {
           },
         );
       } catch (error) {
+        if (error instanceof Error && error.name === "PostgresWriterReadOnlyError") {
+          throw error;
+        }
         const code =
           error instanceof Error && "code" in error && typeof error.code === "string"
             ? `${error.code}: `

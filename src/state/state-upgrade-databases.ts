@@ -22,6 +22,7 @@ import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
@@ -137,7 +138,9 @@ function hasRollbackJournal(pathname: string): boolean {
   return (fs.statSync(`${physicalPath}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
 }
 
-export async function discoverDatabases(
+export const discoverDatabases = postgresWriterOperation(runDiscoverDatabases);
+
+async function runDiscoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,

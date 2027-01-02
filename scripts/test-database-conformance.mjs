@@ -19,9 +19,36 @@ const splitTargets = [
   "src/infra/database-engine/postgres-split.postgres.test.ts",
   "src/infra/database-engine/port-provider.postgres.test.ts",
   "src/commands/doctor-database-diagnostics.postgres.test.ts",
+  "src/commands/database-prepare-state.postgres.test.ts",
+  "src/infra/database-engine/backup-schema-capture.test.ts",
+  "src/infra/database-engine/port-command.integration.test.ts",
+  "src/infra/gateway-lock-recovery.postgres.test.ts",
+  "src/infra/update-candidate-state.postgres.test.ts",
+  "src/infra/database-engine/port-command-refusals.postgres.test.ts",
+  "extensions/workboard/src/sqlite-store.transport.postgres.test.ts",
+  "extensions/logbook/src/store-transport.postgres.test.ts",
+  "extensions/team-reports/src/store-recovery.postgres.test.ts",
 ];
-const splitCases =
-  "physical streaming endpoint split|routes direct maintenance reads only|inspects all PostgreSQL stores through the configured reader only";
+const splitCases = [
+  "physical streaming endpoint split",
+  "routes direct maintenance reads only",
+  "gives standalone replica statements",
+  "keeps standalone replica",
+  "inspects all PostgreSQL stores through the configured reader only",
+  "prepares and revalidates the exact namespace",
+  "keeps protected update admission",
+  "restores a protected exact backup",
+  "keeps protected Doctor retention",
+  "publishes a verified port",
+  "second replacement fails.*offline reader: true",
+  "recovers a confirmed lease",
+  "supplied namespace incarnation.*offline reader: true",
+  "checks protected candidate versions",
+  "resumes verified and incomplete",
+  "keeps mutation planning",
+  "saves a Logbook standup with the reader offline",
+  "saves a Team Reports period with the reader offline",
+].join("|");
 
 function streamingEndpoint(key) {
   const value = process.env[key];

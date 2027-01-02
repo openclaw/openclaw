@@ -27,6 +27,7 @@ import {
   resolveDatabaseFamilyEngines,
   type DatabaseEngineId,
 } from "../infra/database-engine/registry.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import {
   assertDatabasePortPlatformSupported,
   assertDatabasePortRecoveryAllowed,
@@ -635,6 +636,11 @@ async function loadRecovery(ctx: Context) {
 }
 
 export async function doctorDatabasePort(options: DatabasePortOptions) {
+  const run = () => runDoctorDatabasePort(options);
+  return options.dryRun && !options.resume && !options.rollback ? run() : withPostgresWriter(run);
+}
+
+async function runDoctorDatabasePort(options: DatabasePortOptions) {
   assertDatabasePortPlatformSupported();
   const stateDir = path.resolve(resolveStateDir());
   const ctx: Context = {

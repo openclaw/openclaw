@@ -134,10 +134,13 @@ function bridge(
     },
   });
   let id = 0;
-  function request(command: BridgeCommand & Pick<import("./protocol.js").BridgeRequest, "writer">) {
+  function request(
+    command: BridgeCommand & Pick<import("./protocol.js").BridgeRequest, "writer">,
+    deadlineMs = 120_000,
+  ) {
     return new Promise<BridgeReply>((resolve) => {
       port.once("reply", resolve);
-      port.emit("message", { ...command, id: ++id, deadlineMs: 120_000 });
+      port.emit("message", { ...command, id: ++id, deadlineMs });
     });
   }
   return {
@@ -149,12 +152,20 @@ function bridge(
   };
 }
 
+const readOnlyWriter = {
+  error: {
+    code: "25006",
+    message:
+      "PostgreSQL writer endpoint is read-only (25006). Check the failover state of database.postgres.connection.",
+  },
+};
+
 it.each(["readOnly", "recovery"] as const)(
   "refuses to open a split writer on a %s backend",
   async (property) => {
     nextBackend[property] = true;
     const writer = bridge({ requireWritable: true });
-    await expect(writer.connect()).resolves.toMatchObject({ error: { code: "25006" } });
+    await expect(writer.connect()).resolves.toMatchObject(readOnlyWriter);
     expect(writer.port.close).toHaveBeenCalled();
   },
 );
@@ -165,7 +176,7 @@ it("rejects a read-only replacement discovered during idle reconnect before subm
   clients[0]!.emit("error", new Error("connection lost while idle"));
   nextBackend.readOnly = true;
   const sql = "INSERT INTO events DEFAULT VALUES";
-  await expect(writer.query(sql, true)).resolves.toMatchObject({ error: { code: "25006" } });
+  await expect(writer.query(sql, true)).resolves.toMatchObject(readOnlyWriter);
   expect(clients).toHaveLength(2);
   expect(clients.flatMap((client) => client.queries)).not.toContain(sql);
 });
@@ -218,7 +229,7 @@ it.each([false, true])(
       await writer.query("INSERT INTO events VALUES (1)");
     }
     const sql = "INSERT INTO events DEFAULT VALUES";
-    await expect(writer.query(sql)).resolves.toMatchObject({ error: { code: "25006" } });
+    await expect(writer.query(sql)).resolves.toMatchObject(readOnlyWriter);
     if (transaction) {
       expect(writer.port.close).not.toHaveBeenCalled();
       await expect(writer.query("ROLLBACK")).resolves.toMatchObject({
@@ -242,6 +253,24 @@ it("checks effective reader protection instead of trusting SET success", async (
     error: { message: expect.stringMatching(/read.only/i) },
   });
   expect(reader.port.close).toHaveBeenCalled();
+});
+
+it("uses the full remaining reader deadline for a writable receipt probe", async () => {
+  vi.useFakeTimers();
+  const probe = bridge({ requireWritable: true, readerTimeoutMs: 1500 });
+  await expect(probe.connect()).resolves.toHaveProperty("result");
+  const backend = clients[0]!;
+  expect(backend.state.readOnly).toBe(false);
+  const pending = probe.request(
+    { operation: "query", schema, sql: "SELECT blocked", parameters: [] },
+    1350,
+  );
+  await vi.advanceTimersByTimeAsync(1349);
+  expect(backend.end).not.toHaveBeenCalled();
+  expect(backend.connection.stream.destroy).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(pending).resolves.toMatchObject({ error: { code: "ETIMEDOUT" } });
+  expect(backend.connection.stream.destroy).toHaveBeenCalled();
 });
 
 it.each(["setup", "query"] as const)(

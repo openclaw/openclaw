@@ -105,7 +105,7 @@ export async function scanStatusJsonGateway(
       lastUpdatedAt: agent.recent[0]?.updatedAt ?? null,
       lastActiveAgeMs: agent.recent[0]?.age ?? null,
     })),
-    totalSessions: summary.sessions.count,
+    totalSessions: summary.unavailable?.includes("sessions") ? null : summary.sessions.count,
     bootstrapPendingCount: null,
   };
   const localGateway = await isImplicitLocalGatewayTarget({ config: cfg });
@@ -153,6 +153,20 @@ export async function scanStatusJsonGateway(
     collection: {
       source: "gateway",
       notCollected: [
+        ...(summary.unavailable?.length
+          ? [
+              {
+                fields: [
+                  ...summary.unavailable,
+                  ...(summary.unavailable.includes("sessions")
+                    ? ["agents.totalSessions", "agents.agents"]
+                    : []),
+                ],
+                reason:
+                  "The Gateway could not collect these fields because the PostgreSQL reader is unavailable.",
+              },
+            ]
+          : []),
         ...(!localGateway
           ? [
               {

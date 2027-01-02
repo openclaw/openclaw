@@ -30,7 +30,7 @@ import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresFixture } from "./fixture.test-support.js";
 import type { BridgeReply, BridgeRequest, PostgresErrorData } from "./protocol.js";
 import { observeStatementEvents } from "./sql.test-support.js";
-import { beginPostgresReadOnlyTransaction } from "./transaction.js";
+import { beginPostgresReadOnlyTransaction, runPostgresReadSnapshotSync } from "./transaction.js";
 
 const harness = usePostgresFixture();
 const writeBegin = "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(-42)";
@@ -207,8 +207,8 @@ function transportFixture(
                   mutation: /^(?:INSERT|UPDATE|DELETE|MERGE)$/.test(command ?? "")
                     ? "scoped"
                     : undefined,
-                  rows: [{ value: 7 }],
-                  rowCount: 1,
+                  rows: sql.includes("pg_catalog.pg_stat_activity") ? [] : [{ value: 7 }],
+                  rowCount: sql.includes("pg_catalog.pg_stat_activity") ? 0 : 1,
                   fields: [{ name: "value", dataTypeID: 23 }],
                 },
               };
@@ -334,6 +334,52 @@ it("waits past the deadline only while the bridge extends it for the current req
   fixture.db.exec("BEGIN");
   fixture.delayNextReply();
   expect(() => fixture.db.exec("COMMIT")).toThrow("PostgreSQL connection lost; outcome unknown");
+});
+
+it.each([
+  [70, "connect", /wrong-instance/],
+  [69, "connect", /unreachable/],
+  [69, "identity", /wrong-instance/],
+] as const)("classifies an unmatched snapshot at %d ms during %s", (elapsed, phase, reason) => {
+  const fixture = transportFixture("normal");
+  Object.assign(fixture.db, { bridge: undefined });
+  const writer = harness.connection();
+  Object.assign(writer, {
+    schema: "test_schema",
+    storeId: "test_store",
+    reader: { input: { connection: "unused", timeoutMs: 70, maxLagMs: 10 } },
+  });
+  const connect = vi
+    .spyOn(bridgePrestart, "createPostgresBridge")
+    .mockReturnValueOnce(fixture.bridge)
+    .mockImplementation(() => {
+      fixture.elapse(elapsed);
+      const { port1, port2 } = new MessageChannel();
+      const service = new Int32Array(new SharedArrayBuffer(8));
+      const control = new Int32Array(new SharedArrayBuffer(8));
+      if (phase === "identity") {
+        port2.postMessage({
+          id: 1,
+          result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
+        } satisfies BridgeReply);
+        Atomics.store(control, 0, 1);
+        vi.spyOn(port1, "postMessage").mockImplementation(() => fixture.elapse(1));
+      } else {
+        Atomics.store(service, 1, 1);
+      }
+      port2.close();
+      return { port: port1, service, control, requestId: 0 };
+    });
+  const read = vi.fn();
+  expect
+    .soft(() =>
+      withEngineStoreAdmission(() =>
+        runPostgresReadSnapshotSync(writer, read, { readerInstance: "42:101" }),
+      ),
+    )
+    .toThrow(reason);
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(read).not.toHaveBeenCalled();
 });
 
 it("bounds a stalled reader without retiring the I/O service or publishing a writer outcome", () => {

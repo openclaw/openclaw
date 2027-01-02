@@ -12,8 +12,9 @@ type StatusScanGatewayResult = Omit<
 
 type StatusJsonAgentStatuses = Omit<
   AgentLocalStatusesResult,
-  "ownership" | "selectionRequired" | "bootstrapPendingCount"
+  "ownership" | "selectionRequired" | "bootstrapPendingCount" | "totalSessions"
 > & {
+  totalSessions: number | null;
   ownership: AgentLocalStatusesResult["ownership"] | null;
   selectionRequired: boolean | null;
   bootstrapPendingCount: number | null;

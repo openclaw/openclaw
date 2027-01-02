@@ -24,7 +24,11 @@ describe.skipIf(!harness.connection)("PostgreSQL endpoint roles", () => {
     using anchor = new DatabaseSync(":memory:");
     run(() => {
       expect(() => open(endpoint, anchor, { requireWritable: true }).close()).toThrow(
-        expect.objectContaining({ code: "25006" }),
+        expect.objectContaining({
+          code: "25006",
+          message:
+            "PostgreSQL writer endpoint is read-only (25006). Check the failover state of database.postgres.connection.",
+        }),
       );
     });
   });

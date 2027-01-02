@@ -8,12 +8,14 @@ import {
   resolveDatabaseFamilyEngines,
   withDatabaseEngineSelection,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { logbookSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
 import { LogbookStore } from "./store.js";
+import { useLogbookFixture, quietLogger, DAY } from "./test-fixtures.test-support.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -49,6 +51,42 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 describe.skipIf(!connection)("Logbook PostgreSQL worker transport", () => {
   beforeAll(async () => {
     await observer.connect();
+  });
+
+  const splitFixture = useLogbookFixture("logbook-split-");
+  it("saves a Logbook standup with the reader offline and refuses independent timeline reads", async () => {
+    const runtime = createPluginRuntimeMock();
+    const defaults = await createPluginRuntimeMock().llm.complete({ messages: [] });
+    const complete = vi
+      .spyOn(runtime.llm, "complete")
+      .mockResolvedValue({ ...defaults, text: "Saved standup" });
+    const dataDir = splitFixture.makeDir();
+    const service = await withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines({
+          database: { families: { logbook: { engine: "postgres" } } },
+        }),
+        postgres: {
+          connection: connection!,
+          schemaPrefix,
+          reader: {
+            connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+            maxLagMs: 1000,
+            timeoutMs: 500,
+          },
+        },
+      },
+      () =>
+        splitFixture.startService(
+          { captureEnabled: false },
+          { dataDir, logger: quietLogger, fullConfig: {}, runtime },
+        ),
+    );
+    const saved = await service.standup(DAY, false);
+    expect(saved).toMatchObject({ day: DAY, text: "Saved standup" });
+    expect(await service.standup(DAY, false)).toEqual(saved);
+    expect(complete).toHaveBeenCalledTimes(1);
+    await expect(service.timelineForDay(DAY)).rejects.toThrow(/reader/i);
   });
 
   it("reopens after a terminated write without replaying it or losing committed standups", async () => {

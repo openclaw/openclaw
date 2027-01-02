@@ -68,7 +68,7 @@ Per Gateway (up to 13 agents), allow 40 writer connections and `max_connections`
 | `database.postgres.connection`               | DSN or env/file/exec SecretRef          | None                | Required PostgreSQL writer.                                                                                                                                      |
 | `database.postgres.readConnection`           | Same as writer                          | None                | Optional [reader endpoint](#reader-endpoint).                                                                                                                    |
 | `database.postgres.readMaxLagMs`             | positive integer                        | 5000                | Replica age warning (ms), not a routing limit.                                                                                                                   |
-| `database.postgres.readTimeoutMs`            | positive integer                        | 1500                | Reader connection and request timeout (ms).                                                                                                                      |
+| `database.postgres.readTimeoutMs`            | positive integer                        | 1500                | Reader admission, replay and routed request timeout (ms).                                                                                                        |
 | `database.postgres.schemaPrefix`             | string                                  | `"openclaw"`        | Prefix for new schemas: 1–27 lowercase letters, digits or underscores, starting with a letter or underscore, but not `pg` or `pg_`. Existing stores keep theirs. |
 | `database.postgres.recoveryCaptures`         | `"portable"` \| `"server"`              | `"portable"`        | Where [rollback copies](#server-recovery-captures) are kept.                                                                                                     |
 | `database.postgres.recoveryCaptureRetention` | `{ maxEntries?, maxAgeDays? }`          | Keep all            | Per-store [Doctor retention](#doctor-capture-retention).                                                                                                         |
@@ -90,23 +90,19 @@ Restart after changing settings or secrets. PostgreSQL never falls back to SQLit
 
 ### Reader endpoint
 
-Without a reader, `connection` handles everything. To split reads for all PostgreSQL stores, add beside it:
+By default, `connection` handles everything. To split all stores, add:
 
 ```json5 validate=false
 readConnection: { source: "env", provider: "default", id: "OPENCLAW_READER_DSN" }
 ```
 
-Point both secrets at the same replicated database with `sslmode=verify-full`. A cluster reader endpoint can reach several replicas. For a retained snapshot, OpenClaw reconnects to find the exporting instance and fails if it cannot match it within `readTimeoutMs`.
+Use the same replicated database with `sslmode=verify-full`. Budget one read-only connection per concurrent reader, two idle per worker and separate maintenance sessions. Look for `:reader:` in `pg_stat_activity`. No additional extensions or superuser required.
 
-Budget one extra session per concurrent reader, up to two idle sessions per worker and separate maintenance connections. Check `:reader:` in `pg_stat_activity.application_name`. Reader sessions are read-only. No extra extensions or superuser required.
+Independent reads, reports, previews and exports use the reader without fallback. Writes, locks, write transactions and their planning and verification use the writer. Snapshots check writer progress. Multi-replica imports must reach the exporting replica within `readTimeoutMs`. Exports and standalone inspections keep separate statement budgets after admission.
 
-Standalone reads, snapshots, reports and lease inspections use the reader. Writes, lock acquisition, schema preparation and verification, restores and entire write transactions use the writer. OpenClaw replaces read-only writer sessions without replaying writes. Losing [installation ownership](#gateway-ownership-in-postgresql) still stops the Gateway.
+Check `openclaw status` or probe with `openclaw doctor`. Matching received and replayed WAL positions mean zero local lag, not zero network delay. Lag warnings require two samples. Logs are limited to one transition per 30 seconds.
 
-Maintenance snapshots also need a writer connection to verify the replication source and current write position. Only the reader supplies the data.
-
-Reads never fall back. If the reader is unavailable, mismatched or cannot replay an acknowledged write within `readTimeoutMs`, reads fail. Restore replication, then retry. Check the last route in `openclaw status` and probe with `openclaw doctor`. Replay age can be high or unknown on idle primaries. It does not change routing.
-
-OpenClaw refuses an unverified timeline or writer identity change. Verify replication continuity before restarting after promotion. Qualify managed endpoints before deployment. Remove reader settings to disable the split or downgrade.
+Verify replication continuity after promotion. OpenClaw refuses unverified writers and never replays writes. Remove reader settings before downgrading.
 
 ## Requirements
 
@@ -139,11 +135,15 @@ For older pgvector, upgrade the package and run `ALTER EXTENSION vector UPDATE`.
 
 ### Connection poolers
 
-Use direct connections or session pooling. Transaction pooling is unsupported. Budget one backend for each connection a proxy retains. Undersized [pools](#connection-budget) can block startup.
+Use direct connections or session pooling, never transaction pooling. Size [pools](#connection-budget) for peak connections.
+
+- **Neon:** use the direct endpoint, not `-pooler`.
+- **RDS Proxy:** not tested. Expect it to hold one backend per connection.
+- **Supabase:** choose the direct or the **session** connection from the [Connect panel](https://supabase.com/docs/guides/database/connecting-to-postgres).
 
 ### Supply the connection securely
 
-Use env, file or exec [SecretRefs](/gateway/secrets/secretref-contract), never store refs, inline credentials or shell history. Database commands need the writer secret. The Gateway excludes secret variables from agent commands and sandboxes unless explicitly supplied. Offline `config set`, `patch` and `unset` can repair database settings without connecting.
+Use env, file or exec [SecretRefs](/gateway/secrets/secretref-contract), not store refs, inline credentials or shell history. `doctor`, `onboard`, `agents add`, `models list` and `config set` need both secrets with `readConnection`. The Gateway hides secret variables from agents and sandboxes unless explicitly supplied. Offline `config set`, `patch` and `unset` can repair database settings without connecting.
 
 Put TLS options in the DSN. For example (the password is a placeholder):
 
@@ -217,7 +217,14 @@ The executable must meet the [exec provider trust rules](/gateway/secrets/secret
 1. Provision the database, role, extensions and secret.
 2. Configure PostgreSQL before [setup](/start/getting-started). [Migrate](#migrate-an-existing-installation) existing SQLite stores instead.
 3. Start the Gateway. Stores initialize on demand.
-4. Run `openclaw doctor`, `openclaw status` and `openclaw health`. Confirm the intended families report `effective=postgres`.
+4. Run `openclaw doctor`, `openclaw status` and `openclaw health`.
+
+Doctor's `Database engines` section should include:
+
+```text
+Shared state: default=postgres, override=inherit, effective=postgres (configured)
+Agent data: default=postgres, override=inherit, effective=postgres (configured)
+```
 
 ## Mixed engines
 
@@ -260,7 +267,21 @@ Give each installation its own state directory and run exactly one Gateway on it
 
 ### Gateway ownership in PostgreSQL
 
-The default lock protects one host. With all families on PostgreSQL, set `database.postgres.ownership: "installation"` to exclude other Gateways and maintenance commands across hosts. Refusals identify the holder. Ownership loss stops the Gateway; check connectivity before restarting. Keep server `tcp_keepalives_*` and `tcp_user_timeout` above 20 seconds.
+The default lock protects one host. With every family on PostgreSQL, prevent competing Gateways and maintenance across hosts:
+
+```json5
+{
+  database: {
+    engine: "postgres",
+    postgres: {
+      connection: { source: "env", provider: "default", id: "OPENCLAW_DATABASE_DSN" },
+      ownership: "installation",
+    },
+  },
+}
+```
+
+Refusals identify the holder. Ownership loss stops the Gateway. Check connectivity before restarting. Keep `tcp_keepalives_*` and `tcp_user_timeout` above 20 seconds.
 
 ## Migrate an existing installation
 

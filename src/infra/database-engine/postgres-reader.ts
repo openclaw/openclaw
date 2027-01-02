@@ -175,7 +175,9 @@ export function readerLagSql(aurora: boolean) {
   WHERE w.session_id = 'MASTER_SESSION_ID' AND r.server_id = pg_catalog.aurora_db_instance_identifier()`
     : `SELECT current_database() AS database, (pg_catalog.pg_control_system()).system_identifier::text AS cluster,
   (pg_catalog.pg_control_checkpoint()).timeline_id::int AS timeline, (pg_catalog.pg_last_wal_replay_lsn() - '0/0'::pg_lsn)::text AS position,
-  (EXTRACT(EPOCH FROM clock_timestamp() - pg_catalog.pg_last_xact_replay_timestamp()) * 1000)::float8 AS lag_ms,
+  CASE WHEN pg_catalog.pg_last_wal_receive_lsn() = pg_catalog.pg_last_wal_replay_lsn() THEN 0
+       ELSE EXTRACT(EPOCH FROM clock_timestamp() - pg_catalog.pg_last_xact_replay_timestamp()) * 1000
+  END::float8 AS lag_ms,
   pg_catalog.pg_is_in_recovery()::int AS replica`;
 }
 

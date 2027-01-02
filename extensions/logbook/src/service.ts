@@ -1,4 +1,5 @@
 import path from "node:path";
+import { runEngineStoreOperation } from "openclaw/plugin-sdk/database-engine-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { canonicalizeBase64 } from "openclaw/plugin-sdk/media-runtime";
 import type {
@@ -144,6 +145,10 @@ export class LogbookService {
     const settled = () => this.operations.delete(operation);
     void operation.then(settled, settled);
     return operation;
+  }
+
+  private trackMutation<T>(run: () => Promise<T>): Promise<T> {
+    return this.trackOperation(() => runEngineStoreOperation({ intent: "write", run }));
   }
 
   private requireStore(): LogbookStore {
@@ -330,7 +335,7 @@ export class LogbookService {
       return { started: false, reason: MODEL_MISSING_MESSAGE };
     }
     this.analysisInFlight = true;
-    return this.trackOperation(async () => {
+    return this.trackMutation(async () => {
       try {
         await store.resetErrorBatches();
         if (!(await store.nextPendingBatch())) {
@@ -372,7 +377,7 @@ export class LogbookService {
       return;
     }
     this.analysisInFlight = true;
-    return this.trackOperation(async () => {
+    return this.trackMutation(async () => {
       try {
         if (this.deps.scheduler.signal.aborted) {
           return;
@@ -537,7 +542,7 @@ export class LogbookService {
 
   async standup(day: string, refresh: boolean) {
     const store = this.requireStore();
-    return this.trackOperation(async () => {
+    return this.trackMutation(async () => {
       if (!refresh) {
         const cached = await store.getStandup(day);
         if (cached) {

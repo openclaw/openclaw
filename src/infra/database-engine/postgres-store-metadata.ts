@@ -1,5 +1,5 @@
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
-import type { Client } from "pg";
+import type { Client, QueryResultRow } from "pg";
 import {
   OPENCLAW_STATE_SCHEMA_VERSION,
   WITHDRAWN_STATE_SCHEMA_VERSION,
@@ -27,6 +27,7 @@ import {
 import { listDatabaseEngineStores } from "./registry.js";
 import { isValidSchemaMinReader } from "./schema-floor.js";
 import type { DatabaseEngineInput } from "./types.js";
+import { isPostgresWriterOperation } from "./writer-operation.js";
 
 export class DatabasePortDataError extends Error {}
 
@@ -93,7 +94,7 @@ export async function withPostgresReadConnection<T>(
   run: ConnectionTask<T>,
   options?: ConnectionOptions,
 ): Promise<T> {
-  if (!input.reader) {
+  if (!input.reader || isPostgresWriterOperation()) {
     return withPostgresConnection(input, run, options);
   }
   const { connection, timeoutMs } = input.reader;
@@ -102,8 +103,7 @@ export async function withPostgresReadConnection<T>(
       "PostgreSQL reader connection is missing. Check database.postgres.readConnection.",
     );
   }
-  const bound = (timeout?: number) =>
-    timeout && timeout > 0 ? Math.min(timeoutMs, timeout) : timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   let admitted = false;
   try {
     return await withConnection(
@@ -114,11 +114,12 @@ export async function withPostgresReadConnection<T>(
       },
       {
         ...options,
-        connectionTimeoutMillis: bound(options?.connectionTimeoutMillis),
-        query_timeout: bound(options?.query_timeout),
+        query_timeout:
+          options?.query_timeout && options.query_timeout > 0
+            ? options.query_timeout
+            : POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
       },
-      bound(options?.query_timeout),
-      input.connection,
+      { deadline, reader: { timeoutMs, writer: input.connection } },
     );
   } catch (error) {
     options?.signal?.throwIfAborted();
@@ -148,23 +149,45 @@ export async function withPostgresReadConnection<T>(
   }
 }
 
+function remainingAdmissionMs(deadline: number) {
+  const remaining = Math.ceil(deadline - performance.now());
+  if (remaining <= 0) {
+    throw new Error("PostgreSQL reader admission timed out");
+  }
+  return remaining;
+}
+
+function setupQuery<Row extends QueryResultRow>(
+  client: Client,
+  deadline: number | undefined,
+  text: string,
+  values?: string[],
+) {
+  if (deadline === undefined) {
+    return client.query<Row>(text, values);
+  }
+  const request = { text, values, query_timeout: remainingAdmissionMs(deadline) };
+  return client.query<Row>(request);
+}
+
 async function admitReadConnection(
   client: Client,
-  timeout: number,
+  deadline: number,
   writer?: string,
   signal?: AbortSignal,
 ) {
-  await client.query(
+  const query = <Row extends QueryResultRow>(text: string, values?: string[]) =>
+    setupQuery<Row>(client, deadline, text, values);
+  await query(
     "SELECT set_config('application_name', 'openclaw:reader:maintenance', false), set_config('default_transaction_read_only', 'on', false), set_config('statement_timeout', $1, false)",
-    [`${timeout}ms`],
+    [`${remainingAdmissionMs(deadline)}ms`],
   );
-  const platform = await client.query<{ aurora: number }>(readerPlatformSql);
+  const platform = await query<{ aurora: number }>(readerPlatformSql);
   let position = writer ? 0n : requiredReplayPosition();
   let source: WriterReceipt | undefined;
-  const deadline = performance.now() + timeout;
   const sql = `SELECT current_setting('transaction_read_only') AS read_only, status.* FROM (${readerLagSql(platform.rows[0]?.aurora === 1)}) AS status`;
   for (;;) {
-    const { rows } = await client.query<{
+    const { rows } = await query<{
       read_only: string;
       replica: number;
       position: string;
@@ -179,10 +202,15 @@ async function admitReadConnection(
       source = await withConnection(
         writer,
         async (primary) => {
-          const result = await primary.query(writerReceiptSql(aurora, !replayReceiptPending()));
+          const result = await setupQuery(
+            primary,
+            deadline,
+            writerReceiptSql(aurora, !replayReceiptPending()),
+          );
           return writerReceipt(result.rows[0], aurora);
         },
-        { connectionTimeoutMillis: timeout, query_timeout: timeout, signal, deferControl: true },
+        { signal, deferControl: true },
+        { deadline },
       );
       publishWriterReceipt(source, failures);
       position = requiredReplayPosition();
@@ -197,7 +225,7 @@ async function admitReadConnection(
     if (readerCaughtUp(rows[0], position, deadline)) {
       return;
     }
-    await client.query("SELECT pg_catalog.pg_sleep(0.005)");
+    await query("SELECT pg_catalog.pg_sleep(0.005)");
   }
 }
 
@@ -205,12 +233,18 @@ async function withConnection<T>(
   connection: string,
   run: ConnectionTask<T>,
   options?: ConnectionOptions,
-  readerTimeoutMs?: number,
-  writer?: string,
+  admission?: { deadline: number; reader?: { timeoutMs: number; writer: string } },
 ): Promise<T> {
   const { Client } = await import("pg");
   const { signal, onSingleConnection, deferControl, ...connectionOptions } = options ?? {};
   signal?.throwIfAborted();
+  const { deadline, reader } = admission ?? {};
+  if (deadline !== undefined) {
+    const remaining = remainingAdmissionMs(deadline);
+    const cap = connectionOptions.connectionTimeoutMillis;
+    connectionOptions.connectionTimeoutMillis =
+      cap && cap > 0 ? Math.min(cap, remaining) : remaining;
+  }
   const applicationName = `openclaw:cli:${process.pid}`;
   const client = new Client({
     connectionString: connection,
@@ -255,41 +289,52 @@ async function withConnection<T>(
   try {
     await racePromiseWithAbortSignal(() => client.connect(), signal);
     signal?.throwIfAborted();
-    if (readerTimeoutMs !== undefined) {
-      await admitReadConnection(client, readerTimeoutMs, writer, signal);
+    if (admission?.reader) {
+      await admitReadConnection(client, admission.deadline, admission.reader.writer, signal);
     }
+    const statementMs =
+      reader && connectionOptions.query_timeout
+        ? connectionOptions.query_timeout
+        : POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS;
     let work: Backend | undefined;
     if (signal || onSingleConnection || deferControl) {
-      const result = await client.query<Backend>(
+      const result = await setupQuery<Backend>(
+        client,
+        deadline,
         `SELECT pid, backend_start::text AS started, ${POSTGRES_APPLICATION_NAME_IF_EMPTY}, ` +
           "set_config('lock_timeout', $2, false), set_config('statement_timeout', $3, false) " +
           "FROM pg_stat_activity WHERE pid = pg_backend_pid()",
-        [
-          applicationName,
-          `${POSTGRES_LOCK_TIMEOUT_MS}ms`,
-          `${readerTimeoutMs ?? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`,
-        ],
+        [applicationName, `${POSTGRES_LOCK_TIMEOUT_MS}ms`, `${statementMs}ms`],
       );
       signal?.throwIfAborted();
       work = result.rows[0];
       if (!work) {
         throw new DatabasePortDataError("Cannot identify the PostgreSQL backend for cancellation.");
       }
+    } else if (reader) {
+      await setupQuery(client, deadline, "SELECT set_config('statement_timeout', $1, false)", [
+        `${statementMs}ms`,
+      ]);
     } else {
-      await client.query(`SELECT ${POSTGRES_APPLICATION_NAME_IF_EMPTY}`, [applicationName]);
+      await setupQuery(client, deadline, `SELECT ${POSTGRES_APPLICATION_NAME_IF_EMPTY}`, [
+        applicationName,
+      ]);
     }
     const reserveControl = async () => {
       if (!work || backend || singleConnection) {
         return Boolean(backend);
       }
       signal?.throwIfAborted();
+      const controlDeadline =
+        reader && (deferControl ? performance.now() + reader.timeoutMs : deadline);
+      const controlMs =
+        controlDeadline === undefined
+          ? 3000
+          : Math.min(3000, remainingAdmissionMs(controlDeadline));
       const probe = new Client({
         connectionString: connection,
-        connectionTimeoutMillis:
-          readerTimeoutMs === undefined
-            ? 3000
-            : Math.min(3000, connectionOptions.connectionTimeoutMillis ?? readerTimeoutMs),
-        query_timeout: Math.min(3000, readerTimeoutMs ?? 3000),
+        connectionTimeoutMillis: controlMs,
+        query_timeout: controlMs,
       });
       probe.on("error", () => undefined);
       control = probe;
@@ -297,8 +342,8 @@ async function withConnection<T>(
         await racePromiseWithAbortSignal(async () => {
           await probe.connect();
           signal?.throwIfAborted();
-          if (readerTimeoutMs !== undefined) {
-            await admitReadConnection(probe, readerTimeoutMs);
+          if (controlDeadline !== undefined) {
+            await admitReadConnection(probe, controlDeadline);
           } else {
             await probe.query(`SELECT ${POSTGRES_APPLICATION_NAME_IF_EMPTY}`, [applicationName]);
           }
@@ -309,7 +354,7 @@ async function withConnection<T>(
         if (error instanceof PostgresReaderRoleError || (!deferControl && !onSingleConnection)) {
           throw error;
         }
-        await client.query("SET lock_timeout = '1s'");
+        await setupQuery(client, controlDeadline, "SET lock_timeout = '1s'");
         singleConnection = true;
         onSingleConnection?.();
       }
@@ -318,6 +363,9 @@ async function withConnection<T>(
     };
     if (work && !deferControl) {
       await reserveControl();
+    }
+    if (deadline !== undefined) {
+      remainingAdmissionMs(deadline);
     }
     const result = await run(client, reserveControl);
     signal?.throwIfAborted();
