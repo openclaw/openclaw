@@ -1113,8 +1113,6 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
 
     for (const stage of ["remove", "move", "recreate"]) {
       const racing = await publish(stage);
-      // Interleave an editor's write at the original public path with the
-      // transition into private custody and with the first unlink.
       const edit = [
         'public="$2/$1"',
         "edit() {",

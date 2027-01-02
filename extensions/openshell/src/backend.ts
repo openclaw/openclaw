@@ -990,7 +990,6 @@ class OpenShellSandboxBackendImpl {
       "compare() {",
       '  if command -v cmp >/dev/null; then "$1" | cmp -s - "$2";',
       "  else",
-      // Shell variables drop NUL bytes, so text comparison also needs a byte count.
       '    size=$(stat -c %s "$2" 2>/dev/null) || size=$(wc -c < "$2") || return 1',
       '    test "$size" -eq "$3" && test "$(read_text < "$2")" = "$("$1"; printf .)"',
       "  fi",
@@ -1003,8 +1002,6 @@ class OpenShellSandboxBackendImpl {
       'at_target() { test ! -L "$3" && test ! -L "$2" && test .. -ef "$2" && test ! -L "$2/$1" && test . -ef "$2/$1"; }',
       "stamp_here() (",
       'at_target "$@" || exit 1',
-      // Renaming the directory changes its ctime alone. Keep that field
-      // separate so the post-rename check still covers every descendant.
       'if [ -z "${4:-}" ]; then stat -c %z . || exit 1; fi',
       "stat -c %d:%i .. || exit 1",
       "stat -c '%d:%i:%f:%h:%u:%g:%s:%y' . || exit 1",
@@ -1039,9 +1036,6 @@ class OpenShellSandboxBackendImpl {
       if (state === "occupied" || fingerprint(state) !== receipt) {
         return "occupied";
       }
-      // Editors can replace a file at the old public path even after the
-      // last reader exits. Detach the directory first, then check its identity
-      // and contents again before removing anything from our working directory.
       const held = `.retiring-${randomUUID()}`;
       const movedState = state.trimEnd().split("\n").slice(1).join("\n");
       const retired = await run([
@@ -1059,8 +1053,6 @@ class OpenShellSandboxBackendImpl {
         'if ! actual=$(stamp_here "$held" "$2" "$3" moved) ||',
         `   [ "$actual" != ${shellEscape(movedState)} ] ||`,
         '   ! verify . "$2/$held" "$3"; then',
-        // BusyBox mv -n checks its destination before rename. Moving back
-        // could overwrite a newly recreated directory at the public path.
         "  printf retained; exit 0",
         "fi",
         'at_target "$held" "$2" "$3" || exit 1',
@@ -1088,7 +1080,6 @@ class OpenShellSandboxBackendImpl {
       "owner=",
       "umask 077",
       'if mkdir "$1" 2>/dev/null; then',
-      // Minimal images may verify bytes but cannot provide a deletion receipt.
       'owner=$(stat -c %d:%i "$1" 2>/dev/null) || owner=',
       "(",
       'test ! -L "$1"',
