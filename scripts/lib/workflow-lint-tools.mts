@@ -1618,17 +1618,16 @@ function* prekHomes() {
 }
 
 function selectPrekConfig(contents: string, hook: GoHook, cachedOnly: boolean) {
-  let rejected = false;
+  let verificationFailed = false;
   for (const dir of prekHomes()) {
     const home = tryToolInstall(() => protectedPrekHome(dir, hook, cachedOnly));
     const file = home && tryToolInstall(() => writeHookConfig(home, Buffer.from(contents)));
     if (home && file) {
       return { home, file };
     }
-    // A failed verification must not look like a missing cache when another home is read-only.
-    rejected ||= file === undefined;
+    verificationFailed ||= file === undefined;
   }
-  return rejected ? undefined : null;
+  return verificationFailed ? undefined : null;
 }
 
 export function cachedPrekConfig(contents: string, hook: GoHook) {
@@ -1893,12 +1892,12 @@ function configuredPreCommitHome({ hooks, defaultPython, check }: PreCommitPlan,
         bases.set(key, base);
       }
       const { settings } = request;
-      const effective =
-        typeof settings !== "function"
-          ? settings
-          : base === "uncloned"
-            ? undefined
-            : settings(readFileSync(join(base.checkout, ".pre-commit-hooks.yaml"), "utf8"));
+      const companion = typeof settings === "function";
+      const effective = !companion
+        ? settings
+        : base === "uncloned"
+          ? undefined
+          : settings(readFileSync(join(base.checkout, ".pre-commit-hooks.yaml"), "utf8"));
       if (!effective) {
         return undefined;
       }
@@ -1908,7 +1907,6 @@ function configuredPreCommitHome({ hooks, defaultPython, check }: PreCommitPlan,
         return undefined;
       }
       let version = configured;
-      // A companion can inherit Python even when the scanner itself is built with Go.
       if (
         requirement === "environment" &&
         language === "python" &&
@@ -1954,11 +1952,9 @@ function configuredPreCommitHome({ hooks, defaultPython, check }: PreCommitPlan,
         if (!hasHookInstallation(dir)) {
           continue;
         }
-        // Only the pinned scanner has a known executable. The runner owns companion entry points.
-        const ready =
-          typeof settings === "function"
-            ? completedHook(dir, root, "execute", dependencies)
-            : readCachedHook(row, root, hook, "execute", check ?? (() => true), [name])?.command;
+        const ready = companion
+          ? completedHook(dir, root, "execute", dependencies)
+          : readCachedHook(row, root, hook, "execute", check ?? (() => true), [name])?.command;
         if (!ready) {
           return undefined;
         }

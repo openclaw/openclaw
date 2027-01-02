@@ -283,8 +283,6 @@ function workflowPlan(
   const companions: { repo: string; revision: string; hook: z.infer<typeof hookSettings> }[] = [];
   let reuseScannerCache = true;
   const selects = (hook: z.infer<typeof hookSettings>) => hook.id === tool || hook.alias === tool;
-  // Pre-commit resolves manifests before filtering the stage and SKIP, then installs only
-  // the selected hooks. File matching happens later, after environment installation.
   const cacheSettings = (hook: z.infer<typeof hookSettings>, language: string) => {
     const stages = hook.stages?.length ? hook.stages : settings.default_stages;
     const runsAtCommit = !stages || stages.includes("pre-commit") || stages.includes("commit");

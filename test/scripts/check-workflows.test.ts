@@ -1749,7 +1749,7 @@ describe("check-workflows", () => {
         version = language,
         extra?: Record<string, unknown>,
         cache?: string,
-        skip = go ? "zizmor" : "actionlint, skipped-alias ",
+        skip = `${go ? "zizmor" : "actionlint"}, skipped-alias `,
         extraFirst = false,
       ) => {
         repo.hooks = extra ? [hook, { id: tool, ...extra }] : [hook];
@@ -1902,6 +1902,9 @@ describe("check-workflows", () => {
         };
         expect(select({ stages: ["pre-push"] })).toBe(retained);
         expect(select({ id: "skipped-alias" })).toBe(retained);
+        expect(
+          run(dependencies, language, undefined, undefined, go ? "zizmor" : "actionlint"),
+        ).toMatch(/^private /u);
         expect(select({ language: "script" })).toBe(retained);
         expect(select({ language: "unsupported_script" })).toBe(retained);
         expect(select({ stages: ["commit"] })).toMatch(/^private /u);

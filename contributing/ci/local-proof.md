@@ -452,7 +452,9 @@ In that case the tag name and the commit it resolves to must both match.
 The checker reads each protected manifest to resolve inherited aliases, stages and dependencies.
 Each dependency list needs its own checkout, even when the hook is skipped.
 For example, an extra Python hook with `alias: actionlint` uses its own Python
-environment. It does not need to install another actionlint executable.
+environment. The checker verifies that installation and lets pre-commit
+run the hook's own entry point. Only the pinned scanner needs an actionlint
+executable.
 The checker uses each hook's effective language version, including versions
 inherited from the manifest or the top-level `default_language_version`. A
 local Python alias restricted to `pre-push` leaves the shared store usable
