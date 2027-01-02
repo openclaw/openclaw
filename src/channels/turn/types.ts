@@ -43,7 +43,7 @@ import type { InboundEventKind } from "../inbound-event/kind.js";
 import type { CreateChannelReplyPipelineParams } from "../message/reply-pipeline.js";
 import type { InboundLastRouteUpdate, RecordInboundSession } from "../session.types.js";
 import type { ChannelBotLoopProtectionFacts } from "./bot-loop-protection.js";
-import type { ChannelDeliveryResult } from "./delivery-outcome.js";
+import type { ChannelDeliveryOutcome, ChannelDeliveryResult } from "./delivery-outcome.js";
 
 export type { SupplementalContextFacts } from "../../auto-reply/templating.js";
 
@@ -200,6 +200,8 @@ type ChannelDeliveryAdapterBase = {
     info: ChannelDeliveryInfo,
     result: ChannelDeliveryResult | void,
   ) => Promise<void> | void;
+  /** Close a preview left without a matching reply. Return only an unreported visible send. */
+  finalizePreview?: () => MaybePromise<ChannelDeliveryOutcome | undefined>;
   observeMessageSent?: true;
   onError?: (err: unknown, info: { kind: string }) => void;
 };

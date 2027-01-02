@@ -151,10 +151,30 @@ export function createMSTeamsReplyDispatcher(params: {
     content?: string;
     nativeResult?: AcceptedDeliveryPart;
     blockResults: AcceptedDeliveryPart[];
+    waitForStream: boolean;
     nativeSettled: boolean;
     blockSettled: boolean;
     settled: boolean;
     errors: unknown[];
+  };
+
+  const recordSentIds = (ids: string[]) => {
+    if (ids.length === 0) {
+      return;
+    }
+    try {
+      params.onSentMessageIds?.(ids);
+    } catch (error) {
+      params.log.warn?.("failed to record sent Teams message ids", {
+        error: formatUnknownError(error),
+      });
+    }
+  };
+
+  const recordStreamId = (id: string | undefined) => {
+    if (id) {
+      recordSentIds([id]);
+    }
   };
 
   const pendingDeliveries: PendingDelivery[] = [];
@@ -242,12 +262,17 @@ export function createMSTeamsReplyDispatcher(params: {
     );
   };
 
-  const flushPendingMessages = async () => {
+  const flushPendingMessages = async (afterStream = false) => {
     for (const delivery of pendingDeliveries) {
-      if (delivery.blockSettled) {
+      if (delivery.blockSettled || (delivery.waitForStream && !afterStream)) {
         continue;
       }
       const toSend = delivery.messages.splice(0);
+      if (delivery.waitForStream && streamController.wasCanceled()) {
+        delivery.blockSettled = true;
+        settlePendingDelivery(delivery);
+        continue;
+      }
       const total = toSend.length;
       let failed = 0;
       let lastFailedError: unknown;
@@ -308,15 +333,7 @@ export function createMSTeamsReplyDispatcher(params: {
       }
       delivery.blockSettled = true;
       settlePendingDelivery(delivery);
-      if (sentIds.length > 0) {
-        try {
-          params.onSentMessageIds?.(sentIds);
-        } catch (error) {
-          params.log.warn?.("failed to record sent Teams message ids", {
-            error: formatUnknownError(error),
-          });
-        }
-      }
+      recordSentIds(sentIds);
     }
   };
 
@@ -332,7 +349,12 @@ export function createMSTeamsReplyDispatcher(params: {
   };
   const delivery: ChannelInboundTurnPlan["delivery"] = {
     observeMessageSent: true,
-    deliver: async (payload) => {
+    finalizePreview: async () => {
+      await pendingSettlement;
+      recordStreamId(await streamController.settlePreview());
+      return streamController.takeUnreportedPreview();
+    },
+    deliver: async (payload, info) => {
       if (pendingSettlement) {
         await pendingSettlement;
       }
@@ -357,16 +379,30 @@ export function createMSTeamsReplyDispatcher(params: {
         );
         resolvedPayload = nativePayload ?? fallbackPayload;
       }
-      const preparedPayload = streamController.preparePayload(resolvedPayload);
-      const native = streamController.claimNativeDelivery();
-      if (preparedPayload && !native && findPendingNativeDelivery()) {
+      const separate =
+        teamsStreamMode === "partial" &&
+        streamController.hasStream() &&
+        (info.kind === "tool" ||
+          (payload.isError === true && payload.isStatusNotice === true) ||
+          streamController.isOtherLiveSegment(info.assistantMessageIndex));
+      const holdForStop = separate && streamController.isReplacementPending();
+      const preview = !separate
+        ? streamController.takeSettledPreview(resolvedPayload, info.assistantMessageIndex)
+        : undefined;
+      const preparedPayload = separate
+        ? resolvedPayload
+        : preview
+          ? preview.remaining
+          : streamController.preparePayload(resolvedPayload);
+      const native = !separate && streamController.claimNativeDelivery();
+      if (preparedPayload && !native && !holdForStop && findPendingNativeDelivery()) {
         await settleDelivery();
       }
       const messages =
         preparedPayload && !streamController.wasCanceled()
           ? renderReplyPayload(preparedPayload)
           : [];
-      if (!native && messages.length === 0) {
+      if (!native && !preview && messages.length === 0) {
         return {
           visibleReplySent: false,
           suppression: { reason: "no_visible_result" },
@@ -376,7 +412,12 @@ export function createMSTeamsReplyDispatcher(params: {
       const pending: PendingDelivery = {
         messages,
         finalization: createDeferred<DeliveryOutcome>(),
-        content: payload.text,
+        content:
+          !native && !preview && preparedPayload !== resolvedPayload
+            ? preparedPayload?.text
+            : payload.text,
+        nativeResult: preview?.receipt,
+        waitForStream: native || holdForStop,
         blockResults: [],
         nativeSettled: !native,
         blockSettled: messages.length === 0,
@@ -385,10 +426,13 @@ export function createMSTeamsReplyDispatcher(params: {
       };
       pendingDeliveries.push(pending);
 
-      if (blockStreamingEnabled) {
+      if (blockStreamingEnabled || separate) {
         await flushPendingMessages();
       }
       settlePendingDelivery(pending);
+      if (separate && !holdForStop) {
+        return pending.finalization.promise;
+      }
       return {
         visibleReplySent: false,
         finalization: pending.finalization.promise,
@@ -414,20 +458,34 @@ export function createMSTeamsReplyDispatcher(params: {
 
         const nativeDelivery = findPendingNativeDelivery();
         if (!nativeDelivery) {
-          await streamController.finalize();
+          const waitingMessage = pendingDeliveries.find(
+            (item) => item.waitForStream && !item.blockSettled,
+          );
+          if (waitingMessage) {
+            try {
+              recordStreamId(await streamController.settlePreview());
+            } catch (error) {
+              params.log.warn?.("failed to settle Teams preview", {
+                error: formatUnknownError(error),
+              });
+            }
+            await flushPendingMessages(true);
+          }
           return;
         }
+        nativeDelivery.nativeSettled = false;
         let nativeResult;
         try {
           nativeResult = await streamController.finalize();
         } catch (error) {
           nativeDelivery.errors.push(error);
           nativeDelivery.nativeSettled = true;
+          await flushPendingMessages(true);
           settlePendingDelivery(nativeDelivery);
           return;
         }
 
-        if (nativeResult.visibleReplySent) {
+        if (nativeResult.visibleReplySent && !nativeResult.previewOnly) {
           nativeDelivery.nativeResult = {
             messageIds: nativeResult.messageId ? [nativeResult.messageId] : [],
             ...(nativeResult.content !== undefined ? { content: nativeResult.content } : {}),
@@ -454,19 +512,9 @@ export function createMSTeamsReplyDispatcher(params: {
           nativeDelivery.blockSettled = nativeDelivery.messages.length === 0;
         }
         nativeDelivery.nativeSettled = true;
-        if (!nativeDelivery.blockSettled) {
-          await flushPendingMessages();
-        }
+        await flushPendingMessages(true);
         settlePendingDelivery(nativeDelivery);
-        if (nativeResult.messageId) {
-          try {
-            params.onSentMessageIds?.([nativeResult.messageId]);
-          } catch (error) {
-            params.log.warn?.("failed to record sent Teams message id", {
-              error: formatUnknownError(error),
-            });
-          }
-        }
+        recordStreamId(nativeResult.messageId);
       })
       .finally(() => {
         pendingSettlement = undefined;
@@ -522,6 +570,11 @@ export function createMSTeamsReplyDispatcher(params: {
       commentaryProgressEnabled: shouldSuppressDefaultToolProgressMessages,
       ...(streamController.hasStream()
         ? {
+            preserveProgressCallbackStartOrder: teamsStreamMode === "partial" ? true : undefined,
+            onAssistantMessageStart: (index?: number) => {
+              streamController.onAssistantMessageStart(index);
+              return false;
+            },
             onPartialReply: (payload: { text?: string }) => {
               streamController.onPartialReply(payload);
               return false;
