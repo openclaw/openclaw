@@ -405,8 +405,8 @@ class SessionsScreenGroupingTest {
 
   @Test
   fun namesAreLimitedToWhatTheGatewayAccepts() {
-    assertEquals(false, groupNameTooLong(" ${"x".repeat(512)} "))
-    assertEquals(true, groupNameTooLong("x".repeat(513)))
+    assertEquals(false, sessionNameTooLong(" ${"x".repeat(512)} "))
+    assertEquals(true, sessionNameTooLong("x".repeat(513)))
   }
 
   @Test

@@ -76,6 +76,7 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -339,7 +340,9 @@ internal fun SessionActionsHost(
   val initialName = if (sheet == SessionSheet.Rename) session.label ?: sessionTitle else ""
   var name by rememberSaveable(sheet, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(initialName, TextRange(0, initialName.length))) }
   val trimmedName = name.text.trim()
-  val nameValid = trimmedName.isNotEmpty() || (sheet == SessionSheet.Rename && !session.label.isNullOrBlank())
+  val nameValid =
+    !sessionNameTooLong(name.text) &&
+      (trimmedName.isNotEmpty() || (sheet == SessionSheet.Rename && !session.label.isNullOrBlank()))
   var wakeAt by rememberSaveable(sheet) { mutableStateOf("") }
   val chosenWakeMs =
     wakeAt.takeIf(String::isNotEmpty)?.let {
@@ -598,25 +601,30 @@ private fun SessionNameField(
 ) {
   val focus = remember { FocusRequester() }
   val shape = RoundedCornerShape(14.dp)
+  val problem = nativeString("Use 512 characters or fewer.").takeIf { sessionNameTooLong(value.text) }
   LaunchedEffect(Unit) { focus.requestFocus() }
   Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Text(label, style = ClawTheme.type.label, color = ClawTheme.colors.textMuted)
     BasicTextField(
       value = value,
-      onValueChange = { next -> if (next.text.length <= 100) onValueChange(next) },
+      onValueChange = onValueChange,
       modifier =
         Modifier
           .fillMaxWidth()
           .focusRequester(focus)
-          .border(1.dp, ClawTheme.colors.border, shape)
+          .border(1.dp, if (problem == null) ClawTheme.colors.border else ClawTheme.colors.danger, shape)
           .padding(horizontal = 16.dp, vertical = 12.dp)
-          .semantics { contentDescription = label },
+          .semantics {
+            contentDescription = label
+            if (problem != null) error(problem)
+          },
       textStyle = ClawTheme.type.body.copy(color = ClawTheme.colors.text),
       singleLine = true,
       cursorBrush = SolidColor(ClawTheme.colors.accent),
       keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
       keyboardActions = KeyboardActions(onDone = { onDone() }),
     )
+    if (problem != null) Text(problem, style = ClawTheme.type.label, color = ClawTheme.colors.danger)
   }
 }
 

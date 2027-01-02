@@ -407,12 +407,17 @@ class ChatController internal constructor(
   /** Live placement events that arrived while a history or roster read was in flight. */
   private class PlacementEvents {
     private val events = mutableMapOf<String, ChatSessionEntry>()
+    private val filedKeys = mutableSetOf<String>()
 
     fun observe(event: ChatSessionEntry) {
       events[event.key] = event
+      if (event.isFiled) filedKeys += event.key
     }
 
-    fun clear() = events.clear()
+    fun clear() {
+      events.clear()
+      filedKeys.clear()
+    }
 
     /** Keeps the [live] placement if [read] was sampled before the event, or if either Gateway time is missing. */
     fun reconcile(
@@ -431,9 +436,9 @@ class ChatController internal constructor(
         sidebarParentHidden = live.sidebarParentHidden,
         // Guards a move out of a hidden parent, so it must belong to the same row as the placement.
         updatedAtMs = live.updatedAtMs ?: read.updatedAtMs,
-        // A filed row is never pinned, so an older one says nothing about a chat that has since left its parent.
+        // Leaving a parent takes the pin from the saved pins, which are newer than a read from before or during the stay.
         pinned =
-          if (read.isFiled && !live.isFiled) {
+          if (!live.isFiled && (read.isFiled || read.key in filedKeys)) {
             live.pinned
           } else {
             effectivePin(event.pinned ?: read.pinned, live.sidebarParentKey, live.sidebarParentHidden)

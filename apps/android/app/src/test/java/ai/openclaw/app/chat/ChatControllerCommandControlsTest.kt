@@ -1273,6 +1273,69 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun aRosterHeldSinceBeforeAStayInAParentDoesNotRestoreARemovedPin() =
+    runTest {
+      val tiles = "agent:main:tiles"
+
+      fun row(
+        placement: String,
+        at: Int,
+      ) = """{"key":"$tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement}"""
+      val root = """"sidebarRoot":true,"sidebarParentKey":null"""
+      for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
+        for (stillSaved in listOf(false, true)) {
+          var saved = setOf(tiles)
+          var release = CompletableDeferred(Unit)
+          var roster = row("""$root,"pinned":true""", 100)
+          val (controller, _) =
+            chatControllerTestSetup {
+              gatewayAdvertisesCapability = { it == PERSONAL_SESSION_PINS_CAPABILITY }
+              savedSessionPins = { saved }
+              respond("sessions.list") {
+                val response = """{"sessions":[$roster]}"""
+                release.await()
+                response
+              }
+              respond("health", "{}")
+              respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+            }
+
+          fun chat() = controller.sessions.value.single { it.key == tiles }
+
+          fun changed(row: String) {
+            controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"$tiles","agentId":"main","session":$row}""")
+          }
+          controller.handleGatewayEvent("health", null)
+          controller.load("main")
+          controller.refreshSessions(limit = 50)
+          advanceUntilIdle()
+          assertEquals(true, chat().pinned)
+
+          val held = CompletableDeferred<Unit>()
+          release = held
+          controller.refreshSessions(limit = 50)
+          runCurrent()
+          if (!stillSaved) saved = emptySet()
+          changed(row(filed, 200))
+          runCurrent()
+          changed(row(root, 300))
+          runCurrent()
+          assertEquals(stillSaved, chat().pinned)
+
+          roster = row("""$root,"pinned":$stillSaved""", 400)
+          release = CompletableDeferred()
+          held.complete(Unit)
+          runCurrent()
+          assertEquals(stillSaved, chat().pinned)
+
+          release.complete(Unit)
+          advanceUntilIdle()
+          assertEquals(stillSaved, chat().pinned)
+        }
+      }
+    }
+
+  @Test
   fun heldRosterIsReadAgainAfterSwitchingAgentsAndBack() =
     runTest {
       fun tiles(
