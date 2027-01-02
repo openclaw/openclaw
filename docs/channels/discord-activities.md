@@ -122,4 +122,4 @@ Launch the button from the channel where the agent posted it. Widgets expire aft
 
 ### “You cannot launch Activities in this channel”
 
-Discord does not launch Activities from forum-style channels, so OpenClaw refuses to post a widget there. Ask for it from a regular text channel instead.
+OpenClaw refuses to post widgets in public threads and forum-style channels because Discord cannot launch Activities there. Ask for the widget in a regular text channel instead.

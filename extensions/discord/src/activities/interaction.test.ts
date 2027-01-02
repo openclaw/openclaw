@@ -1,4 +1,4 @@
-import { InteractionResponseType } from "discord-api-types/v10";
+import { ChannelType, InteractionResponseType } from "discord-api-types/v10";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -13,6 +13,7 @@ import {
 } from "../internal/test-builders.test-support.js";
 import type { AgentComponentContext } from "../monitor/agent-components.types.js";
 import { createDiscordSendResult } from "../send.receipt.js";
+import { makeDiscordRest } from "../send.test-harness.js";
 import { buildDiscordPresentationComponents } from "../shared-interactive.js";
 import { createDiscordActivityButton } from "./interaction.js";
 import { setDiscordActivitiesRuntime } from "./runtime.js";
@@ -241,17 +242,39 @@ describe("Discord Activity presenter", () => {
     });
   });
 
-  it("rolls back only the undelivered widget when component delivery fails", async () => {
-    const existingId = await store.createWidget(storedWidget);
-    await store.markWidgetDelivered(existingId, "1000000000000000000");
-    const failure = new Error("send failed");
-    sendRuntime.send.mockRejectedValueOnce(failure);
-    await expect(present()).rejects.toBe(failure);
-    await expect(latestWidget()).resolves.toMatchObject({
-      id: existingId,
-      widget: { title: "Existing" },
-    });
-  });
+  it.each([
+    ["a public thread", { type: ChannelType.PublicThread }, /public thread.*regular text channel/i],
+    ["a failed lookup", new Error("HTTP 503"), /verify.*channel type.*try again/i],
+    ["a missing channel type", {}, /verify.*channel type.*try again/i],
+  ] as const)(
+    "rejects %s before posting and rolls back only the undelivered widget",
+    async (_, channel, message) => {
+      const existingId = await store.createWidget(storedWidget);
+      await store.markWidgetDelivered(existingId, "1000000000000000000");
+      const createWidget = vi.spyOn(store, "createWidget");
+      const { rest, getMock, postMock } = makeDiscordRest();
+      if (channel instanceof Error) {
+        getMock.mockRejectedValue(channel);
+      } else {
+        getMock.mockResolvedValue({ id: context.nativeChannelId, ...channel });
+      }
+      postMock.mockResolvedValue({ id: delivery.messageId, channel_id: context.nativeChannelId });
+      const { sendDiscordComponentMessage } =
+        await vi.importActual<typeof import("../send.components.js")>("../send.components.js");
+      sendRuntime.send.mockImplementationOnce((to, spec, opts) =>
+        sendDiscordComponentMessage(to, spec, { ...opts, rest }),
+      );
+
+      await expect(present()).rejects.toThrow(message);
+      expect(postMock).not.toHaveBeenCalled();
+      const rejectedId = await createWidget.mock.results[0]!.value;
+      await expect(store.lookupWidget(rejectedId)).resolves.toBeUndefined();
+      await expect(latestWidget()).resolves.toMatchObject({
+        id: existingId,
+        widget: { title: "Existing" },
+      });
+    },
+  );
 
   it("keeps a delivered widget when later component bookkeeping fails", async () => {
     sendRuntime.send.mockImplementationOnce(async (...args) => {

@@ -112,6 +112,27 @@ it.each(["send", "edit"] as const)("awaits registry settlement after %s", async 
   }
 });
 
+it.each([
+  ["in public threads", { id: "789", type: ChannelType.PublicThread }],
+  ["when channel lookup fails", new Error("HTTP 503")],
+] as const)("still posts ordinary buttons %s", async (_, channel) => {
+  const { rest, getMock, postMock } = makeDiscordRest();
+  if (channel instanceof Error) {
+    getMock.mockRejectedValueOnce(channel);
+  } else {
+    getMock.mockResolvedValueOnce(channel);
+  }
+  postMock.mockResolvedValueOnce({ id: "1002", channel_id: "789" });
+
+  await expect(
+    sendDiscordComponentMessage("channel:789", BUTTON, { ...OPTIONS, rest }),
+  ).resolves.toMatchObject({
+    channelId: "789",
+    messageId: "1002",
+  });
+  expect(postMock).toHaveBeenCalledOnce();
+});
+
 it("rechecks delivery authority before each retried component post", async () => {
   let authorityActive = true;
   const loopback = await loopbackRest({
