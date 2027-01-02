@@ -48,6 +48,7 @@ import {
   buildCodexRestrictedToolConfigPatch,
   readCodexInheritedMcpServerNames,
 } from "./thread-requests.js";
+import { codexSpawnWorkspaceContext } from "./turn-params.js";
 import { buildCodexUserInput } from "./user-input.js";
 
 export const DENIED_DYNAMIC_TOOL_RESPONSE: JsonValue = {
@@ -226,6 +227,10 @@ export class CodexSideQuestionFork {
   turnParams(threadId: string, params: AgentHarnessSideQuestionParamsV2) {
     return {
       ...this.settings.turn,
+      additionalContext: {
+        ...this.settings.turn.additionalContext,
+        openclaw_spawn_workspace: codexSpawnWorkspaceContext(),
+      },
       threadId,
       input: buildCodexUserInput(params.question.trim(), params.images),
       environments: [],

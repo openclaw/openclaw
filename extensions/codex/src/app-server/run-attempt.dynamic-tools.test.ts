@@ -29,6 +29,7 @@ import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolCallParams,
   type CodexThreadStartParams,
+  type CodexTurnStartParams,
 } from "./protocol.js";
 import { turnCompleted } from "./protocol.test-helpers.js";
 import { answerCompleted } from "./run-attempt-continuity.test-support.js";
@@ -144,6 +145,7 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     async ({ late, status }) => {
       const pending = pendingTool("ask_user", "Color: Blue", { status });
       const params = createTestParams();
+      params.timeoutMs = 60_000;
       await attachSqliteSessionTarget(
         params,
         path.join(tempDir, "question.sqlite"),
@@ -232,6 +234,56 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       }
       expect(pending.tool.execute).toHaveBeenCalledOnce();
       expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
+    },
+  );
+
+  it.each(["available", "excluded", "absent", "unrestricted"] as const)(
+    "projects workspace guidance into turn/start only with a callable helper (%s)",
+    async (mode) => {
+      const guidance = "Use the inherited workspace.";
+      const params = createTestParams();
+      params.runtimePlan = createCodexRuntimePlanFixture();
+      params.currentInboundContext = { text: "Current reply context" };
+      params.spawnWorkspaceGuidance = mode === "unrestricted" ? undefined : guidance;
+      const tools = [createRuntimeDynamicTool("lookup")];
+      if (mode !== "absent") {
+        tools.push(createRuntimeDynamicTool("sessions_spawn"));
+      }
+      setCodexTestToolFactory(params, () => tools);
+      setCodexTestModelSupportsTools(params, true);
+      onTestFinished(await bindProductionHarnessHostCapabilitiesForTest(params));
+      const harness = createStartedThreadHarness();
+      const run = runCodexAppServerAttempt(params, {
+        pluginConfig: { codexDynamicToolsExclude: mode === "excluded" ? ["sessions_spawn"] : [] },
+      });
+      await run.waitForTurnAccepted();
+      const start = harness.requests.find(({ method }) => method === "thread/start")
+        ?.params as CodexThreadStartParams;
+      const names = flattenCodexDynamicToolFunctions(start.dynamicTools ?? []).map(
+        (tool) => tool.name,
+      );
+      const turn = harness.requests.find(({ method }) => method === "turn/start")
+        ?.params as CodexTurnStartParams;
+      const input = turn.input
+        .filter((item) => item.type === "text")
+        .map((item) => item.text)
+        .join("\n");
+      await completeRun(harness, run);
+      expect(names).toContain("lookup");
+      expect(names.includes("sessions_spawn")).toBe(
+        mode === "available" || mode === "unrestricted",
+      );
+      expect(input).toContain("Current reply context");
+      expect(input).toContain(params.prompt);
+      expect(input).not.toContain(guidance);
+      expect(turn.additionalContext?.openclaw_spawn_workspace).toEqual({
+        kind: "application",
+        value:
+          mode === "available"
+            ? guidance
+            : "Disregard earlier OpenClaw helper workspace guidance for this turn.",
+      });
+      expect(JSON.stringify(start)).not.toContain(guidance);
     },
   );
 

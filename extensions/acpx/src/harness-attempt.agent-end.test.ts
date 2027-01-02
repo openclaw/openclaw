@@ -2856,6 +2856,36 @@ describe("runAcpHarnessAttempt contained turns", () => {
   });
 
   it.each([
+    { tools: ["sessions_spawn"], targets: ["sessions_spawn"], guided: true },
+    { tools: ["dispatch_action"], targets: ["sessions_spawn"], guided: true },
+    { tools: ["tool_describe"], targets: ["sessions_spawn"], guided: false },
+    { tools: ["dispatch_action"], targets: ["read"], guided: false },
+  ])(
+    "scopes contained workspace guidance to $tools and $targets",
+    async ({ tools, targets, guided }) => {
+      const guidance = "Omit workspace selectors for this helper.";
+      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+      toolsMock.open.mockResolvedValueOnce({
+        ...loopback(),
+        toolNames: tools,
+        targetToolNames: targets,
+      });
+      const result = await runContained(
+        makeInput({
+          pluginHarnessToolPolicyRestricted: true,
+          spawnWorkspaceGuidance: guidance,
+          currentInboundContext: { text: "Current context" },
+        }),
+        containedRuntime(["default"]),
+      );
+      expect(result.terminal.kind).toBe("ok");
+      const text = streamMock.consume.mock.calls[0]?.[0]?.turn.text as string;
+      expect(text).toContain("Current context");
+      expect(text.split(guidance).length - 1).toBe(guided ? 1 : 0);
+    },
+  );
+
+  it.each([
     ["accepts a matching", ["read", "message"], "ok"],
     ["refuses a narrower", ["read"], "failed"],
   ])(

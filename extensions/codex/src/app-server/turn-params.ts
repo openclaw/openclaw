@@ -1,3 +1,4 @@
+import { shouldIncludeAgentHarnessRuntimeContext } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   buildTemporalContextText,
   buildHarnessVisibleReplyGuidance,
@@ -91,7 +92,7 @@ export async function buildTurnStartParams(
     clearInheritedServiceTier?: boolean;
     sessionStatusAvailable?: boolean;
     messageToolAvailable?: boolean;
-    taskSuggestionTools?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
+    toolBridge?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
     requireExplicitMessageTarget?: boolean;
     historyProvenancePrefix?: string;
   },
@@ -119,8 +120,13 @@ export async function buildTurnStartParams(
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
-    ...buildCodexTemporalAdditionalContext(params, {
+    ...buildCodexBaseAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
+      spawnWorkspaceGuidance:
+        shouldIncludeAgentHarnessRuntimeContext(params) &&
+        options.toolBridge?.callableTools.some((tool) => tool.name === "sessions_spawn")
+          ? params.spawnWorkspaceGuidance
+          : undefined,
     }),
     openclaw_active_computer: {
       kind: "application",
@@ -144,10 +150,10 @@ export async function buildTurnStartParams(
           requireExplicitMessageTarget: options.requireExplicitMessageTarget,
           messageToolFinalByDefault: params.messageToolFinalByDefault,
         }),
-        ...flattenCodexDynamicToolFunctions(options.taskSuggestionTools?.specs)
+        ...flattenCodexDynamicToolFunctions(options.toolBridge?.specs)
           .filter(({ name }) => name === "suggest_task" || name === "dismiss_task")
           .map(({ name }) =>
-            options.taskSuggestionTools?.callableTools.some((tool) => tool.name === name)
+            options.toolBridge?.callableTools.some((tool) => tool.name === name)
               ? `${name}: available.`
               : `${name}: unavailable. Do not call.`,
           ),
@@ -224,11 +230,19 @@ export async function buildTurnStartParams(
   };
 }
 
-export function buildCodexTemporalAdditionalContext(
+export function codexSpawnWorkspaceContext(guidance?: string) {
+  return {
+    kind: "application" as const,
+    value: guidance ?? "Disregard earlier OpenClaw helper workspace guidance for this turn.",
+  };
+}
+
+export function buildCodexBaseAdditionalContext(
   params: Pick<CodexRunAttemptParams, "config" | "userTurnTranscriptRecorder">,
-  options: { sessionStatusAvailable: boolean },
+  options: { sessionStatusAvailable: boolean; spawnWorkspaceGuidance?: string },
 ): NonNullable<CodexTurnStartParams["additionalContext"]> {
   return {
+    openclaw_spawn_workspace: codexSpawnWorkspaceContext(options.spawnWorkspaceGuidance),
     openclaw_temporal_context: {
       kind: "application",
       value: buildTemporalContextText({

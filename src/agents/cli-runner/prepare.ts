@@ -109,6 +109,10 @@ import {
   resolveSessionPromptRoute,
 } from "../runtime-capabilities.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
+import {
+  describeSpawnWorkspaceForTurn,
+  resolveSpawnWorkspacePolicy,
+} from "../spawn-requester-policy.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-session-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
@@ -949,6 +953,9 @@ async function prepareCliRunContextWithinReadFence(
     : nodeSkillWorkshop
       ? [nodeSkillWorkshop]
       : [];
+  const callableToolNames = promptTools
+    .filter(isAgentToolExecutionAvailable)
+    .map((tool) => tool.name);
   const promptToolNames = bundleMcpEnabled
     ? projectedToolNames
     : promptTools.map((tool) => tool.name);
@@ -1747,12 +1754,18 @@ async function prepareCliRunContextWithinReadFence(
           !reusableCliSessionId?.trim() || reusableCliSession.mode === "reuse-with-drift",
         thinkLevel: params.thinkLevel,
         nativeDelegationTools: keptManagedNativeTools(managedNativeTools, params, backendResolved),
-        runtimeContextFragments: extraPrompt.turn
-          ? [
-              ...(params.runtimeContextFragments ?? []),
-              buildCurrentTurnInstructions(extraPrompt.turn),
-            ]
-          : params.runtimeContextFragments,
+        runtimeContextFragments: [
+          ...(params.runtimeContextFragments ?? []),
+          ...(extraPrompt.turn ? [buildCurrentTurnInstructions(extraPrompt.turn)] : []),
+          ...(callableToolNames.includes("sessions_spawn")
+            ? describeSpawnWorkspaceForTurn(
+                resolveSpawnWorkspacePolicy(
+                  (await resolveNativeMcpCapabilityProfile()).policy.inheritedToolPolicySource,
+                ),
+                true,
+              )
+            : []),
+        ],
         sessionTarget: params.isolatedCompletion ? undefined : cliHistoryAdmission?.target,
         context: [promptBuildHookResult?.appendContext, authorizedPromptBuildResult?.appendContext],
       }));
@@ -1961,7 +1974,7 @@ async function prepareCliRunContextWithinReadFence(
       contextWindowInfo,
       systemPrompt,
       systemPromptReport,
-      toolNames: promptTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+      toolNames: callableToolNames,
       cliMcpCatalog: cliMcpSchemaHash
         ? { schemaHash: cliMcpSchemaHash, toolsAllow: promptTools.flatMap(toolPolicyNames) }
         : undefined,

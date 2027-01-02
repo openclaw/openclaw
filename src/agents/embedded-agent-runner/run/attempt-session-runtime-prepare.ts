@@ -580,6 +580,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           historyGuard: preparedAgentSession.historyGuard,
           attempt,
           ...preparedSessionManager.userMessageBoundary,
+          getSpawnWorkspaceGuidance: systemPrompt.getSpawnWorkspaceGuidance,
           isRawModelRun: input.isRawModelRun,
           recordPrepWait: input.setup.recordPrepWait,
           sessionManager,

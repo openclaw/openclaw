@@ -7,11 +7,12 @@ import {
   registerTurnHistoryContract,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect } from "vitest";
 import * as selectors from "./attempt-selectors.test-support.js";
 import type { AttemptParamsLike } from "./attempt-types.js";
 import * as copilot from "./attempt.test-support.js";
@@ -58,13 +59,16 @@ const harness = createTurnHistoryHarness(
               setTimeout(() => session.emit("user.message", { __eventId: text, content: text }), 0);
               return text;
             });
+            const settled = createDeferred<void>();
             expect(
               queueAgentHarnessMessage(run.scope.sessionId, text, {
                 userTurnTranscriptRecorder: run.steerRecorder(text),
                 waitForTranscriptCommit: true,
+                onQueueSettled: () => settled.resolve(),
               }),
             ).toBe(true);
-            await vi.waitFor(async () => expect(await harness.rows()).toContain(`user:${text}`));
+            await settled.promise;
+            expect(await harness.rows()).toContain(`user:${text}`);
           },
         });
         await played;

@@ -2344,6 +2344,46 @@ describe("prepareCliRunContext", () => {
     createConfig: () => createCliBackendConfig({ bundleMcp: true }),
   });
 
+  it.each([
+    ["reader", true, true],
+    ["reader", false, false],
+    ["ordinary", true, false],
+  ] as const)(
+    "scopes bundled MCP workspace guidance for %s (callable: %s)",
+    async (senderId, callable, guided) => {
+      const helper = createCliMcpTool("sessions_spawn", "Helper", "Start a helper");
+      if (!callable) {
+        markAgentToolExecutionUnavailable(helper);
+      }
+      const projectTools = () => ({ agentId: "main", tools: [helper] });
+      setCliRunnerPrepareTestDeps({
+        getActiveMcpLoopbackRuntime: createLoopbackRuntime,
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      setRawCliBackendForPrepareTest({
+        ...createNativeArgMcpBackend(),
+        nativeToolMode: "selectable",
+        toolAvailabilityEnforcement: "prepare-execution",
+        prepareExecution: async () => ({ toolAvailabilityEnforced: true as const }),
+      });
+      const context = await fixture.prepare({
+        provider: "native-cli",
+        sessionKey: "main",
+        messageProvider: "telegram",
+        senderId,
+        config: {
+          ...createCliBackendConfig({ bundleMcp: true }),
+          tools: { toolsBySender: { "id:reader": { allow: ["sessions_spawn"] } } },
+        },
+      });
+      expect(context.toolNames?.includes("sessions_spawn")).toBe(callable);
+      expect(context.params.prompt.includes("in the inherited workspace")).toBe(guided);
+      expect(context.systemPrompt).not.toContain("in the inherited workspace");
+      await context.preparedBackend.cleanup?.();
+    },
+  );
+
   it("uses loopback-scoped tools when building bundled MCP CLI prompts", async () => {
     const skillLibraryAuthoring: SkillLibraryAuthoringCapability = {
       target: "personal",

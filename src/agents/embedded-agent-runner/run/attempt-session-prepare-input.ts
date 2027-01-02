@@ -49,6 +49,7 @@ export type EmbeddedAttemptSessionBoundaryInput = {
   historyGuard?: boolean;
   replayCompletedMoves?: boolean;
   attempt: SessionBoundaryAttempt;
+  getSpawnWorkspaceGuidance?: () => string | undefined;
   getUserTranscriptContexts: () => LlmBoundaryOptions["userTranscriptContexts"];
   isRawModelRun: boolean;
   preparedUserTurnMessage: PersistedUserTurnMessage | undefined;

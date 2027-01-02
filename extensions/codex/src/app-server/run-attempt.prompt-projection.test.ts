@@ -1,4 +1,5 @@
 import path from "node:path";
+import { gateAgentToolExecution } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
   createMockPluginRegistry,
@@ -6,13 +7,18 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { expect, it } from "vitest";
+import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createParams,
+  createCodexRuntimePlanFixture,
+  createRuntimeDynamicTool,
+  setCodexTestModelSupportsTools,
   createStartedThreadHarness,
   runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
   tempDir,
+  threadStartResult,
   userMessage,
 } from "./run-attempt-test-harness.js";
 import {
@@ -41,6 +47,7 @@ async function createProjectionFixture(
     ]),
   );
   const params = createParams(path.join(tempDir, `${sessionId}.jsonl`), tempDir);
+  params.timeoutMs = 60_000;
   const target = {
     agentId: "main",
     sessionId,
@@ -90,6 +97,97 @@ it("freezes only the hook-enriched current user projection before native dispatc
     __openclaw: { modelPromptProjection: { version: 1, text: expected } },
   });
 });
+
+const guidance = "Omit workspace selectors for this helper.";
+const cleared = "Disregard earlier OpenClaw helper workspace guidance for this turn.";
+
+function expectTurnPolicy(
+  harness: ReturnType<typeof createInputRecordingHarness>,
+  threadId: string,
+  value: string,
+) {
+  expect(getRequestInputText(harness)).not.toContain(guidance);
+  expect(harness.requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
+    threadId,
+    additionalContext: { openclaw_spawn_workspace: { kind: "application", value } },
+  });
+}
+
+it("supersedes a sender's workspace rule on the same native thread without changing user input", async () => {
+  const params = createParams(path.join(tempDir, "senders.jsonl"), tempDir);
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  setCodexTestModelSupportsTools(params, true);
+  params.trigger = "user";
+  for (const sender of ["restricted", "unrestricted", "blocked"]) {
+    const first = sender === "restricted";
+    params.senderId = sender;
+    params.runId = "run-" + sender;
+    params.prompt = "Check notes for " + sender;
+    params.spawnWorkspaceGuidance = sender === "unrestricted" ? undefined : guidance;
+    setCodexTestToolFactory(params, () => {
+      const tool = createRuntimeDynamicTool("sessions_spawn");
+      return [sender === "blocked" ? gateAgentToolExecution(tool, "Unavailable this turn") : tool];
+    });
+    const harness = createInputRecordingHarness(
+      async (method) => (method === "thread/resume" ? threadStartResult("thread-1") : undefined),
+      { persistedThreads: first ? [] : ["thread-1"] },
+    );
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn();
+    const result = await run;
+    harness.close();
+    expect(result.terminal.kind).toBe("ok");
+    expect(
+      harness.requests.some(({ method }) => method === (first ? "thread/start" : "thread/resume")),
+    ).toBe(true);
+    expect(getRequestInputText(harness)).toContain(params.prompt);
+    expectTurnPolicy(harness, "thread-1", first ? guidance : cleared);
+  }
+});
+
+it.each([false, true])(
+  "recomputes workspace guidance after a failed dispatch with a frozen prompt (excluded: %s)",
+  async (excluded) => {
+    const { params, recorder } = await createProjectionFixture("helper-" + excluded, {
+      prependContext: "hook",
+    });
+    params.spawnWorkspaceGuidance = guidance;
+    params.userTurnTranscriptRecorder = recorder;
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    setCodexTestToolFactory(params, () => [
+      createRuntimeDynamicTool("sessions_spawn"),
+      createRuntimeDynamicTool("lookup"),
+    ]);
+    setCodexTestModelSupportsTools(params, true);
+    await bindProductionHarnessHostCapabilitiesForTest(params);
+    for (const retry of [false, true]) {
+      const threadId = retry && excluded ? "thread-2" : "thread-1";
+      const harness = createInputRecordingHarness(
+        async (method) =>
+          method === "thread/start" || method === "thread/resume"
+            ? threadStartResult(threadId)
+            : undefined,
+        { persistedThreads: retry ? ["thread-1"] : [] },
+      );
+      const run = runCodexAppServerAttempt(params, {
+        pluginConfig: { codexDynamicToolsExclude: retry && excluded ? ["sessions_spawn"] : [] },
+      });
+      await run.waitForTurnAccepted();
+      await harness.completeTurn(retry ? "completed" : "failed", threadId);
+      const result = await run;
+      expect(result.terminal.kind).toBe(retry ? "ok" : "failed");
+      const sent = getRequestInputText(harness);
+      harness.close();
+      expect(sent).toContain("hello");
+      expectTurnPolicy(harness, threadId, retry && excluded ? cleared : guidance);
+      expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection).toEqual({
+        version: 1,
+        text: "hook\n\nhello",
+      });
+    }
+  },
+);
 
 it("keeps a projection an earlier embedded fallback attempt froze", async () => {
   const { params, recorder } = await createProjectionFixture("frozen", {

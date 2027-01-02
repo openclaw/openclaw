@@ -136,6 +136,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   nativePlacementSandbox?: SandboxContext;
   hostCapabilities?: import("../../harness/host-capability-types.js").AgentHarnessHostCapabilities;
   operation?: "attempt" | "settled-tool-finalization";
+  spawnWorkspaceGuidance?: string;
   pluginHarnessToolPolicyRestricted?: boolean;
   preparedWebSearchPolicy?: {
     allowed: boolean;

@@ -186,6 +186,29 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("keeps sender-specific workspace guidance out of native session history", async () => {
+  const guidance = "Omit workspace selectors for this helper.";
+  const fixture = await createFixture({
+    spawnWorkspaceGuidance: guidance,
+    currentInboundContext: { text: "Current context" },
+  });
+  promptFixture.declarations = toolDeclarations("sessions_spawn");
+  const binding = await fixture.run();
+  promptFixture.declarations = toolDeclarations("read");
+  await fixture.run(binding, { prompt: "Follow-up" });
+  expect(fixture.requests[0]?.agent.instructions).not.toContain(guidance);
+  expect(fixture.requests[0]?.agent.tools).toContainEqual(
+    expect.objectContaining({ type: "function", name: "sessions_spawn" }),
+  );
+  expect(fixture.requests[1]?.agent.tools).toBeUndefined();
+  expect(promptFixture.turnInputs[0]).toContain("Current context");
+  expect(promptFixture.turnInputs[1]).toContain("Follow-up");
+  expect(promptFixture.turnInputs).toHaveLength(2);
+  for (const input of promptFixture.turnInputs) {
+    expect(input).not.toContain(guidance);
+  }
+});
+
 it.each([
   {
     environment: "openai_hosted",
@@ -591,7 +614,7 @@ it("retries a failed first capture before creating or binding a native session",
   expect(fixture.requests[0]?.agent.instructions).toContain("Retryable Gateway fixture rules.");
 });
 type InstructionRequest = {
-  agent: { instructions?: string; reasoning?: { effort: string | null } };
+  agent: { tools?: unknown[]; instructions?: string; reasoning?: { effort: string | null } };
 };
 
 async function createFixture(
