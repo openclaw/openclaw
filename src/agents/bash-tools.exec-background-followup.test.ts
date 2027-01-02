@@ -1946,17 +1946,8 @@ test.for([
   },
 );
 
-test.for([
-  { result: "command", line: undefined, shown: "Model refused this" },
-  { result: "helper", line: "The helper has finished.", shown: "The helper has finished." },
-])("a $result's failed turn shows one message and is tried again", async (testCase, { signal }) => {
-  const { result, line, shown } = testCase;
-  const wait = await startYieldedWait(`shown-failure-${result}`, ["only"], signal);
-  const start = vi.mocked(sessionEvents.enqueueSessionEventForHost);
-  const enqueueAs = expectDefined(start.getMockImplementation(), "recording enqueue");
-  start.mockImplementation((text, options) =>
-    enqueueAs(text, { ...options, unansweredText: line }),
-  );
+test("a failure the chat app showed once does not stop the next tries", async ({ signal }) => {
+  const wait = await startYieldedWait("shown-failure", ["only"], signal);
   let tries = 0;
   model.mockImplementation(async (params) => {
     await admitModelTurn(params);
@@ -1979,7 +1970,10 @@ test.for([
   });
   await wait.settled();
   expect(tries).toBe(3);
-  expect(wait.sent).toEqual([expect.stringContaining(shown), expect.stringContaining("Finished.")]);
+  expect(wait.sent).toEqual([
+    expect.stringContaining("Model refused this"),
+    expect.stringContaining("Finished."),
+  ]);
 });
 
 test("an error the chat app may not have shown does not stop the next try", async ({ signal }) => {

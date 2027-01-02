@@ -272,7 +272,8 @@ async function saveOwed(item: Waiting): Promise<void> {
 }
 
 async function oweAgain(item: Waiting): Promise<boolean> {
-  const again = item.outcome && afterFailedTurn(item.owed, item.outcome);
+  const again =
+    item.outcome && !item.options?.subagentCompletions && afterFailedTurn(item.owed, item.outcome);
   const allowed = again && (await mayOweAgain(item.owed));
   item.outcome = undefined;
   if (!again || !allowed || isStopped(item)) {

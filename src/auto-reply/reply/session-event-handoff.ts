@@ -771,7 +771,7 @@ export function enqueueSessionEventForHost(
     const owedText = unansweredText;
     unansweredText = undefined;
     if (owedText) {
-      await delivery.deliver({ text: owedText, isError: true }, "final");
+      await delivery.deliver({ text: owedText }, "final");
     }
   };
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
