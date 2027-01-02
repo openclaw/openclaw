@@ -27,7 +27,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     params.assertCurrent();
   };
   assertCurrent();
-  if (!params.qualified.length) {
+  if (!params.qualified.length && !params.managedRemote?.skillRuntimeTransport?.retire) {
     return;
   }
   const { readRegistry, withSandboxRegistryEntryLock, assertSandboxRegistryRetirementCurrent } =
@@ -95,7 +95,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     await retireWorkspaceSkillGenerations({
       registeredConsumers: entries.map((current) => current.containerName),
       qualified: params.qualified,
-      retireGuest: remote?.skillRuntimeTransport?.retire,
+      managedRemote: remote,
       targetWorkspaceDir: params.targetWorkspaceDir,
       signal: params.signal,
       stateOwnerPath: params.stateOwnerPath,

@@ -786,6 +786,10 @@ class OpenShellSandboxBackendImpl {
           }, command.signal),
       };
       if (cfg.workspaceAccess !== "rw" && this.params.execContext.config.mode === "remote") {
+        handle.skillRuntimeTransport.publicationScope = JSON.stringify([
+          openShellSkillsPublicationStoreKey(this.params.execContext),
+          normalizeRemotePath(this.params.remoteWorkspaceDir),
+        ]);
         handle.skillRuntimeTransport.publish = (params) =>
           this.runRuntimeProbeOperation(() => this.syncRemoteSkillAfterSeed(params), params.signal);
         handle.skillRuntimeTransport.verify = (params) =>

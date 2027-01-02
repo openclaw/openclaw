@@ -305,7 +305,7 @@ export async function ensureSandboxWorkspaceLayout(
                   }
                 : seeded;
             }
-            let qualified: SyncedSkillGeneration[] = [];
+            let qualified: SyncedSkillGeneration[] | undefined;
             const result = await syncSandboxSkillsToWorkspace({
               backend,
               onQualified: (current) => {
@@ -313,7 +313,7 @@ export async function ensureSandboxWorkspaceLayout(
               },
             });
             assertCurrent?.();
-            if (lifetime && setupUse && qualified.length) {
+            if (lifetime && setupUse && qualified) {
               const current = new Set(result.skillUsagePaths?.map((row) => row.readPath));
               if (advertised?.some((row) => !current.has(row.readPath))) {
                 return result;

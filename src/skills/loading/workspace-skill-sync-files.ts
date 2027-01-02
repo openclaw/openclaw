@@ -39,6 +39,7 @@ import {
   planSkillRetirement,
   obsoleteSkillDestinations,
   type SyncedSkillGeneration,
+  type SyncedGuestCopy,
 } from "./workspace-skill-runtime-generation.js";
 
 const fsp = fs.promises;
@@ -82,6 +83,7 @@ export type SkillsSyncFilesystemOperation =
       target: SkillsSyncTarget;
       qualified: SyncedSkillGeneration[];
       registeredConsumers?: string[];
+      settledGuestCopies?: SyncedGuestCopy[];
     }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
   | {
@@ -203,7 +205,7 @@ export async function runSkillsSyncFilesystem(
       if (!runtime) {
         break;
       }
-      const retirement = await planSkillRetirement(
+      const planned = await planSkillRetirement(
         request.target.directory,
         runtime,
         request.qualified,
@@ -223,11 +225,30 @@ export async function runSkillsSyncFilesystem(
         request.registeredConsumers,
       );
       assertMutationCurrent();
-      if (!retirement) {
+      const copies = runtime.guestCopies ?? [];
+      const remaining = copies.filter(
+        (copy) => !request.settledGuestCopies?.some((done) => isDeepStrictEqual(done, copy)),
+      );
+      if (!planned && remaining.length === copies.length) {
         break;
+      }
+      const retirement = planned ?? { ...runtime };
+      if (remaining.length) {
+        retirement.guestCopies = remaining;
+      } else {
+        delete retirement.guestCopies;
       }
       const obsolete = obsoleteSkillDestinations(runtime, retirement, manifest.destinations);
       const next = { ...manifest, runtime: retirement };
+      let checkpoint = manifest;
+      if (remaining.length !== copies.length) {
+        // Once guest cleanup succeeds, persist that fact before removing the
+        // local files needed to authenticate any subsequent cleanup attempt.
+        const recorded = { ...runtime, guestCopies: remaining };
+        checkpoint = { ...manifest, runtime: recorded };
+        await target.writeJson(MANIFEST, checkpoint, { trailingNewline: true, durable: true });
+        assertMutationCurrent();
+      }
       try {
         for (const destination of obsolete) {
           await removeSyncedSkillPath(target, destination, assertMutationCurrent);
@@ -246,7 +267,7 @@ export async function runSkillsSyncFilesystem(
           request.target.directory + path.sep + ".",
           request.target.identity,
         );
-        if (!isDeepStrictEqual(observed, manifest) && !isDeepStrictEqual(observed, next)) {
+        if (!isDeepStrictEqual(observed, checkpoint) && !isDeepStrictEqual(observed, next)) {
           throw error;
         }
         return { retirementDeferred: code };

@@ -26,15 +26,24 @@ export type SyncedSkillGeneration = {
   sourceRevision: string;
   skillName: string;
   runtime: SandboxSkillRuntimeInvocation;
-  guestReceipt?: string;
 };
 
 type SyncedSkillSelection = Pick<SyncedSkillGeneration, "contextKey" | "identity" | "skillName"> & {
   destination: string | null;
 };
 
+// A guest can own a released helper before its first JavaScript generation.
+// Keep the creation proof until retirement, independent of prompt eligibility.
+export type SyncedGuestCopy = {
+  owner: string;
+  destination: string;
+  revision: string;
+  receipt: string;
+};
+
 export type SyncedSkillRuntime = {
   generations: SyncedSkillGeneration[];
+  guestCopies?: SyncedGuestCopy[];
   selections?: SyncedSkillSelection[];
   legacyRetirements?: (SyncedSkillSelection & {
     destination: string;
@@ -72,6 +81,18 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
   if (
     !isRecord(value) ||
     !Array.isArray(value.generations) ||
+    (value.guestCopies !== undefined &&
+      (!Array.isArray(value.guestCopies) ||
+        value.guestCopies.some(
+          (copy) =>
+            !isRecord(copy) ||
+            !isSkillRuntimeDestination(copy.destination) ||
+            !isSkillRuntimeReceipt(copy.receipt) ||
+            typeof copy.owner !== "string" ||
+            !/^[a-f0-9]{64}$/u.test(copy.owner) ||
+            typeof copy.revision !== "string" ||
+            !/^[a-f0-9]{64}$/u.test(copy.revision),
+        ))) ||
     (value.selections !== undefined &&
       (!Array.isArray(value.selections) || !value.selections.every(validSelection))) ||
     (value.legacyRetirements !== undefined &&
@@ -91,8 +112,6 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
       (generation) =>
         !validSelection(generation) ||
         generation.destination === null ||
-        (generation.guestReceipt !== undefined &&
-          !isSkillRuntimeReceipt(generation.guestReceipt)) ||
         typeof generation.origin !== "string" ||
         !/^(skills|custodian-skills)\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(generation.origin) ||
         typeof generation.revision !== "string" ||
@@ -139,6 +158,12 @@ export function obsoleteSkillDestinations(
   destinations: unknown,
 ) {
   const obsolete = skillRuntimeDestinations(runtime);
+  for (const copy of runtime.guestCopies ?? []) {
+    obsolete.add(copy.destination);
+  }
+  for (const copy of retirement.guestCopies ?? []) {
+    obsolete.delete(copy.destination);
+  }
   for (const name of skillRuntimeDestinations(retirement)) {
     obsolete.delete(name);
   }
@@ -183,7 +208,7 @@ export async function planSkillRetirement(
   qualified: readonly SyncedSkillGeneration[],
   verifyNode: (arch: LinuxNodeRuntimeArch) => Promise<boolean>,
   registeredConsumers?: readonly string[],
-) {
+): Promise<SyncedSkillRuntime | undefined> {
   const live = new Map(qualified.map((row) => [generationSlot(row), row]));
   const selected = new Map(
     runtime.selections?.map((row) => [generationSlot(row), row.destination]),

@@ -80,6 +80,8 @@ export type SandboxBackendHandle = {
   };
   skillRuntimeTransport?: {
     initialWorkspaceCopy?: boolean;
+    /** Distinguish workspaces on separate gateways that reuse a runtime ID. */
+    publicationScope?: string;
     prepare: (signal?: AbortSignal) => Promise<void>;
     runCommand: (
       params: SandboxBackendCommandParams,

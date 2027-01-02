@@ -673,10 +673,12 @@ function prepareUpgrade(
     skillsWorkspaceDir: f.target,
     workspaceSource: workspaceAccess === "rw" ? "agent" : "sandbox",
   });
-  const prepare = () =>
+  const prepare = (lifetime?: DisposableStack) =>
     ensureSandboxWorkspaceLayout(
       { config, workspaceDir: f.workspace, deferRuntimeAdmission: true },
       selected,
+      undefined,
+      lifetime,
     );
   vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(f.packageRoot, "skills"));
   return { backend, prepare, runShellCommand };
@@ -790,6 +792,30 @@ it.each(
   },
 );
 
+async function packagedModelUsage() {
+  const f = await createFixture("model-usage");
+  f.admission.mockRestore();
+  await fs.unlink(path.join(f.skill, "helper.mjs"));
+  await fs.cp(path.resolve(import.meta.dirname, "../../../skills/model-usage"), f.skill, {
+    recursive: true,
+  });
+  const released = new Map([
+    ["skills/model-usage", { revisions: [], helpers: ["scripts/model_usage.py"] }],
+  ]);
+  const manifest = await collectBundledSandboxSkills(f.packageRoot, released);
+  const record = manifest.skills["skills/model-usage"]!;
+  expect(record.predecessors).toContain(record.revision);
+  await fs.writeFile(
+    path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST),
+    JSON.stringify(manifest),
+  );
+  bumpSkillsSnapshotVersion({ workspaceDir: f.workspace });
+  const bin = await fixture.createDir("bin");
+  await fs.writeFile(path.join(bin, "codexbar"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  vi.stubEnv("PATH", [bin, process.env.PATH].join(path.delimiter));
+  return { f, record };
+}
+
 it.skipIf(process.platform === "win32").each([
   ["docker", "ro", true],
   ["podman", "none", false],
@@ -801,26 +827,7 @@ it.skipIf(process.platform === "win32").each([
 ] as const)(
   "keeps the packaged Python report in the first ordinary %s %s turn (retry %s)",
   async (id, workspaceAccess, retry) => {
-    const f = await createFixture("model-usage");
-    f.admission.mockRestore();
-    await fs.unlink(path.join(f.skill, "helper.mjs"));
-    await fs.cp(path.resolve(import.meta.dirname, "../../../skills/model-usage"), f.skill, {
-      recursive: true,
-    });
-    const released = new Map([
-      ["skills/model-usage", { revisions: [], helpers: ["scripts/model_usage.py"] }],
-    ]);
-    const manifest = await collectBundledSandboxSkills(f.packageRoot, released);
-    const record = manifest.skills["skills/model-usage"]!;
-    expect(record.predecessors).toContain(record.revision);
-    await fs.writeFile(
-      path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST),
-      JSON.stringify(manifest),
-    );
-    bumpSkillsSnapshotVersion({ workspaceDir: f.workspace });
-    const bin = await fixture.createDir("bin");
-    await fs.writeFile(path.join(bin, "codexbar"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    vi.stubEnv("PATH", [bin, process.env.PATH].join(path.delimiter));
+    const { f, record } = await packagedModelUsage();
     const { backend, prepare, runShellCommand } = prepareUpgrade(f, workspaceAccess, id);
     let available = !retry;
     const publish = vi
@@ -1404,6 +1411,134 @@ it("keeps a released remote helper until the guest can run the replacement", asy
 
 describe("registered guests upgrading a released workspace", () => {
   useSandboxRegistryState("sandbox-released-peers-");
+
+  it.skipIf(process.platform === "win32").each([
+    ["node", "disable", "ro"],
+    ["node", "allowlist", "none"],
+    ["python", "disable", "none"],
+    ["python", "allowlist", "ro"],
+    ["python", "upgrade", "none"],
+    ["relocated", "upgrade", "ro"],
+    ["existing", "disable", "ro"],
+  ] as const)(
+    "retires a direct %s guest copy on %s with %s access",
+    async (initial, change, access) => {
+      try {
+        const { f } = await packagedModelUsage();
+        const { backend, prepare } = prepareUpgrade(f, access, "openshell");
+        const receipt = "e".repeat(64) + "-" + "f".repeat(64);
+        const publish = vi.fn<PublishSkill>().mockResolvedValue("verified");
+        if (initial === "relocated") {
+          publish.mockResolvedValueOnce("occupied");
+        }
+        if (initial !== "existing") {
+          publish.mockResolvedValueOnce({ created: receipt });
+        }
+        const retire = vi
+          .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["retire"]>>()
+          .mockRejectedValueOnce(new Error("disconnected before removal"))
+          .mockResolvedValue(undefined);
+        let node = initial === "node";
+        const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
+          if (node) {
+            return installedNodeProbe();
+          }
+          const python = String(stdin).includes("for name in python3 python");
+          return {
+            code: python ? 0 : 3,
+            stdout: Buffer.from(python ? "ready" : ""),
+            stderr: Buffer.alloc(0),
+          };
+        });
+        await updateRegistry({
+          containerName: backend.runtimeId,
+          backendId: backend.id,
+          sessionKey: "upgrade",
+          workspaceDir: f.target,
+          image: "managed",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+        });
+        vi.spyOn(persistent, "hasSandboxPersistentExecCustody").mockResolvedValue(false);
+        const turn = async (publicationScope = "original") => {
+          using lifetime = new DisposableStack();
+          const setup = lifetime.adopt(retainSandboxContainerUsage("upgrade"), (release) =>
+            release(),
+          );
+          const layout = await prepare(lifetime);
+          const result = layout.completeSkillRuntime
+            ? await layout.completeSkillRuntime(
+                {
+                  ...backend,
+                  configLabel: "managed",
+                  skillRuntimeTransport: {
+                    prepare: async () => {},
+                    runCommand,
+                    publish,
+                    retire,
+                    publicationScope,
+                  },
+                },
+                setup,
+              )
+            : layout;
+          return result.skillUsagePaths?.find((row) => row.skillName === "model-usage");
+        };
+        const previous = await turn();
+        const original = publish.mock.calls.at(-1)![0];
+        expect(previous?.readPath).toBe(
+          path.join(f.target, "skills", original.destination, "SKILL.md"),
+        );
+        expect(await fs.readFile(previous!.readPath, "utf8")).toContain(
+          node ? "'/usr/bin/node'" : "python3 -I -B",
+        );
+        if (initial === "relocated") {
+          expect(original.destination).not.toBe(publish.mock.calls[0]![0].destination);
+        }
+        publish.mockClear();
+        if (change === "upgrade") {
+          node = true;
+          const current = await turn();
+          expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+          expect(current!.readPath).not.toBe(previous!.readPath);
+        } else {
+          if (change === "disable") {
+            f.config.skills!.entries = { "model-usage": { enabled: false } };
+          } else {
+            f.config.skills!.allowBundled = ["elsewhere"];
+          }
+          expect(await turn("other gateway")).toBeUndefined();
+          expect(publish).not.toHaveBeenCalled();
+        }
+        expect(retire).not.toHaveBeenCalled();
+        if (initial !== "existing") {
+          const check = async () => {
+            const current = await turn();
+            if (change === "upgrade") {
+              expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+            } else {
+              expect(current).toBeUndefined();
+              expect(publish).not.toHaveBeenCalled();
+            }
+          };
+          await check();
+          expect(retire).toHaveBeenCalledOnce();
+          await fs.access(previous!.readPath);
+          await check();
+          expect(retire).toHaveBeenCalledTimes(2);
+          for (const [call] of retire.mock.calls) {
+            expect(call).toMatchObject({ destination: original.destination, receipt });
+            expect(call.files).toEqual(original.files);
+          }
+          await check();
+          expect(retire).toHaveBeenCalledTimes(2);
+        }
+        await expect(fs.access(previous!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it.each([true, false])(
     "defers guest cleanup until the last reader exits (created here: %s)",

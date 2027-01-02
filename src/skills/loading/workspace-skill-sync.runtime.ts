@@ -73,6 +73,7 @@ import {
   skillRetirementCandidates,
   skillRuntimeDestinations,
   type SyncedSkillGeneration,
+  type SyncedGuestCopy,
   type SyncedSkillRuntime,
 } from "./workspace-skill-runtime-generation.js";
 import { resolveCustodianSkillAgentId } from "./workspace-skill-sources.js";
@@ -124,10 +125,22 @@ function readSyncedSkillKey(selection: { identity: string; skillName: string }) 
   return parsed?.skillName === selection.skillName ? parsed.skillKey : undefined;
 }
 
+type GuestPublisher = Pick<SandboxBackendHandle, "id" | "runtimeId" | "skillRuntimeTransport">;
+
+function guestCopyOwner(backend: GuestPublisher) {
+  return sha256Hex(
+    JSON.stringify([
+      backend.id,
+      backend.runtimeId,
+      backend.skillRuntimeTransport?.publicationScope,
+    ]),
+  );
+}
+
 export async function retireWorkspaceSkillGenerations(params: {
   qualified: SyncedSkillGeneration[];
   registeredConsumers?: string[];
-  retireGuest?: NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["retire"];
+  managedRemote?: GuestPublisher;
   targetWorkspaceDir: string;
   signal?: AbortSignal;
   stateOwnerPath?: SandboxStateOwnerPath;
@@ -167,7 +180,10 @@ export async function retireWorkspaceSkillGenerations(params: {
         const registeredConsumers = params.registeredConsumers?.map((name) => sha256Hex(name));
         const manifest = parseSyncedSkillsManifest(prepared.manifest);
         const runtime = manifest?.runtime;
-        if (manifest && runtime?.generations.some((row) => row.guestReceipt)) {
+        const settledGuestCopies: SyncedGuestCopy[] = [];
+        const remote = params.managedRemote;
+        const retireGuest = remote?.skillRuntimeTransport?.retire;
+        if (manifest && runtime?.guestCopies?.length && retireGuest && remote) {
           try {
             const next = await planSkillRetirement(
               directory,
@@ -185,16 +201,16 @@ export async function retireWorkspaceSkillGenerations(params: {
               registeredConsumers,
             );
             assertCurrent();
-            if (!next) {
-              return;
-            }
-            const obsolete = obsoleteSkillDestinations(runtime, next, manifest.destinations);
-            for (const { destination, revision, guestReceipt } of runtime.generations) {
-              if (!guestReceipt || !obsolete.has(destination)) {
+            const obsolete = obsoleteSkillDestinations(
+              runtime,
+              next ?? { ...runtime, guestCopies: undefined },
+              manifest.destinations,
+            );
+            const owner = guestCopyOwner(remote);
+            for (const copy of runtime.guestCopies) {
+              const { destination, revision, receipt } = copy;
+              if (copy.owner !== owner || !obsolete.has(destination)) {
                 continue;
-              }
-              if (!params.retireGuest) {
-                return;
               }
               const bundle = prepareSkillBundle(
                 await readSkillBundleTree(path.join(directory, destination)),
@@ -204,14 +220,15 @@ export async function retireWorkspaceSkillGenerations(params: {
                 return;
               }
               const { signal } = createSkillRuntimeBudget(params.signal);
-              await params.retireGuest({
+              await retireGuest({
                 destination,
                 files: bundle.files,
-                receipt: guestReceipt,
+                receipt,
                 signal,
               });
               assertCurrent();
               signal.throwIfAborted();
+              settledGuestCopies.push(copy);
             }
           } catch (error) {
             assertCurrent();
@@ -230,6 +247,7 @@ export async function retireWorkspaceSkillGenerations(params: {
             target: prepared.target,
             qualified: params.qualified,
             registeredConsumers,
+            ...(settledGuestCopies.length ? { settledGuestCopies } : {}),
           },
           assertCurrent,
           phase,
@@ -539,6 +557,7 @@ export async function syncWorkspaceSkills(params: {
       ? (manifest?.runtime?.legacyRetirements ?? []).filter(globallyAllowed)
       : [];
     const sandboxRuntime = params.sandboxRuntime;
+    const guestCopies = sandboxRuntime ? [...(manifest?.runtime?.guestCopies ?? [])] : [];
     const selections = new Map(
       sandboxRuntime
         ? manifest?.runtime?.selections
@@ -568,16 +587,23 @@ export async function syncWorkspaceSkills(params: {
       return !selection || selection.destination === destination;
     };
     const runtimeState = (committed: SyncedSkillGeneration[]): SyncedSkillRuntime | undefined =>
-      committed.length || legacyRetirements.length || selections.size
+      committed.length || legacyRetirements.length || selections.size || guestCopies.length
         ? {
             generations: committed,
+            ...(guestCopies.length ? { guestCopies } : {}),
             ...(selections.size ? { selections: [...selections.values()] } : {}),
             ...(legacyRetirements.length ? { legacyRetirements } : {}),
           }
         : undefined;
     const knownRuntimeDestinations = skillRuntimeDestinations(runtimeState(generations));
+    // A revoked copy no longer selects a skill. Keep its local bytes for the
+    // exclusive cleanup pass, even if this was the last enabled skill.
+    const pendingGuestCleanup = guestCopies.some(
+      (copy) => !knownRuntimeDestinations.has(copy.destination),
+    );
+    const publishedGuestDestinations = new Set(guestCopies.map((copy) => copy.destination));
     if (params.sandboxRuntime && manifest?.runtime) {
-      params.sandboxRuntime.onSelection("bind");
+      params.sandboxRuntime.onSelection(pendingGuestCleanup ? "qualify" : "bind");
       const revokedDestinations = skillRuntimeDestinations(manifest.runtime);
       for (const destination of knownRuntimeDestinations) {
         revokedDestinations.delete(destination);
@@ -587,7 +613,9 @@ export async function syncWorkspaceSkills(params: {
         selections.size !== (manifest.runtime.selections?.length ?? 0)
       ) {
         for (const relativePath of revokedDestinations) {
-          await filesystem({ operation: "remove", target, relativePath });
+          if (!publishedGuestDestinations.has(relativePath)) {
+            await filesystem({ operation: "remove", target, relativePath });
+          }
         }
         manifest = {
           ...manifest,
@@ -764,6 +792,7 @@ export async function syncWorkspaceSkills(params: {
 
     const preservedRuntime = new Set([
       ...knownRuntimeDestinations,
+      ...publishedGuestDestinations,
       ...preservedLegacyDestinations.values(),
     ]);
     const committedGenerations = [...generations];
@@ -1061,7 +1090,8 @@ export async function syncWorkspaceSkills(params: {
       }
       return { usage, generation: { ...previous } };
     };
-    const transport = sandboxRuntime?.backend?.skillRuntimeTransport;
+    const publisher = sandboxRuntime?.backend;
+    const transport = publisher?.skillRuntimeTransport;
     const publishSelection = transport?.publish;
     const deliver =
       publishSelection &&
@@ -1092,7 +1122,7 @@ export async function syncWorkspaceSkills(params: {
             return result;
           }
           if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
-            return result;
+            return { created: result.created, revision: bundle.revision };
           }
           if (result === "occupied") {
             return { files, revision: bundle.revision };
@@ -1119,6 +1149,7 @@ export async function syncWorkspaceSkills(params: {
       Awaited<ReturnType<NonNullable<typeof deliver>>>
     >();
     const publish =
+      publisher &&
       deliver &&
       (async (choice: RuntimeChoice, phase: "publish" | "confirm" | "upgrade" = "publish") => {
         const { usage, generation } = choice;
@@ -1139,9 +1170,16 @@ export async function syncWorkspaceSkills(params: {
           }
         }
         if (typeof result === "object" && "created" in result) {
-          if (generation?.destination === path.basename(path.dirname(usage.readPath))) {
-            generation.guestReceipt = result.created;
+          const owner = guestCopyOwner(publisher);
+          const destination = path.basename(path.dirname(usage.readPath));
+          const copy = { owner, destination, revision: result.revision, receipt: result.created };
+          const previous = guestCopies.findIndex(
+            (row) => row.owner === owner && row.destination === destination,
+          );
+          if (previous >= 0) {
+            guestCopies.splice(previous, 1);
           }
+          guestCopies.push(copy);
           return "verified" as const;
         }
         return result;
@@ -1278,7 +1316,6 @@ export async function syncWorkspaceSkills(params: {
           identity: plan.identity,
           destination,
           origin: source.relativePath,
-          ...(published?.guestReceipt ? { guestReceipt: published.guestReceipt } : {}),
           revision,
           sourceRevision: source.revision,
           skillName: plan.entry.skill.name,
@@ -1623,7 +1660,6 @@ export async function syncWorkspaceSkills(params: {
           if (await entryIdentity(generation.destination)) {
             const next = await allocateDestination(copy.base, true);
             generation.destination = next.relative;
-            delete generation.guestReceipt;
             plan.destinationPath = next.resolved;
           }
           const written = await writeGeneration(
@@ -1754,9 +1790,6 @@ export async function syncWorkspaceSkills(params: {
                 throw new Error("Could not allocate a fresh sandbox skill generation.");
               }
               const fresh = generation && { ...generation, destination: relative };
-              if (fresh) {
-                delete fresh.guestReceipt;
-              }
               const next = fresh
                 ? await readSyncedSkillGeneration(targetSkillsDir, fresh, plan.entry.skill.filePath)
                 : { ...usage, readPath: path.join(nextPath, "SKILL.md") };
@@ -1924,14 +1957,13 @@ export async function syncWorkspaceSkills(params: {
         durable: Boolean(params.sandboxRuntime),
       });
       assertCurrent?.();
-      if (replacements.length) {
-        sandboxRuntime?.onQualified?.(
-          replacements.filter(
-            (row) =>
-              retainedUsage.has(row.identity) &&
-              selectedRuntime.get(row.identity)?.destination === row.destination,
-          ),
-        );
+      const qualified = replacements.filter(
+        (row) =>
+          retainedUsage.has(row.identity) &&
+          selectedRuntime.get(row.identity)?.destination === row.destination,
+      );
+      if (qualified.length || pendingGuestCleanup) {
+        sandboxRuntime?.onQualified?.(qualified);
       }
       const canCacheUsage = params.readOnlyTarget
         ? ordinaryPlans.every((plan) => trees[plan.identity]) &&
