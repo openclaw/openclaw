@@ -402,7 +402,7 @@ export function createModelProviderConfigActions(deps: {
       }
       if (state.addProvider === target && state.addProviderKey.trim() === apiKey) {
         if (retryProfileId) {
-          state.addProvider = { ...target, retryProfileId };
+          state.addProvider = { ...target, retry: { profileId: retryProfileId, activate } };
         } else if (!result.warning && !state.messages.add?.warning) {
           state.addProvider = null;
         }
@@ -444,7 +444,7 @@ export function createModelProviderConfigActions(deps: {
   async function retryAddedKey(modelRequired: boolean) {
     const target = state.addProvider;
     const connection = gateway.capture();
-    if (!connection || !target?.retryProfileId || !canMutate() || state.busy.add) {
+    if (!connection || !target?.retry || !canMutate() || state.busy.add) {
       return;
     }
     const agentEpoch = getAgentEpoch();
@@ -458,8 +458,8 @@ export function createModelProviderConfigActions(deps: {
         provider: target.provider,
         configKey: target.provider,
         action: "add",
-        profileId: target.retryProfileId,
-        activate: modelRequired && !target.profileId,
+        profileId: target.retry.profileId,
+        activate: modelRequired && target.retry.activate,
         ownsProbe: () => isCurrent() && state.addProvider === target && isLatestProbe(),
       });
       if (!message || !isCurrent() || state.addProvider !== target) {

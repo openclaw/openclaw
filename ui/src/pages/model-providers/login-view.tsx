@@ -8,6 +8,7 @@ import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import {
   ModelProviderIcon,
   useProviderDisplayLabel,
@@ -378,6 +379,7 @@ export function AddProvider(
     | "messages"
     | "onAddProvider"
     | "onRetryAddedKey"
+    | "retryProbeOnly"
     | "modelRequired"
     | "onAddStartChat"
     | "canViewProfiles"
@@ -387,9 +389,14 @@ export function AddProvider(
   > & { onNewFirstKey?: () => void },
 ) {
   let keyInput: HTMLInputElement | undefined;
-  let retryButton: HTMLButtonElement | undefined;
+  let primaryButton: HTMLButtonElement | undefined;
   const displayLabel = useProviderDisplayLabel();
   const busy = () => Boolean(props.busy.add);
+  createPendingFocus(() => ({ success: Boolean(props.addStartChat), busy: busy() }), {
+    requested: (next, previous) => (next.success && previous?.success ? undefined : next.success),
+    ready: (next) => !next.busy,
+    focus: () => primaryButton?.focus({ preventScroll: true }),
+  });
   const close = () => {
     if (!busy()) {
       props.onAddProviderToggle();
@@ -431,7 +438,9 @@ export function AddProvider(
             ? "modelProviders.apiKey.replaceNamed"
             : "modelProviders.add.title",
         )}
-        initialFocus={() => (props.onRetryAddedKey ? retryButton : keyInput) ?? null}
+        initialFocus={() =>
+          (props.addStartChat || props.onRetryAddedKey ? primaryButton : keyInput) ?? null
+        }
         onBack={close}
         onCancel={(event: Event) => {
           event.preventDefault();
@@ -491,7 +500,7 @@ export function AddProvider(
               fallback={
                 <button
                   ref={(button) => {
-                    retryButton = button;
+                    primaryButton = button;
                   }}
                   class="btn primary"
                   disabled={
@@ -521,7 +530,9 @@ export function AddProvider(
                       ? t("modelProviders.saving")
                       : props.onRetryAddedKey
                         ? t(
-                            props.modelRequired && !props.addProviderProfileId
+                            props.modelRequired &&
+                              !props.addProviderProfileId &&
+                              !props.retryProbeOnly
                               ? "modelSetup.discovery.useForAgent"
                               : "modelProviders.probe.test",
                           )
@@ -535,6 +546,9 @@ export function AddProvider(
             >
               {(model) => (
                 <button
+                  ref={(button) => {
+                    primaryButton = button;
+                  }}
                   class="btn primary"
                   disabled={busy()}
                   onClick={() => props.onAddStartChat()}

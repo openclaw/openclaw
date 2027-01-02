@@ -772,6 +772,7 @@ it.each([
       expect(submit()?.disabled).toBe(false);
       submit()!.click();
       await waitForSolid(() => expect(submit()?.textContent).toContain("Start a new chat"));
+      await waitForSolid(() => expect(document.activeElement === submit()).toBe(true));
       expect(calls("models.authSetApiKey")).toHaveLength(1);
       expect(calls("openclaw.setup.activate.start")).toHaveLength(2);
       expect(calls("openclaw.setup.activate.start")[1]?.at(1)).toMatchObject({
@@ -798,6 +799,7 @@ it.each([
           "Start a new chat",
         ),
       );
+      await waitForSolid(() => expect(document.activeElement === submit()).toBe(true));
       return;
     }
     if (scenario === "disconnect early") {

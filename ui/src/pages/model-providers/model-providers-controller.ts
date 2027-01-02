@@ -764,7 +764,10 @@ export function createModelProviders(
       addProviderId: state.addProvider?.provider ?? "",
       ...(state.addProvider?.profileId && { addProviderProfileId: state.addProvider.profileId }),
       addProviderKey: state.addProviderKey,
-      ...(state.addProvider?.retryProfileId && { onRetryAddedKey: configActions.retryAddedKey }),
+      ...(state.addProvider?.retry && {
+        onRetryAddedKey: configActions.retryAddedKey,
+        retryProbeOnly: !state.addProvider.retry.activate,
+      }),
       onRefresh: () =>
         void (rosterError
           ? context.agents.refreshList()
