@@ -1250,7 +1250,10 @@ export function verifiedMaintainerWait(snapshot, now) {
   }
   const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
   const activeAuthor = labelsOf(pr).some((label) => AUTHOR_STATUSES.includes(label));
-  const renewed = reviewStart > authorAt ? reviewStart : handoff.since;
+  let renewed = reviewStart > authorAt ? reviewStart : handoff.since;
+  if (!renewed && authorAt && handoff.released > Math.max(authorAt, ci.since)) {
+    renewed = reviewAtApproval(snapshot, marker, handoff, handoff.released - 1);
+  }
   if (snapshot.changeRequestedAt || (activeAuthor && !(authorAt && renewed > authorAt))) {
     return { state: "not-ready" };
   }
@@ -1302,7 +1305,7 @@ export function verifiedMaintainerWait(snapshot, now) {
       task === "review" && marker?.hold === "maintainer_decision" ? "maintainer decision" : task,
     since,
     runId: ci.runId,
-    commentId: reviewStart && marker?.commentId,
+    commentId: (reviewStart || renewed) && marker?.commentId,
   };
 }
 

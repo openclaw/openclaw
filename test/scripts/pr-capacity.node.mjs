@@ -689,6 +689,24 @@ describe("read-only maintainer queue", () => {
       comments[0].body,
     ].join("\n");
     assert.partialDeepStrictEqual((await scan(h))[0].rows[0], { task: "authorize CI", days: 3 });
+    const ready = pr.labels.shift();
+    timeline.push({
+      event: "unlabeled",
+      label: ready,
+      actor: sweeper,
+      created_at: "2026-12-31T00:00:00Z",
+    });
+    assert.partialDeepStrictEqual((await scan(h))[0].rows[0], { task: "authorize CI", days: 3 });
+    pr.labels.pop();
+    timeline.push({
+      event: "unlabeled",
+      label,
+      actor: sweeper,
+      created_at: "2027-01-01T00:00:00Z",
+    });
+    assert.partialDeepStrictEqual((await scan(h))[0].rows[0], { task: "authorize CI", days: 3 });
+    timeline.splice(-2);
+    pr.labels.push(ready, label);
     h.rows.get(1).workflows = [];
     pr.labels.pop();
     timeline.push({
