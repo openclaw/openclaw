@@ -1,7 +1,4 @@
-import { normalizeCommandHeadLine } from "../../../../src/auto-reply/command-normalize-primitives.js";
-import { parseSoftResetCommand } from "../../../../src/auto-reply/reply/commands-reset-mode.js";
 import { captureChatWorkContext } from "../../../../src/chat/work-context.js";
-import { sanitizeChatSendMessageInput } from "../../../../src/gateway/chat-input-sanitize.js";
 import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
@@ -9,7 +6,6 @@ import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
 import { t } from "../../i18n/index.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
@@ -84,14 +80,10 @@ export function formatChatQueueAdmissionError(
 }
 
 export function isChatResetCommand(text: string) {
-  const sanitized = sanitizeChatSendMessageInput(text);
-  const normalized = sanitized.ok
-    ? sanitized.message.trim().replace(/^[^\n]*/, (line) => normalizeCommandHeadLine(line.trim()))
-    : "";
-  const parsed = parseSlashCommand(normalized);
+  const normalized = text.replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
   return (
-    parsed?.command.key === "new" ||
-    (parsed?.command.key === "reset" && !parseSoftResetCommand(normalized).matched)
+    /^\/(?:new|reset)(?=[\s:]|$)/i.test(normalized) &&
+    !/^\/reset[^\S\n]*:?\s*soft(?:\s|$)/i.test(normalized)
   );
 }
 
