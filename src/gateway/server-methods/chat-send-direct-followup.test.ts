@@ -576,6 +576,7 @@ it.for([
       release.resolve();
       capture.mockRestore();
       await steerSend?.catch(() => {});
+      await fixture.finishDispatch();
       clearFixtureQueues(fixture);
       await fixture.cleanup();
     }
