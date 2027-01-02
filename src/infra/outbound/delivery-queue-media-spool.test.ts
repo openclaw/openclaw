@@ -213,6 +213,21 @@ it("retains media from generation-bound and migration namespaces in one inventor
   expectArtifacts(retained, [orphan, generationOrphan, ownerOrphan]);
 });
 
+it("updates attachment references to the staged media path", async () => {
+  const staged = await stage({
+    payloads: [
+      {
+        mediaUrls: [source],
+        attachments: [{ path: source, name: "report.doc", nameFromExplicitFilename: true }],
+      },
+    ],
+  });
+  expect(staged.payloads[0]?.attachments).toEqual([
+    { path: staged.artifacts[0], name: "report.doc", nameFromExplicitFilename: true },
+  ]);
+  expect(staged.payloads[0]?.mediaUrls).toEqual([staged.artifacts[0]]);
+});
+
 it("reclaims stale partial writes but ignores foreign files and symlinks", async () => {
   const partial = await seedArtifact(PART_ARTIFACT, 2 * DAY_MS);
   const generationPartial = await seedArtifact(`g1-${PART_ARTIFACT}`, 2 * DAY_MS);

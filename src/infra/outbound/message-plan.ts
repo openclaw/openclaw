@@ -9,6 +9,8 @@ import type { ReplyToOverride } from "./reply-policy.js";
 export type OutboundMessageSendOverrides = ReplyToOverride & {
   threadId?: string | number | null;
   audioAsVoice?: boolean;
+  filename?: string;
+  routingFileName?: string;
   formatting?: OutboundDeliveryFormattingOptions;
   deliveryPartIndex?: number;
   deliveryPartCount?: number;
@@ -118,6 +120,7 @@ export function planOutboundTextMessageUnits(params: {
 export function planOutboundMediaMessageUnits(params: {
   caption: string;
   mediaUrls: readonly string[];
+  mediaNames?: readonly ({ filename?: string; routingFileName?: string } | undefined)[];
   overrides: OutboundMessageSendOverrides;
   consumeReplyTo?: PlanReplyToConsumption;
 }) {
@@ -127,6 +130,12 @@ export function planOutboundMediaMessageUnits(params: {
     ...(index === 0 ? { caption: params.caption } : {}),
     overrides: {
       ...withPlannedReplyTo(params.overrides, params.consumeReplyTo),
+      ...(params.mediaNames?.[index]?.filename
+        ? { filename: params.mediaNames[index].filename }
+        : {}),
+      ...(params.mediaNames?.[index]?.routingFileName
+        ? { routingFileName: params.mediaNames[index].routingFileName }
+        : {}),
       deliveryPartIndex: index,
       deliveryPartCount,
     },

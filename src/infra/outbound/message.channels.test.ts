@@ -262,6 +262,32 @@ it("threads resolved cfg through alias + target normalization in outbound dispat
   expect(seen.to).toBe("+15551234567");
 });
 
+it("passes explicit filename to direct sendMedia as routing name", async () => {
+  const captured: Array<Record<string, unknown>> = [];
+  registerPlugin(
+    "threadchat",
+    {
+      deliveryMode: "direct",
+      sendText: async () => ({ channel: "threadchat", messageId: "m1" }),
+      sendMedia: async (ctx) => {
+        captured.push(ctx as unknown as Record<string, unknown>);
+        return { channel: "threadchat", messageId: "m2" };
+      },
+    },
+    [],
+    { label: "ThreadChat", capabilities: { chatTypes: ["direct", "channel"] } },
+  );
+  await sendThreadMessage({
+    content: "hi",
+    mediaUrl: "/tmp/report.bin",
+    filename: "report.doc",
+    skipQueue: true,
+  });
+  expect(captured).toHaveLength(1);
+  expect(captured[0]?.filename).toBe("report.doc");
+  expect(captured[0]?.routingFileName).toBe("report.doc");
+});
+
 describe("sendMessage replyToId threading", () => {
   const setupThreadChatCapture = () => {
     const capturedCtx: Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0][] = [];
@@ -865,7 +891,7 @@ describe("gateway url override hardening", () => {
     expect(platformSend).not.toHaveBeenCalled();
   });
 
-  it("drops unused buffer metadata when explicit gateway media is present", async () => {
+  it("drops unused buffer bytes but forwards explicit filename with gateway media", async () => {
     const result = await sendThreadChatGatewayMessage({
       mediaUrl: "https://example.com/photo.png",
       buffer: Buffer.from("ignored bytes").toString("base64"),
@@ -877,7 +903,7 @@ describe("gateway url override hardening", () => {
       mediaUrl: "https://example.com/photo.png",
     });
     expect(result.params?.buffer).toBeUndefined();
-    expect(result.params?.filename).toBeUndefined();
+    expect(result.params?.filename).toBe("ignored.txt");
     expect(result.params?.contentType).toBeUndefined();
   });
 });
