@@ -494,7 +494,10 @@ export async function handleAgentExecutionError(params: {
   );
   const isAuth = failoverReason === "auth" || failoverReason === "auth_permanent";
   const specificAccessCopy = !reply.summaryAsTitle
-    ? renderSpecificProviderAccessFailureCopy(failoverFacts.specificProviderAccessFailure)
+    ? renderSpecificProviderAccessFailureCopy(
+        failoverFacts.specificProviderAccessFailure,
+        failoverFacts.provider,
+      )
     : undefined;
   if (specificAccessCopy) {
     return await settleFailure({ text: specificAccessCopy }, terminalMetadata);

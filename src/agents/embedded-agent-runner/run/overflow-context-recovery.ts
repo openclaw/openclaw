@@ -423,7 +423,9 @@ export async function recoverEmbeddedRunOverflow(
       status: result.failure?.status,
     });
   const accessText =
-    access === "api_key_rejected" ? undefined : renderSpecificProviderAccessFailureCopy(access);
+    access === "api_key_rejected"
+      ? undefined
+      : renderSpecificProviderAccessFailureCopy(access, result.failure?.provider);
   const signInText =
     loginFailure &&
     (accessText ??
