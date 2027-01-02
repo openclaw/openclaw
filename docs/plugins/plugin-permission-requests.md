@@ -77,9 +77,8 @@ Write prompt text for the person who will approve the action:
   private payloads that should not appear in chat approval surfaces.
 - `severity` defaults to `"warning"` when omitted. Use `"critical"` only for
   actions where the wrong decision could cause production damage or data loss.
-- `allowedDecisions` defaults to `["allow-once", "allow-always", "deny"]` when
-  omitted. Pass `["allow-once", "deny"]` when persistent trust is unsafe for
-  that action.
+- `allowedDecisions` defaults to `["allow-once", "deny"]`. With `onResolution`,
+  the default also includes `allow-always`. Set the list explicitly to override it.
 - `timeoutMs` defaults to 120000 (2 minutes) and is capped at 600000 (10
   minutes) regardless of the requested value.
 
@@ -165,8 +164,8 @@ If the hook also returns `params`, OpenClaw applies those overrides only after
 approval. A lower-priority hook can still block the call, but cannot rewrite the
 parameters under approval.
 
-`allowedDecisions` limits the buttons and commands shown to the user. The
-Gateway rejects a resolve attempt for any decision the request did not offer.
+The Gateway rejects unsupported `allow-always` replies, lists the valid choices,
+and keeps the request pending until answered or expired.
 
 ## Route approval prompts
 

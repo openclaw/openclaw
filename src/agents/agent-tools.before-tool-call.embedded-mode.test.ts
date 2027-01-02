@@ -170,8 +170,10 @@ describe("runBeforeToolCallHook — embedded mode approvals", () => {
       broker.listPending()[0],
       "broker.listPending()[0] test invariant",
     );
-    expect(approval?.request.toolName).toBe("demo_write");
-    expect(broker.resolve(approval?.id, "allow-once")).toBe(true);
+    expect(approval.request.toolName).toBe("demo_write");
+    expect(approval.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+    expect(broker.resolve(approval.id, "allow-always")).toBe(false);
+    expect(broker.resolve(approval.id, "allow-once")).toBe(true);
 
     await expect(resultPromise).resolves.toEqual({
       blocked: false,
