@@ -74,6 +74,10 @@ actor MacGatewayProfileStore {
         /// User choice: the operator connection and Dashboard sign in as the Tailscale person
         /// instead of sending the saved token or password. Nil (off) keeps rows of older apps unchanged.
         var personalTailscaleAuthentication: Bool?
+
+        var sendsSharedSecret: Bool {
+            self.browserSession == nil && self.personalTailscaleAuthentication != true
+        }
     }
 
     struct BrowserSignInAttempt: Equatable, Sendable {
@@ -526,7 +530,7 @@ actor MacGatewayProfileStore {
             }
             return MacGatewayCatalogProfile(
                 profile: profile,
-                canPromote: token?.isEmpty == false,
+                canPromote: item.credentials.sendsSharedSecret && token?.isEmpty == false,
                 usesBrowserIdentity: browserSession != nil,
                 browserSessionExpiresAt: browserSession?.expiresAt,
                 authKind: authKind,
@@ -639,7 +643,7 @@ actor MacGatewayProfileStore {
         let browserSession = stored.credentials.browserSession
         try browserSession?.validate(for: url)
         // Tailscale sign-in sends no shared secret: the Gateway admits the verified person or refuses.
-        let sendsSecret = browserSession == nil && stored.credentials.personalTailscaleAuthentication != true
+        let sendsSecret = stored.credentials.sendsSharedSecret
         return GatewayConnection.EndpointSnapshot(
             config: (
                 url: url,

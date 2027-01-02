@@ -177,8 +177,8 @@ struct GatewaySettings: View {
                         })) {
                             Text("Sign in with my Tailscale account")
                             Text("""
-                            Chat and the Dashboard act as your Tailscale user, not the shared owner. \
-                            No shared token is sent.
+                            When this is on, chat and the Dashboard act as your Tailscale user, not the shared owner. \
+                            No shared token is sent, so this Gateway can't be set as primary.
                             """)
                         }
                         .disabled(self.isRemoving || self.isSavingSignInChoice)
