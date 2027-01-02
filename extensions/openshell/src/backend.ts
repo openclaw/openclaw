@@ -997,12 +997,18 @@ class OpenShellSandboxBackendImpl {
       shellEscape("./" + name),
     );
     const stamp = [
+      'at_target() { test ! -L "$3" && test ! -L "$2" && test .. -ef "$2" && test ! -L "$2/$1" && test . -ef "$2/$1"; }',
+      "stamp_here() (",
+      'at_target "$@" || exit 1',
+      "stat -c %d:%i .. || exit 1",
+      `stat -c '%d:%i:%f:%h:%u:%g:%s:%y:%z' . ${paths.join(" ")} || exit 1`,
+      'at_target "$@"',
+      ")",
       "stamp() (",
       'check_root "$@" || exit 1',
-      "stat -c %d:%i . || exit 1",
       'test ! -L "$1" && cd "$1" || exit 1',
-      `stat -c '%d:%i:%f:%h:%u:%g:%s:%y:%z' . ${paths.join(" ")} || exit 1`,
-      'test ! -L "$2/$1" && test . -ef "$2/$1"',
+      'if [ -n "${4:-}" ]; then test "$4" = "$(stat -c %d:%i .)" || exit 1; fi',
+      'stamp_here "$@"',
       ")",
     ];
     const fingerprint = (state: string) =>
@@ -1030,20 +1036,18 @@ class OpenShellSandboxBackendImpl {
         ...compare,
         ...stamp,
         'if ! verify "$@"; then printf occupied; exit 0; fi',
-        'actual=$(stamp "$@") || exit 1',
-        `if [ "$actual" != ${shellEscape(state.trimEnd())} ]; then printf occupied; exit 0; fi`,
         "command -v rm >/dev/null && command -v rmdir >/dev/null || exit 1",
         'check_root "$@" || exit 1',
-        "(",
         'test ! -L "$1" && cd "$1" || exit 1',
-        'test . -ef "$2/$1" || exit 1',
+        'actual=$(stamp_here "$@") || exit 1',
+        `if [ "$actual" != ${shellEscape(state.trimEnd())} ]; then printf occupied; exit 0; fi`,
+        'at_target "$@" || exit 1',
         `rm ${files.map((file) => shellEscape("./" + file.path)).join(" ")}`,
         ...Array.from(directories)
           .reverse()
           .map((dir) => "rmdir " + shellEscape("./" + dir)),
-        ")",
-        'check_root "$@" || exit 1',
-        'rmdir "$1"',
+        'at_target "$@" || exit 1',
+        'rmdir "$2/$1"',
         "printf verified",
       ]);
       if (retired !== "verified" && retired !== "occupied") {
@@ -1072,9 +1076,8 @@ class OpenShellSandboxBackendImpl {
       'elif ! test -e "$1" && ! test -L "$1"; then exit 1; fi',
       ...verifyDestination,
       'if [ "$status" = verified ] && [ -n "$owner" ]; then',
-      '  test "$owner" = "$(stat -c %d:%i "$1")" || exit 1',
       "  printf created:",
-      '  stamp "$@"',
+      '  stamp "$@" "$owner"',
       'else printf %s "$status"; fi',
     ]);
     if (published.startsWith("created:") && published.length > "created:".length) {

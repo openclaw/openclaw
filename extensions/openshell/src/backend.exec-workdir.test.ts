@@ -1082,6 +1082,35 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     await second.transport.retire!(previous);
     expect((await fs.readdir(root)).toSorted()).toEqual(["current", "ordinary"]);
 
+    const replaced = await publish("swapped");
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) => {
+      const script = String(params.stdin);
+      const enter = 'cd "$1"';
+      const last = script.lastIndexOf(enter);
+      expect(last).toBeGreaterThan(0);
+      const swap = [
+        "enter_replacement() {",
+        '  mv "$1" ../original',
+        '  cp -R ../original "$1"',
+        '  printf operator > "$1/SKILL.md"',
+        '  cd "$1"',
+        "}",
+        "",
+      ].join("\n");
+      return ssh({
+        ...params,
+        stdin:
+          swap +
+          script.slice(0, last) +
+          'enter_replacement "$1"' +
+          script.slice(last + enter.length),
+      });
+    });
+    await second.transport.retire!(replaced);
+    expect(await fs.readFile(path.join(root, "swapped/SKILL.md"), "utf8")).toBe("operator");
+    expect(await fs.readFile(path.join(guest, "original/SKILL.md"), "utf8")).toBe("approved");
+
     for (const mutation of ["edited", "extra", "empty-dir", "mode", "replaced"]) {
       const copy = await publish(mutation);
       const target = path.join(root, mutation);
