@@ -64,7 +64,10 @@ export class ClickClackDiscussionService {
   readonly provider: SessionDiscussionProvider;
   readonly #runtime: PluginRuntime;
   readonly #store: ClickClackDiscussionBindingStore;
-  readonly #clientFactory: (account: ResolvedClickClackAccount) => ClickClackClient;
+  readonly #clientFactory: (
+    account: ResolvedClickClackAccount,
+    signal?: AbortSignal | null,
+  ) => ClickClackClient;
   #installationId: string | undefined;
   readonly #detachedBindings: DetachedDiscussionBindingRetention;
   readonly #sessionQueue = new KeyedAsyncQueue();
@@ -80,8 +83,12 @@ export class ClickClackDiscussionService {
   constructor(runtime: PluginRuntime) {
     this.#runtime = runtime;
     this.#store = getClickClackDiscussionBindingStore(runtime);
-    this.#clientFactory = (account) =>
-      createClickClackClient({ baseUrl: account.apiEndpoint, token: account.token });
+    this.#clientFactory = (account, signal) =>
+      createClickClackClient({
+        baseUrl: account.apiEndpoint,
+        token: account.token,
+        ...(signal === null ? {} : { signal: signal ?? this.#scheduler?.signal }),
+      });
     this.#detachedBindings = new DetachedDiscussionBindingRetention({
       runtime,
       store: this.#store,
@@ -234,7 +241,7 @@ export class ClickClackDiscussionService {
     );
   }
 
-  async #open(sessionKey: string): Promise<SessionDiscussionInfo> {
+  async #open(sessionKey: string, background = false): Promise<SessionDiscussionInfo> {
     this.#installationId ??= await getClickClackDiscussionInstallationId(this.#runtime);
     const accounts = discussionAccounts(this.#currentConfig());
     if (accounts.length > 1) {
@@ -253,7 +260,8 @@ export class ClickClackDiscussionService {
     }
     const existing = await this.#store.getAsync(sessionKey);
     if (existing) {
-      const resolved = await this.#resolveBindingForUse(existing, account);
+      const clientSignal = background ? (this.#scheduler?.signal ?? null) : null;
+      const resolved = await this.#resolveBindingForUse(existing, account, clientSignal);
       if (resolved.state === "retargeted") {
         if (!(await this.#revokeAndDeleteBinding(sessionKey, existing))) {
           return { state: "available" };
@@ -263,7 +271,7 @@ export class ClickClackDiscussionService {
           return { state: "available" };
         }
       } else if (resolved.state === "active") {
-        await this.#reconcileBinding(sessionKey, existing, resolved.account);
+        await this.#reconcileBinding(sessionKey, existing, resolved.account, clientSignal);
         const current = await this.#store.getAsync(sessionKey);
         if (current) {
           return discussionInfoForBinding(current, resolved.account);
@@ -276,7 +284,8 @@ export class ClickClackDiscussionService {
         runtime: this.#runtime,
         store: this.#store,
         account,
-        clientFactory: this.#clientFactory,
+        clientFactory: (clientAccount, signal) =>
+          this.#clientFactory(clientAccount, background ? signal : null),
         installationId: this.#installationId,
         sessionKey,
         ensureTimer: () => this.#ensureTimer(),
@@ -303,7 +312,12 @@ export class ClickClackDiscussionService {
         await this.#store.prepare();
         const binding = await this.#store.getAsync(sessionKey);
         if (binding) {
-          await this.#reconcileBinding(sessionKey, binding);
+          await this.#reconcileBinding(
+            sessionKey,
+            binding,
+            undefined,
+            this.#scheduler?.signal ?? null,
+          );
         }
         const pending = await getPendingDiscussionOpen(this.#runtime, sessionKey);
         if (pending) {
@@ -314,7 +328,7 @@ export class ClickClackDiscussionService {
             pending,
           });
           if (shouldRetry) {
-            await this.#open(sessionKey);
+            await this.#open(sessionKey, true);
           }
         }
       });
@@ -388,6 +402,7 @@ export class ClickClackDiscussionService {
     sessionKey: string,
     binding: ClickClackDiscussionBinding,
     resolvedAccount?: ResolvedClickClackAccount,
+    clientSignal: AbortSignal | null = null,
   ): Promise<void> {
     await finalizePendingDiscussionBinding(this.#runtime, sessionKey, binding);
     if (
@@ -416,7 +431,7 @@ export class ClickClackDiscussionService {
           activeBinding,
           resolvedAccount,
         )
-      : await this.#resolveBindingForUse(activeBinding);
+      : await this.#resolveBindingForUse(activeBinding, undefined, clientSignal);
     if (resolved.state === "retargeted") {
       await this.#revokeAndDeleteBinding(sessionKey, activeBinding);
       return;
@@ -542,7 +557,8 @@ export class ClickClackDiscussionService {
       const isRevoked = revocation.isRevoked;
       session = await prepareDiscussionSessionEntry(this.#runtime, sessionKey);
       const sessionAuthority = session;
-      const client = this.#clientFactory(account);
+      const client = this.#clientFactory(account, null);
+      const preparationClient = this.#clientFactory(account, clientSignal);
       const assertCurrentAuthority = () => {
         sessionAuthority.source();
         const bound = bindingFacts.read();
@@ -563,6 +579,7 @@ export class ClickClackDiscussionService {
         updated = await this.#withChannelMutationLock(() =>
           renameDiscussionChannel({
             client,
+            preparationClient,
             workspaceId: currentBinding.workspaceId,
             channelId: currentBinding.channelId,
             label,
@@ -642,6 +659,7 @@ export class ClickClackDiscussionService {
   async #resolveBindingForUse(
     binding: ClickClackDiscussionBinding,
     account?: ResolvedClickClackAccount,
+    clientSignal?: AbortSignal | null,
   ): Promise<DiscussionBindingUseResolution> {
     const resolved = account
       ? resolvePreparedDiscussionBindingAccount(this.#currentConfig(), binding, account)
@@ -649,7 +667,7 @@ export class ClickClackDiscussionService {
     if (resolved.state !== "active") {
       return resolved;
     }
-    const workspaces = await this.#clientFactory(resolved.account).workspaces();
+    const workspaces = await this.#clientFactory(resolved.account, clientSignal).workspaces();
     const workspace = findClickClackWorkspace(workspaces, resolved.account.discussions.workspace);
     const current = resolvePreparedDiscussionBindingAccount(
       this.#currentConfig(),

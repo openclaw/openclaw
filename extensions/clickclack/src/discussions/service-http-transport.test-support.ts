@@ -58,7 +58,18 @@ export function registerDiscussionTestTransport(remote: Remote, HttpError: HttpE
       };
       const respond = routes[`${request.method} ${resource}${encodedId ? "/id" : ""}${suffix}`];
       if (respond) {
-        return Response.json(await respond());
+        const aborted = new Promise<never>((_, reject) => {
+          if (request.signal.aborted) {
+            reject(new DOMException("The operation was aborted", "AbortError"));
+            return;
+          }
+          request.signal.addEventListener(
+            "abort",
+            () => reject(new DOMException("The operation was aborted", "AbortError")),
+            { once: true },
+          );
+        });
+        return Response.json(await Promise.race([respond(), aborted]));
       }
       throw new Error(`Unexpected discussion HTTP request: ${request.method} ${url.pathname}`);
     } catch (error) {

@@ -539,6 +539,7 @@ describe("ClickClack gateway", () => {
       baseUrl: "http://127.0.0.1:8484",
       token: "test-token",
       correlationId: "fakeco.case_1",
+      signal: abort.signal,
     });
     expect(client.message).toHaveBeenCalledWith("msg-1");
     expect(inbound).toHaveBeenCalledWith(

@@ -125,12 +125,26 @@ export function normalizeClickClackCorrelationId(value: unknown): string | undef
   return normalized;
 }
 
+function combineRequestSignals(
+  ...signals: Array<AbortSignal | null | undefined>
+): AbortSignal | undefined {
+  const active = signals.filter((signal): signal is AbortSignal => signal != null);
+  if (active.length === 0) {
+    return undefined;
+  }
+  if (active.length === 1) {
+    return active[0];
+  }
+  return AbortSignal.any(active);
+}
+
 export function createClickClackClient(options: {
   baseUrl: string;
   token: string;
   correlationId?: string;
   fetch?: typeof fetch;
   beforeRequest?: () => void;
+  signal?: AbortSignal;
 }) {
   const baseUrl = options.baseUrl.replace(/\/$/, "");
   const ssrfPolicy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl);
@@ -140,10 +154,15 @@ export function createClickClackClient(options: {
     Accept: "application/json",
   };
 
+  type RequestOptions = {
+    timeoutMs?: number;
+    responseMode?: "json" | "none";
+  };
+
   async function request<T>(
     path: string,
     init: RequestInit = {},
-    requestOptions: { timeoutMs?: number; responseMode?: "json" | "none" } = {},
+    requestOptions: RequestOptions = {},
   ): Promise<T> {
     const requestHeaders = new Headers(init.headers);
     for (const [key, value] of Object.entries(headers)) {
@@ -155,16 +174,21 @@ export function createClickClackClient(options: {
     if (init.body && !(init.body instanceof FormData)) {
       requestHeaders.set("Content-Type", "application/json");
     }
+    const timeoutMs = requestOptions.timeoutMs;
+    const signal = combineRequestSignals(
+      options.signal,
+      init.signal,
+      !init.signal && timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : undefined,
+    );
     const { response, release } = await captureEffectAuthority().initiate(() => {
       return fetchWithSsrFGuard({
         url: `${baseUrl}${path}`,
         fetchImpl: options.fetch,
         beforeRequest: options.beforeRequest,
+        ...(signal ? { signal } : {}),
         init: {
           ...init,
-          ...(requestOptions.timeoutMs !== undefined && !init.signal
-            ? { signal: AbortSignal.timeout(requestOptions.timeoutMs) }
-            : {}),
+          ...(signal ? { signal } : {}),
           headers: requestHeaders,
         },
         policy: ssrfPolicy,
@@ -198,8 +222,9 @@ export function createClickClackClient(options: {
     key: K,
     path: string,
     init?: RequestInit,
+    requestOptions?: RequestOptions,
   ): Promise<ResponseObjects[K]> {
-    const data = await request<Pick<ResponseObjects, K>>(path, init);
+    const data = await request<Pick<ResponseObjects, K>>(path, init, requestOptions);
     return data[key];
   }
 

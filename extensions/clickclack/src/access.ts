@@ -36,6 +36,7 @@ const CLICKCLACK_MENTION_PATTERN = /(?:^|[^a-z0-9_@-])@([a-z0-9][a-z0-9_-]{1,31}
 async function isClickClackBotOwnedThread(params: {
   account: ResolvedClickClackAccount;
   message: ClickClackMessage;
+  signal?: AbortSignal;
 }): Promise<boolean> {
   const { account, message } = params;
   if (
@@ -53,6 +54,7 @@ async function isClickClackBotOwnedThread(params: {
     const root = await createClickClackClient({
       baseUrl: account.apiEndpoint,
       token: account.token,
+      ...(params.signal ? { signal: params.signal } : {}),
     }).message(message.thread_root_id);
     return (
       root.id === message.thread_root_id &&
@@ -74,6 +76,7 @@ export async function resolveClickClackInboundAccess(params: {
   account: ResolvedClickClackAccount;
   config: CoreConfig;
   message: ClickClackMessage;
+  signal?: AbortSignal;
 }) {
   const runtime = getClickClackRuntime();
   const initialGroupPolicy = resolveClickClackGroupPolicy({
