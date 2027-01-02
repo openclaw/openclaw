@@ -1,11 +1,16 @@
 import { logInboundDrop, resolveInboundMentionDecision } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
+import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
-import { formatMatrixMessageText, resolveMatrixMessageAttachment } from "../media-text.js";
+import {
+  formatMatrixGalleryText,
+  formatMatrixMessageText,
+  resolveMatrixMessageAttachment,
+} from "../media-text.js";
 import { fetchMatrixPollSnapshot, type MatrixPollSnapshot } from "../poll-summary.js";
 import { resolveMatrixThreadRootId } from "../relations.js";
 import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
@@ -15,6 +20,8 @@ import {
   resolveMatrixInboundMediaContent,
   resolveMatrixMentionPrecheckText,
   resolveMatrixPendingHistoryText,
+  resolveMatrixPreflightAudioItem,
+  type MatrixInboundMediaItem,
 } from "./handler-helpers.js";
 import type {
   MatrixIngressAccessParams,
@@ -29,6 +36,11 @@ import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
 import { resolveMatrixInboundRouteAsync } from "./route.js";
 import { resolveMatrixThreadRouting } from "./threads.js";
 import type { MatrixRawEvent } from "./types.js";
+
+// Side by side, so a slow homeserver does not push a full gallery past the ingress stall timeout.
+const MATRIX_MEDIA_DOWNLOAD_CONCURRENCY = 4;
+
+type DownloadedMatrixMedia = Awaited<ReturnType<typeof downloadMatrixMedia>>;
 
 export async function resolveMatrixIngressContent(config: {
   handler: MatrixHandlerRuntimeConfig;
@@ -119,48 +131,46 @@ export async function resolveMatrixIngressContent(config: {
     locationText: locationPayload?.text,
   });
   let mediaContent = resolveMatrixInboundMediaContent(content);
-  const mediaUrl = mediaContent.url;
   const pendingHistoryText = resolveMatrixPendingHistoryText({
     mentionPrecheckText,
     content,
-    mediaUrl,
+    media: mediaContent,
   });
-  if (!mentionPrecheckText && !mediaUrl && !isPollEvent) {
+  if (!mentionPrecheckText && mediaContent.attachmentCount === 0 && !isPollEvent) {
     discardReservedHistorySlot();
     return undefined;
   }
 
-  let preflightMedia: {
-    path: string;
-    contentType?: string;
-    placeholder: string;
-  } | null = null;
-  let mediaDownloadFailed = false;
-  let mediaSizeLimitExceeded = false;
+  let preflightMedia: DownloadedMatrixMedia | null = null;
+  let mediaDownloadFailures = 0;
+  let mediaSizeLimitFailures = 0;
   let preflightAudioTranscript: string | undefined;
-  const downloadMedia = async (mxcUrl: string) => {
+  const downloadMedia = async (item: MatrixInboundMediaItem, index: number) => {
     try {
       return await downloadMatrixMedia({
         client,
-        mxcUrl,
-        contentType: mediaContent.contentType,
-        sizeBytes: mediaContent.sizeBytes,
+        mxcUrl: item.url,
+        contentType: item.contentType,
+        sizeBytes: item.sizeBytes,
         maxBytes: mediaMaxBytes,
-        file: mediaContent.file,
-        originalFilename: mediaContent.originalFilename,
+        file: item.file,
+        originalFilename: item.originalFilename,
       });
     } catch (err) {
-      mediaDownloadFailed = true;
-      mediaSizeLimitExceeded = isMatrixMediaSizeLimitError(err);
+      mediaDownloadFailures += 1;
+      if (isMatrixMediaSizeLimitError(err)) {
+        mediaSizeLimitFailures += 1;
+      }
       const errorText = formatErrorMessage(err);
       logVerboseMessage(
-        `matrix: media download failed room=${roomId} id=${event.event_id ?? "unknown"} type=${content.msgtype} error=${errorText}`,
+        `matrix: media download failed room=${roomId} id=${event.event_id ?? "unknown"} type=${content.msgtype} item=${index} error=${errorText}`,
       );
       logger.warn("matrix media download failed", {
         roomId,
         eventId: event.event_id,
         msgtype: content.msgtype,
-        encrypted: Boolean(mediaContent.file),
+        itemIndex: index,
+        encrypted: Boolean(item.file),
         error: errorText,
       });
       return null;
@@ -182,16 +192,11 @@ export async function resolveMatrixIngressContent(config: {
     resolveAgentRoute: core.channel.routing.resolveAgentRoute,
   });
   const hasExplicitSessionBinding = _configuredBinding !== null || _runtimeBindingId !== null;
-  const preflightAudioMediaUrl = mediaUrl?.startsWith("mxc://") ? mediaUrl : undefined;
-  const shouldRunMatrixAudioPreflight =
-    isMatrixAudioContent({
-      msgtype: typeof content.msgtype === "string" ? content.msgtype : undefined,
-      mimetype: mediaContent.contentType,
-    }) &&
-    isMatrixAudioMediaEnabled(cfg) &&
-    preflightAudioMediaUrl !== undefined;
+  const preflightAudioItem = isMatrixAudioMediaEnabled(cfg)
+    ? resolveMatrixPreflightAudioItem(content, mediaContent)
+    : undefined;
   if (
-    shouldRunMatrixAudioPreflight &&
+    preflightAudioItem &&
     audioPreflightMode === "defer" &&
     isRoom &&
     historyLimit > 0 &&
@@ -216,8 +221,8 @@ export async function resolveMatrixIngressContent(config: {
       },
     } as const;
   }
-  if (shouldRunMatrixAudioPreflight) {
-    preflightMedia = await downloadMedia(preflightAudioMediaUrl);
+  if (preflightAudioItem) {
+    preflightMedia = await downloadMedia(preflightAudioItem, 0);
     if (preflightMedia) {
       preflightAudioTranscript = await matrixPreflightAudio.resolve({
         request: {
@@ -368,17 +373,33 @@ export async function resolveMatrixIngressContent(config: {
     mediaContent = resolveMatrixInboundMediaContent(content);
   }
 
-  let media = preflightMedia;
-  const finalMediaUrl = mediaContent.url;
-  if (!media && !mediaDownloadFailed && finalMediaUrl?.startsWith("mxc://")) {
-    media = await downloadMedia(finalMediaUrl);
+  const mediaList: DownloadedMatrixMedia[] = preflightMedia ? [preflightMedia] : [];
+  if (!preflightAudioItem) {
+    const { results } = await runTasksWithConcurrency({
+      tasks: mediaContent.items.map((item, index) => () => downloadMedia(item, index)),
+      limit: MATRIX_MEDIA_DOWNLOAD_CONCURRENCY,
+    });
+    mediaList.push(...results.filter((saved) => saved !== null));
   }
 
   const rawBody = locationPayload?.text ?? mediaContent.body;
   const filename = typeof content.filename === "string" ? content.filename : undefined;
+  const media = mediaContent.isGallery ? undefined : mediaList[0];
   let audioCaption: string | undefined;
   let bodyText = rawBody;
-  if (media) {
+  if (mediaContent.isGallery) {
+    // Entries skipped at resolve time (no mxc url, unknown itemtype, over the cap)
+    // count as unavailable.
+    const unavailableCount = mediaContent.attachmentCount - mediaList.length;
+    if (unavailableCount > 0 || !rawBody) {
+      bodyText = formatMatrixGalleryText({
+        caption: rawBody,
+        attachmentCount: mediaContent.attachmentCount,
+        unavailableCount,
+        tooLarge: mediaSizeLimitFailures === unavailableCount,
+      });
+    }
+  } else if (media) {
     const attachment = resolveMatrixMessageAttachment({
       body: rawBody,
       filename,
@@ -394,13 +415,13 @@ export async function resolveMatrixIngressContent(config: {
     bodyText =
       (attachment && (filename?.trim() || preflightMedia) ? attachment.caption : rawBody) ||
       media.placeholder;
-  } else if (mediaDownloadFailed && Boolean(finalMediaUrl)) {
+  } else if (mediaDownloadFailures > 0) {
     bodyText =
       formatMatrixMessageText({
         body: rawBody,
         filename,
         msgtype: content.msgtype,
-        tooLarge: mediaSizeLimitExceeded,
+        tooLarge: mediaSizeLimitFailures > 0,
         unavailable: true,
       }) ?? "";
   }
@@ -478,7 +499,7 @@ export async function resolveMatrixIngressContent(config: {
     bodyText,
     rawBody: audioCaption ?? bodyText,
     commandBodyText,
-    media,
+    mediaList,
     preflightAudioTranscript,
     triggerSnapshot: preparedTrigger,
     threadContext,
