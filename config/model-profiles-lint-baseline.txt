@@ -102,10 +102,6 @@ no-self-blob-url extensions/clawrouter/model-profiles/openai-speech.yml	2
 no-self-blob-url extensions/deepgram/model-profiles/realtime-transcription.yml	4
 no-self-blob-url extensions/deepinfra/model-profiles/anthropic.yml	2
 no-self-blob-url extensions/deepinfra/model-profiles/speech.yml	4
-no-self-blob-url extensions/deepseek/model-profiles/flash.yml	2
-no-self-blob-url extensions/deepseek/model-profiles/v4-flash-vision-exp.yml	2
-no-self-blob-url extensions/deepseek/model-profiles/v4-flash.yml	2
-no-self-blob-url extensions/deepseek/model-profiles/v4-pro.yml	2
 no-self-blob-url extensions/elevenlabs/model-profiles/realtime-transcription.yml	4
 no-self-blob-url extensions/elevenlabs/model-profiles/speech.yml	2
 no-self-blob-url extensions/fish-audio-speech/model-profiles/speech.yml	2
@@ -139,9 +135,6 @@ no-self-blob-url extensions/mistral/model-profiles/mistral-5.yml	2
 no-self-blob-url extensions/mistral/model-profiles/realtime-transcription.yml	2
 no-self-blob-url extensions/mistral/model-profiles/small-4.yml	2
 no-self-blob-url extensions/mistral/model-profiles/zai-glm-5-3.yml	2
-no-self-blob-url extensions/moonshot/model-profiles/kimi-k2-7-code.yml	2
-no-self-blob-url extensions/moonshot/model-profiles/kimi-k3-1-pro.yml	2
-no-self-blob-url extensions/moonshot/model-profiles/kimi-k3.yml	2
 no-self-blob-url extensions/ollama/model-profiles/cloud-thinking.yml	2
 no-self-blob-url extensions/openai/model-profiles/azure-realtime-conversation.yml	4
 no-self-blob-url extensions/openai/model-profiles/batch-transcription.yml	2
