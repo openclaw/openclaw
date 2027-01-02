@@ -215,7 +215,9 @@ function createChatRunRegistryForStore(store: ChatRunRecordStore): ChatRunRegist
   return { add, peek, shift: (sessionId) => takeRegistration(sessionId), remove: takeRegistration };
 }
 
-export type ChatRunState = ReturnType<typeof createChatRunState>;
+export type ChatRunState = ReturnType<typeof createChatRunState> & {
+  persistSessionAbort?: typeof import("./session-lifecycle-state.js").persistGatewaySessionLifecycleEvent;
+};
 
 export function createChatRunState(isConnectionActive?: (connId: string) => boolean) {
   const store = createChatRunRecordStore();
@@ -434,6 +436,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
         }
         if (snapshot) {
           assistantText.retireBuffer(snapshot, savedItemIds);
+          assistantText.trimSavedReplies(snapshot);
         }
         return projectBuffer(snapshot, { final: true });
       };

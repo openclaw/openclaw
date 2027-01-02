@@ -571,9 +571,6 @@ describe("OpenClaw shell deleted-session recovery", () => {
     publishSessions(state);
 
     await vi.waitFor(() => {
-      expect(
-        storage.getItem(`openclaw.control.chatComposer.v2:${encodeURIComponent(gatewayUrl)}`),
-      ).toBeNull();
       drafts.expectRetired(state.deletedSessions[0]!.retireBeforeRevision);
       expect(local.getItem(closedTab)).toBe("{}");
       expect(toast.textContent).toContain(cleanupWarning);

@@ -22,6 +22,12 @@ describe("parseCommand", () => {
     ["/followup first\nsecond", "followup", "first\nsecond"],
     ["/compact: focus on decisions", "compact", "focus on decisions"],
     ["/gwstatus", "gateway-status", ""],
+    ["/attach   '/tmp/Diagram  reviewed.png'  ", "attach", "'/tmp/Diagram  reviewed.png'"],
+    [
+      "/ATTACH '/tmp/Screenshot at 9.51.03\u202fPM.png'",
+      "attach",
+      "'/tmp/Screenshot at 9.51.03\u202fPM.png'",
+    ],
     ["   ", "", ""],
   ])("parses %s", (input, name, args) => {
     expect(parseCommand(input)).toEqual({ name, args });

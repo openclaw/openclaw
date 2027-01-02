@@ -83,7 +83,7 @@ export function resolveCronTakeover(
 
 export function cronLostAccess(
   job: CronJob,
-): "access" | "role" | "stopped" | "invitation" | "removed" | undefined {
+): "access" | "channel" | "role" | "stopped" | "invitation" | "removed" | undefined {
   const stream = job.schedule.kind === "stream";
   const error = (stream && job.state.streamError) || job.state.lastError;
   const cause = readOperatorRefusalCause(error);
@@ -93,7 +93,10 @@ export function cronLostAccess(
   switch (cause) {
     case "automation-owner-removed":
       return "removed";
+    case "channel-access-ended":
+      return "channel";
     case "requester-access-ended":
+    case "sign-in-ended":
       return "access";
     case "role-denies":
     case "agent-not-in-role":

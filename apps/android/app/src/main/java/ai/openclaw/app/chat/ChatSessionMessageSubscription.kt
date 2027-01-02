@@ -9,8 +9,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 
 /**
  * Keeps one exact `sessions.messages.subscribe` for a chat session.
@@ -25,11 +28,15 @@ internal class ChatSessionMessageSubscription(
   private val subscriptionId: String,
   private val request: suspend (gatewayId: String?, method: String, paramsJson: String) -> String,
   private val methodAdvertised: (method: String) -> Boolean?,
+  /** A Gateway refuses the whole subscription when this person may not receive approvals. */
+  private val approvalsAllowed: () -> Boolean = { false },
+  private val onApprovalReplay: (JsonObject) -> Unit = {},
 ) {
   private data class Target(
     val gatewayId: String?,
     val sessionKey: String,
     val agentId: String?,
+    val approvals: Boolean = false,
   )
 
   private val lane = Mutex()
@@ -45,7 +52,8 @@ internal class ChatSessionMessageSubscription(
     agentId: String?,
   ) {
     if (methodAdvertised(SUBSCRIBE) == false) return
-    synchronized(stateLock) { wanted = Target(gatewayId, sessionKey, agentId) }
+    val target = Target(gatewayId, sessionKey, agentId, approvals = approvalsAllowed())
+    synchronized(stateLock) { wanted = target }
     if (settle()) return
     synchronized(stateLock) {
       retry?.cancel()
@@ -57,6 +65,12 @@ internal class ChatSessionMessageSubscription(
           }
         }
     }
+  }
+
+  /** Who may receive approvals is known only after the profile loads, when the chat may already be subscribed. */
+  suspend fun refreshApprovals() {
+    val target = synchronized(stateLock) { wanted } ?: return
+    if (target.approvals != approvalsAllowed()) ensure(target.gatewayId, target.sessionKey, target.agentId)
   }
 
   suspend fun release() {
@@ -80,12 +94,15 @@ internal class ChatSessionMessageSubscription(
           if (current == wanted) return@withLock true
           Triple(connection, wanted, current.also { current = null })
         }
-      if (previous != null && (target == null || previous.gatewayId == target.gatewayId)) {
+      val sameChat = target != null && previous == target.copy(approvals = previous?.approvals == true)
+      if (previous != null && !sameChat && (target == null || previous.gatewayId == target.gatewayId)) {
         // Best effort: a stale observer only keeps delivering bodies until the connection ends.
         call(previous, UNSUBSCRIBE)
       }
       if (target == null) return@withLock true
-      val failure = call(target, SUBSCRIBE)
+      var failure = call(target, SUBSCRIBE)
+      // Reading the chat matters more than its approval notices.
+      if (failure is GatewayRequestRejected && target.approvals) failure = call(target.copy(approvals = false), SUBSCRIBE)
       synchronized(stateLock) {
         if (failure == null && connection == epoch) current = target
         val reachedGateway = failure is GatewayRequestRejected || failure is GatewayRequestOutcomeUnknown
@@ -102,9 +119,13 @@ internal class ChatSessionMessageSubscription(
         put("key", JsonPrimitive(target.sessionKey))
         target.agentId?.let { put("agentId", JsonPrimitive(it)) }
         put("subscriptionId", JsonPrimitive(subscriptionId))
+        if (method == SUBSCRIBE && target.approvals) put("includeApprovals", JsonPrimitive(true))
       }
     return try {
-      request(target.gatewayId, method, params.toString())
+      val response = request(target.gatewayId, method, params.toString())
+      if (method == SUBSCRIBE && target.approvals) {
+        runCatching { Json.parseToJsonElement(response).jsonObject["approvalReplay"] as? JsonObject }.getOrNull()?.let(onApprovalReplay)
+      }
       null
     } catch (err: CancellationException) {
       throw err

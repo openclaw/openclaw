@@ -592,9 +592,109 @@ async function reportControlUiHttpFailure(event) {
   } catch {}
 }
 
-async function fetchControlUiRequest(event, cacheable) {
+async function isRecoveryWindow(clientId) {
   try {
-    const response = await fetch(event.request);
+    const client = await self.clients.get(clientId);
+    if (client?.type === "window") {
+      // Client.url keeps the navigation URL after the page removes the marker with replaceState.
+      const url = new URL(client.url);
+      return controlUiPathname(url) !== null && url.searchParams.has("openclaw_mount_recovery");
+    }
+  } catch {}
+  return false;
+}
+
+// This classic worker can't import the Gateway's header helper. A quoted
+// extension can contain commas and escaped quotes without starting a directive.
+function splitCacheDirectives(value) {
+  const directives = [];
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    if (quoted && value[i] === "\\") {
+      i++;
+    } else if (value[i] === '"') {
+      quoted = !quoted;
+    } else if (!quoted && value[i] === ",") {
+      directives.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (quoted) {
+    return null;
+  }
+  directives.push(value.slice(start).trim());
+  return directives;
+}
+
+function reusableBundleMiss(response, path, requestedAt) {
+  if (response.status !== 404 || response.redirected || response.headers.has("WWW-Authenticate")) {
+    return false;
+  }
+  const control = splitCacheDirectives(response.headers.get("Cache-Control") || "");
+  const pragma = splitCacheDirectives(response.headers.get("Pragma") || "");
+  const vary = response.headers.get("Vary") || "";
+  if (
+    !control ||
+    !pragma ||
+    pragma.some((directive) => /^no-cache$/i.test(directive)) ||
+    /(?:^|,)\s*(?:\*|cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(vary)
+  ) {
+    return false;
+  }
+  let maxAge;
+  let staleWhileRevalidate = false;
+  for (const directive of control) {
+    if (/^no-store(?:\s|=|$)|^no-cache$/i.test(directive)) {
+      return false;
+    }
+    maxAge ??= /^max-age\s*=\s*"?(\d+)"?$/i.exec(directive);
+    staleWhileRevalidate ||= /^stale-while-revalidate\s*=\s*"?0*[1-9]\d*"?$/i.test(directive);
+  }
+  // A browser can serve a stale 404 while it revalidates. For fresh entries
+  // max-age takes precedence over Expires, then the cache can use Last-Modified.
+  const expires = response.headers.get("Expires");
+  // A fresh entry can expire before fetch resumes. Compare against the start
+  // of the lookup and the server's Date so a fast server clock can't extend it.
+  const servedAt = Date.parse(response.headers.get("Date") || "") || 0;
+  const reusable = maxAge
+    ? Number(maxAge[1]) > 0
+    : expires !== null
+      ? Date.parse(expires) > Math.max(requestedAt, servedAt)
+      : response.headers.has("Last-Modified");
+  if (!reusable && !staleWhileRevalidate) {
+    return false;
+  }
+  const matches = (asset) => asset.path === path;
+  return OFFLINE_BOOT.assets.some(matches) || OFFLINE_BOOT.deferredAssets.some(matches);
+}
+
+async function fetchControlUiRequest(event, cacheable, bundlePath) {
+  const { request, clientId } = event;
+  try {
+    // A different tab can repair the private HTTP copy during the client lookup,
+    // even with a hard reload that bypasses this worker.
+    const recovering =
+      OFFLINE_BOOT &&
+      bundlePath &&
+      request.cache === "default" &&
+      clientId &&
+      (await isRecoveryWindow(clientId));
+    const requestedAt = recovering ? Date.now() : 0;
+    let response = await fetch(request);
+    if (recovering && reusableBundleMiss(response, bundlePath, requestedAt)) {
+      const refreshed = await fetch(request, {
+        cache: "reload",
+        referrer: request.referrer,
+        referrerPolicy: request.referrerPolicy,
+      }).catch(() => null);
+      if (!refreshed) {
+        await reportControlUiHttpFailure(event);
+        return response;
+      }
+      void response.body?.cancel().catch(() => {});
+      response = refreshed;
+    }
     if (response.status === 401) {
       await reportControlUiHttpFailure(event);
     }
@@ -603,7 +703,7 @@ async function fetchControlUiRequest(event, cacheable) {
       event.waitUntil(
         caches
           .open(CACHE_NAME)
-          .then((cache) => cache.put(event.request.url, clone))
+          .then((cache) => cache.put(request.url, clone))
           .catch(() => {}),
       );
     }
@@ -634,6 +734,15 @@ async function matchControlUiAsset(request, currentVersion) {
   } catch {}
   return undefined;
 }
+
+const PARTIAL_OR_CONDITIONAL_HEADERS = [
+  "If-Modified-Since",
+  "If-None-Match",
+  "If-Unmodified-Since",
+  "If-Match",
+  "If-Range",
+  "Range",
+];
 
 function isVersionedPublicAsset(url, pathname) {
   return (
@@ -789,7 +898,8 @@ self.addEventListener("fetch", (event) => {
     (hashedAsset || publicAsset) &&
     !event.request.headers.has("Authorization") &&
     !event.request.headers.has("X-OpenClaw-Gateway-Authorization") &&
-    event.request.cache !== "no-store";
+    event.request.cache !== "no-store" &&
+    !PARTIAL_OR_CONDITIONAL_HEADERS.some((header) => event.request.headers.has(header));
 
   respondToControlUiRequest(event, async () => {
     const cacheable = permitsCache && (hashedAsset || isVersionedPublicAsset(url, pathname));
@@ -798,7 +908,9 @@ self.addEventListener("fetch", (event) => {
       permitsCache && event.request.cache !== "reload"
         ? await matchControlUiAsset(event.request, cacheable)
         : undefined;
-    return cached || fetchControlUiRequest(event, cacheable);
+    const bundlePath =
+      cacheable && /\.(?:js|css)$/u.test(pathname) ? pathname.slice(1) + url.search : undefined;
+    return cached || fetchControlUiRequest(event, cacheable, bundlePath);
   });
 });
 

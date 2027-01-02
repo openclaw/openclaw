@@ -90,8 +90,8 @@ vi.mock("../plugins/current-plugin-metadata-snapshot.js", async (importOriginal)
 }));
 
 // mock-isolation: use fixture credentials without reading host profiles or environment keys.
-vi.mock("./model-auth.js", async () => ({
-  applySecretRefHeaderSentinels: (model: unknown) => model,
+vi.mock("./model-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./model-auth.js")>()),
   formatMissingAuthError: (await import("./model-auth-runtime-shared.js")).formatMissingAuthError,
   getApiKeyForModelCore: hoisted.getApiKeyForModelMock,
   resolveApiKeyForProviderCore: hoisted.getApiKeyForModelMock,
@@ -433,6 +433,48 @@ describe("prepareSimpleCompletionModel", () => {
     expect(result.model.baseUrl).toBe("https://bedrock-mantle.us-east-1.api.aws/anthropic");
     expect(looksLikeSecretSentinel(result.auth.apiKey ?? "")).toBe(true);
     expect(resolveSecretSentinel(result.auth.apiKey ?? "")).toBe("bedrock-runtime-token");
+  });
+
+  it.each([
+    { exchangedKey: undefined, authorization: "Bearer gateway-token" },
+    { exchangedKey: "exchanged-token", authorization: undefined },
+  ])("applies the authHeader Bearer header (exchanged: $exchangedKey)", async (testCase) => {
+    const baseUrl = "https://gateway.example.test/ai";
+    hoisted.resolveModelAsyncMock.mockResolvedValueOnce({
+      model: { provider: "gw", id: "claude-haiku-5-5", api: "anthropic-messages", baseUrl },
+      ...modelStores(),
+    });
+    hoisted.getApiKeyForModelMock.mockResolvedValueOnce({
+      apiKey: "gateway-token",
+      source: "models.providers.gw.apiKey",
+      mode: "api-key",
+    });
+    if (testCase.exchangedKey) {
+      hoisted.prepareProviderRuntimeAuthMock.mockResolvedValueOnce({
+        apiKey: testCase.exchangedKey,
+      });
+    }
+
+    const result = await prepareSimpleCompletionModel({
+      preparedModelRuntime,
+      cfg: {
+        models: {
+          providers: {
+            gw: { baseUrl, api: "anthropic-messages", authHeader: true, models: [] },
+          },
+        },
+      },
+      provider: "gw",
+      modelId: "claude-haiku-5-5",
+      agentDir: "/tmp/openclaw-agent",
+    });
+
+    assertPrepared(result);
+    const header = result.model.headers?.Authorization;
+    const token = header?.replace(/^Bearer /, "") ?? "";
+    expect(
+      header && `Bearer ${looksLikeSecretSentinel(token) ? resolveSecretSentinel(token) : token}`,
+    ).toBe(testCase.authorization);
   });
 });
 

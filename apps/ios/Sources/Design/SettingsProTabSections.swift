@@ -18,7 +18,7 @@ extension SettingsProTab {
                 List {
                     switch route {
                     case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories,
-                         .chatPreferences, .coding, .storage, .sidebarPages, .skills, .plugins, .advanced:
+                         .appearance, .chatPreferences, .coding, .storage, .sidebarPages, .skills, .plugins, .advanced:
                         EmptyView()
                     case .gateway:
                         self.gatewayDestination
@@ -345,7 +345,7 @@ extension SettingsProTab {
                         .foregroundStyle(OpenClawBrand.warn)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let errorText = self.appModel.pendingExecApprovalPromptErrorText {
+                if let errorText = self.appModel.pendingExecApprovalFailureText {
                     Text(errorText)
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.danger)

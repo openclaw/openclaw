@@ -20,6 +20,7 @@ import { isAuthorizedTextSlashCommandTurn, isNativeCommandTurn } from "../comman
 import { markCommandReplyForDelivery, type ReplyPayload } from "../reply-payload.js";
 import type { FinalizedRuntimeMsgContext as MsgContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
+import { extractBtwQuestion } from "./btw-command.js";
 import { takeCommandSessionMetadataChangesFromTargets } from "./command-session-metadata.js";
 import { buildCommandContext } from "./commands-context.js";
 import { resolveSlashCommandName } from "./commands-slash-parse.js";
@@ -30,6 +31,7 @@ import { handleInlineActions } from "./get-reply-inline-actions.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveContextTokens } from "./model-selection-context.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
+import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 import { persistReplySessionEntry } from "./session-entry-persistence.js";
 import { createSkillCommandLoaders } from "./skill-command-loaders.js";
 import type { createTypingController } from "./typing.js";
@@ -95,19 +97,28 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
   }
   const model = params.model;
 
-  const sessionState = await initFastReplySessionState(params);
+  let sessionState = await initFastReplySessionState(params);
   if (params.commandAuthorized) {
-    const creatingSession = sessionState.initialSessionEntry === undefined;
-    const initializationEntry = sessionState.initialSessionEntry ?? sessionState.sessionEntry;
-    const persistence = await persistReplySessionEntry({
-      agentId: params.agentId,
-      storePath: sessionState.storePath,
-      sessionKey: sessionState.sessionKey,
-      allowCreate: creatingSession,
-      initialEntry: initializationEntry,
-      entry: sessionState.sessionEntry,
-      skipMaintenance: !creatingSession,
-    });
+    const persistSession = (allowCreate: boolean) =>
+      persistReplySessionEntry({
+        agentId: params.agentId,
+        storePath: sessionState.storePath,
+        sessionKey: sessionState.sessionKey,
+        allowCreate,
+        initialEntry: sessionState.initialSessionEntry ?? sessionState.sessionEntry,
+        entry: sessionState.sessionEntry,
+        skipMaintenance: sessionState.initialSessionEntry !== undefined,
+      });
+    let persistence = await persistSession(!sessionState.initialSessionEntry);
+    if (
+      persistence.status === "lifecycle-invalidated" &&
+      persistence.entry &&
+      !params.opts?.expectedExistingSessionId
+    ) {
+      sessionState = await initFastReplySessionState(params);
+      assertReplyPreprocessingActive(params.opts?.abortSignal);
+      persistence = await persistSession(false);
+    }
     if (persistence.status === "lifecycle-invalidated") {
       params.typing.cleanup();
       return {
@@ -118,7 +129,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
       };
     }
     const persistedInitialEntry = persistence.entry;
-    if (creatingSession) {
+    if (!sessionState.initialSessionEntry) {
       await recordSessionCreated(params.cfg, {
         sessionKey: sessionState.sessionKey,
         agentId: params.agentId,
@@ -261,13 +272,14 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     return loadedSkillCommands;
   };
 
-  const needsToolsModelSelection =
+  const needsSessionModelSelection =
     command.isAuthorizedSender &&
-    (command.commandBodyNormalized === "/tools" ||
+    (Boolean(extractBtwQuestion(command.commandBodyNormalized)) ||
+      command.commandBodyNormalized === "/tools" ||
       command.commandBodyNormalized === "/tools compact" ||
       command.commandBodyNormalized === "/tools verbose");
   const needsModelSelection =
-    needsToolsModelSelection ||
+    needsSessionModelSelection ||
     (command.isAuthorizedSender &&
       (command.commandBodyNormalized === "/compact" ||
         command.commandBodyNormalized.startsWith("/compact ") ||
@@ -340,7 +352,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     !sessionModelSelectionLocked && Boolean(normalizeOptionalString(params.opts?.modelOverride));
   let selectedChannelModel: ReturnType<typeof resolveModelRefFromString> = null;
   if (
-    needsToolsModelSelection &&
+    needsSessionModelSelection &&
     params.cfg.channels?.modelByChannel &&
     !hasResolvedTurnModelOverride &&
     !sessionModelSelectionLocked
@@ -373,7 +385,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     }),
     triggerBodyNormalized: continuationTriggerBodyNormalized,
     resetTriggered: false,
-    ...(needsToolsModelSelection
+    ...(needsSessionModelSelection
       ? {
           provider:
             selectedChannelModel?.ref.provider ??

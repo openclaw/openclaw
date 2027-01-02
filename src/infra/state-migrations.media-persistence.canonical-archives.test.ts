@@ -472,6 +472,36 @@ describe("media migration of canonical SQLite transcript archives", () => {
     expect(fs.readFileSync(f.archivePath)).toEqual(ownedFile);
   });
 
+  it("detects and repairs a same-size tail mismatch in a large published archive", async () => {
+    const payload = "x".repeat(512 * 1024);
+    const contentFor = (tail: string) =>
+      `${canonicalContent}${JSON.stringify({ ...preservedEvent, id: "large", data: { payload, tail } })}\n`;
+    const content = contentFor("a");
+    const fileContent = contentFor("b");
+    const f = fixture({ content, fileContent });
+    const verify = async () => {
+      using database = openDatabase(f.databasePath, true);
+      return await migrateCanonicalTranscriptArchives({
+        agentId: "main",
+        database,
+        pathname: f.databasePath,
+        start: { generation: "", sessionId: "" },
+        verifyOnly: true,
+        transformLine: transformMediaArchiveContent,
+      });
+    };
+
+    expect(await verify()).toMatchObject({ pending: true, rewrittenArchives: 0 });
+    expect(fs.readFileSync(f.archivePath, "utf8")).toBe(fileContent);
+    expect((await migrateLegacyMediaPersistence({ env: f.env })).warnings).toEqual([]);
+    expect(fs.readFileSync(f.archivePath, "utf8")).toBe(content);
+    const row = f.read();
+    expect(Buffer.from(row.archive_blob).toString("utf8")).toBe(content);
+    expect(row.archive_sha256).toBe(sha256(Buffer.from(content)));
+    expect(row.published_at).toBe(publishedAt);
+    expect(await verify()).toMatchObject({ pending: false, warnings: [] });
+  });
+
   it("repairs earlier archives before reporting an unreadable later copy", async () => {
     const f = fixture();
     const deniedPath = path.join(f.archiveDirectory, "z-denied.jsonl");

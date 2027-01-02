@@ -54,6 +54,11 @@ export const CUT_OFF_SUMMARY_NOTICE_TEXT =
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
 export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
 
+const SILENT_MODEL_TEXT = "The model didn't answer before this request's time limit.";
+export const silentModelNotice = (toolsRan: boolean, chatDeleted = false) =>
+  `${SILENT_MODEL_TEXT} ${toolsRan ? (chatDeleted ? "Steps it had already finished are not undone and may run again if you repeat the request." : "The steps it had already finished are saved in this chat. Ask it to continue.") : "Nothing was lost. Send your message again to retry."}`;
+export const isSilentModelNotice = (text: string) => text.startsWith(SILENT_MODEL_TEXT);
+
 export function isHostMissingReplyNoticeText(text: string | undefined): boolean {
   return text === MISSING_REPLY_NOTICE_TEXT || text === MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
 }

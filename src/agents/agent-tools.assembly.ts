@@ -758,7 +758,7 @@ export function* assembleOpenClawCodingTools(
     hookContext,
     ...(options?.swarmCollector ? { approvalMode: "deny" as const } : {}),
   });
-  const sourceNames = () => [
+  const sourceNames = [
     ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
     // Provider-hosted search has no function tool; keep this turn's decision for it.
     ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
@@ -767,10 +767,14 @@ export function* assembleOpenClawCodingTools(
       : []),
   ];
   const runGrant = options?.exactToolGrant;
+  const sessionEventToolNames = options?.sessionEventToolNamesRef ?? [];
+  sessionEventToolNames.splice(
+    0,
+    sessionEventToolNames.length,
+    ...(runGrant ? sourceNames.filter(createExactToolMatcher(runGrant)) : sourceNames),
+  );
   const sessionEventSourcePolicy = options?.sessionEventSourcePolicy ?? {
-    toolsAllow: runGrant
-      ? exactToolGrant(sourceNames().filter(createExactToolMatcher(runGrant)))
-      : sourceNames(),
+    toolsAllow: runGrant ? exactToolGrant(sessionEventToolNames) : sessionEventToolNames,
   };
   const boundTools = finalizedTools.map(
     createCodingToolsGatewayCaller({

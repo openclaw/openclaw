@@ -223,7 +223,7 @@ describe("models list published transport", () => {
     expect(gateway.callGateway).toHaveBeenCalledWith(
       expect.objectContaining({
         requiredCapabilities: ["published-model-catalog"],
-        caps: ["model-catalog-refresh-wait"],
+        caps: ["model-catalog-refresh-wait", "model-listing-expiry"],
         localPortOverride: 19001,
         params: expect.objectContaining({
           agentId: "work",

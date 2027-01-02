@@ -24,7 +24,11 @@ function getLineSpans(content: string): LineSpan[] {
   });
 }
 
-function findReplacementLine(lines: LineSpan[], offset: number, includeEnd: boolean): number {
+function findReplacementLine(
+  lines: readonly { end: number }[],
+  offset: number,
+  includeEnd: boolean,
+): number {
   let lower = 0;
   let upper = lines.length;
   while (lower < upper) {
@@ -220,61 +224,49 @@ function buildFuzzyBoundaryLookup(
   text: string,
   normalizedText: string,
 ): FuzzyNormalizedFile["boundaryAt"] {
-  const authoritativeNfkc = text.normalize("NFKC");
-  // Punctuation folding preserves UTF-16 length. With NFKC unchanged, only trimming can shorten it.
-  if (text.length > 0 && authoritativeNfkc === text && normalizedText.length === text.length) {
-    const segments = fuzzyGraphemeSegmenter.segment(text);
-    return (offset) =>
-      offset === text.length || segments.containing(offset)?.index === offset
-        ? { start: offset, end: offset }
-        : undefined;
-  }
-  const nfkcBoundaries = buildNfkcBoundaries(text, authoritativeNfkc);
-  if (!nfkcBoundaries) {
+  const nfkc = text.normalize("NFKC");
+  const boundaries = nfkc === text ? undefined : buildNfkcBoundaries(text, nfkc);
+  if (nfkc !== text && !boundaries) {
     return undefined;
   }
-
-  const boundaries: Array<FuzzyBoundary | undefined> = [];
-  let sourceLineStart = 0;
-  let normalizedLineStart = 0;
-
-  while (sourceLineStart <= authoritativeNfkc.length) {
-    const newlineIndex = authoritativeNfkc.indexOf("\n", sourceLineStart);
-    const sourceLineEnd = newlineIndex === -1 ? authoritativeNfkc.length : newlineIndex;
-    const line = authoritativeNfkc.slice(sourceLineStart, sourceLineEnd);
-    const keptLineEnd = sourceLineStart + line.trimEnd().length;
-
-    for (let offset = sourceLineStart; offset <= keptLineEnd; offset++) {
-      const boundary = nfkcBoundaries[offset];
-      if (boundary) {
-        boundaries[normalizedLineStart + offset - sourceLineStart] = boundary;
-      }
+  const segments = boundaries ? undefined : fuzzyGraphemeSegmenter.segment(text);
+  const boundaryAt = (offset: number): FuzzyBoundary | undefined => {
+    if (boundaries) {
+      return boundaries[offset];
     }
-
-    const normalizedLineEnd = normalizedLineStart + keptLineEnd - sourceLineStart;
-    if (keptLineEnd < sourceLineEnd) {
-      const beforeTrim = nfkcBoundaries[keptLineEnd];
-      const afterTrim = nfkcBoundaries[sourceLineEnd];
-      boundaries[normalizedLineEnd] = {
-        end: beforeTrim?.end,
-        start: afterTrim?.start,
-      };
-    }
-
-    if (newlineIndex === -1) {
-      break;
-    }
-
-    const afterNewline = nfkcBoundaries[sourceLineEnd + 1];
-    boundaries[normalizedLineEnd + 1] = afterNewline;
-    normalizedLineStart = normalizedLineEnd + 1;
-    sourceLineStart = sourceLineEnd + 1;
+    return offset === text.length || segments?.containing(offset)?.index === offset
+      ? { start: offset, end: offset }
+      : undefined;
+  };
+  if (nfkc.length === normalizedText.length) {
+    return boundaryAt;
   }
 
-  if (boundaries.length > normalizedText.length + 1) {
+  const trims: Array<{ end: number; removed: number }> = [];
+  let removed = 0;
+  for (let start = 0; start <= nfkc.length;) {
+    const newline = nfkc.indexOf("\n", start);
+    const end = newline === -1 ? nfkc.length : newline;
+    const kept = start + nfkc.slice(start, end).trimEnd().length;
+    if (kept < end) {
+      const normalizedEnd = kept - removed;
+      removed += end - kept;
+      trims.push({ end: normalizedEnd, removed });
+    }
+    start = end + 1;
+  }
+  if (nfkc.length - removed !== normalizedText.length) {
     return undefined;
   }
-  return (offset) => boundaries[offset];
+  return (offset) => {
+    const index = findReplacementLine(trims, offset, true);
+    const before = boundaryAt(offset + (trims[index - 1]?.removed ?? 0));
+    const trim = trims[index];
+    if (trim?.end !== offset) {
+      return before;
+    }
+    return { end: before?.end, start: boundaryAt(offset + trim.removed)?.start };
+  };
 }
 
 export interface Edit {
@@ -413,12 +405,17 @@ export function getCandidateHint(
       .map((candidate) => {
         const location = `near line ${candidate.lineNumber}${sourceKind === "staged" ? " in staged text" : ""}`;
         const foundDisplay = JSON.stringify(candidate.line);
-        if (candidate.score === 1 && (expectedTruncated || candidate.truncated)) {
+        const matchingPrefix =
+          (candidate.truncated && expected.startsWith(candidate.line)) ||
+          (expectedTruncated && candidate.line.startsWith(expected));
+        if (
+          matchingPrefix ||
+          (candidate.score === 1 && (expectedTruncated || candidate.truncated))
+        ) {
           const indentation = describeIndentationDifference(expected, candidate.line);
-          const comparison =
-            expected === candidate.line
-              ? "matching prefix only"
-              : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
+          const comparison = matchingPrefix
+            ? "matching prefix only"
+            : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
           return [
             `  ${location} (${comparison}):`,
             `    expected: ${expectedDisplay}`,
@@ -520,6 +517,8 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
     if (!searchText) {
       throw getUnsafeFuzzyBoundaryError(path, i, normalizedEdits.length);
     }
+    const trailing = untrimmedText?.slice(searchText.length);
+    const alternate = trailing === " " ? "\t" : trailing === "\t" ? " " : undefined;
     let occurrences = 0;
     const firstCandidate = matchIndex;
     matchIndex = -1;
@@ -529,9 +528,11 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
         matchIndex = at;
         matchLength = length;
         occurrences++;
+      } else if (alternate && searchContent[at + searchText.length] === alternate) {
+        occurrences++;
       }
     }
-    if (occurrences > 1) {
+    if (matchIndex !== -1 && occurrences > 1) {
       throw new ToolInputError(
         normalizedEdits.length === 1
           ? `Found ${occurrences} occurrences of the text in ${path}. The text must be unique. Please provide more context to make it unique.`

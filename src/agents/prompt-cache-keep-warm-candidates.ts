@@ -3,6 +3,7 @@ import { preparedSessionTargetRelation } from "../config/sessions/prepared-sessi
 import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
 import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import {
   sessionModelContextMemoryOwner,
   type SessionTranscriptTargetBinding,
@@ -286,6 +287,19 @@ class HeldIdleCompactions {
     this.#prepared.clear();
   }
 
+  forgetRemoved(key: string, storePath: string) {
+    for (const slot of this.#prepared.get(key) ?? []) {
+      if (
+        [slot.target.storePath, slot.databasePath].some((path) =>
+          sameSessionTranscriptStorePath(path, storePath),
+        ) &&
+        !slot.idle?.pendingAppend
+      ) {
+        this.#remove(key, slot);
+      }
+    }
+  }
+
   beginAppend(
     idle: PromptCacheIdleCompaction,
     pending: NonNullable<PromptCacheIdleCompaction["pendingAppend"]>,
@@ -406,6 +420,12 @@ export function notePromptCacheKeepWarmChange(
     promptCacheKeepWarmState.summaries
       .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
       ?.cancelIfReplaced();
+  }
+  if (facts?.kind === "removed" && storePath) {
+    promptCacheKeepWarmState.held.forgetRemoved(
+      promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+      storePath,
+    );
   }
   if (change.scope !== "transcript" || !storePath) {
     return undefined;

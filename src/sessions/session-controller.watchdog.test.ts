@@ -82,6 +82,7 @@ function watchdogFixture(
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
+  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
   setDiagnosticsEnabledForProcess(false);
 });
 afterEach(() => {
@@ -89,6 +90,7 @@ afterEach(() => {
   releasePlacementProvider = undefined;
   testing.resetSessionControllerForTest();
   resetDiagnosticEventsForTest();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -704,7 +706,7 @@ describe("operation-owned watchdog through controller admission", () => {
     });
     try {
       await started.promise;
-      await tickAt(operation.watchdog, SESSION_WATCHDOG_QUIET_TOOL_MS);
+      await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_QUIET_TOOL_MS);
       await rejected;
       expect(operation.watchdog.snapshot().tools).toEqual([]);
       expect(log).toHaveBeenCalledWith(

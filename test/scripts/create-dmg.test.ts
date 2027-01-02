@@ -140,7 +140,10 @@ case "$command_name" in
 esac
 `,
   );
-  executable("osascript", '#!/usr/bin/env bash\ncat > "$OSASCRIPT_LOG"\nexit 0\n');
+  executable(
+    "osascript",
+    '#!/usr/bin/env bash\nif [[ "$1" == -l ]]; then exec /usr/bin/osascript "$@"; fi\ncat > "$OSASCRIPT_LOG"\nexit 0\n',
+  );
   for (const command of ["sleep", "sync"]) {
     executable(command, `#!/bin/bash\nprintf '${command} %s\\n' "$*" >> "$HDIUTIL_LOG"\n`);
   }
