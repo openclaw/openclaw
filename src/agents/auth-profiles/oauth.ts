@@ -162,15 +162,21 @@ export async function refreshOAuthCredentialForRuntime(params: {
 
 const oauthManager = createOAuthManager();
 
+function prepareOAuthProfileReader(
+  params: ResolveApiKeyForProfileParams,
+  credential: OAuthCredential,
+) {
+  return credential.authFlow === "chatgpt-token-sharing"
+    ? prepareAuthProfileCredentialRead(params)
+    : null;
+}
+
 async function resolveOAuthProfileAccess(
   params: ResolveApiKeyForProfileParams,
   credential: OAuthCredential,
+  readCurrentCredential: ResolveApiKeyForProfileResult["readCurrentCredential"],
   personalStore?: PersonalAuthProfileStore,
 ): Promise<ResolveApiKeyForProfileResult | null> {
-  const readCurrentCredential =
-    !personalStore && credential.authFlow === "chatgpt-token-sharing"
-      ? await prepareAuthProfileCredentialRead(params)
-      : null;
   const resolved = await oauthManager.resolveOAuthAccess({
     personalStore,
     store: params.store,
@@ -222,7 +228,9 @@ async function tryResolveOAuthProfile(
     return null;
   }
 
-  const resolved = await resolveOAuthProfileAccess(params, cred);
+  const reader = await prepareOAuthProfileReader(params, cred);
+  params.signal?.throwIfAborted();
+  const resolved = await resolveOAuthProfileAccess(params, cred, reader);
   params.signal?.throwIfAborted();
   return resolved;
 }
@@ -379,8 +387,10 @@ async function resolveApiKeyForProfileOwned(
     });
   }
 
+  const reader = personalStore ? null : await prepareOAuthProfileReader(params, cred);
+  params.signal?.throwIfAborted();
   try {
-    const resolved = await resolveOAuthProfileAccess(params, cred, personalStore);
+    const resolved = await resolveOAuthProfileAccess(params, cred, reader, personalStore);
     params.signal?.throwIfAborted();
     return resolved;
   } catch (error) {
