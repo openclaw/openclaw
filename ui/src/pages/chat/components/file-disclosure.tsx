@@ -71,12 +71,16 @@ export function FileDisclosure(props: {
         if (next.instant !== applied.instant) {
           applied = next;
           current = next;
-          if (next.instant && animation) {
-            return () => finish();
+          if (next.instant) {
+            height = 0;
+            if (animation) {
+              return () => finish();
+            }
           }
           return undefined;
         }
         if (skipMotion && !animation) {
+          height = 0;
           return undefined;
         }
         if (folder()) {

@@ -35,10 +35,6 @@ export function createDiffPresentation(props: {
   wordDiffs?: boolean;
 }) {
   const sourceLines = createMemo(() => props.lines);
-  const [closed, setClosed] = createSignal<ReadonlySet<DiffLine>>((previous) => {
-    const present = new Set(sourceLines());
-    return new Set([...(previous ?? [])].filter((line) => present.has(line)));
-  });
   const [pendingCollapse, setPendingCollapse] = createSignal<{
     source: { lines: readonly DiffLine[]; path: string; oldPath: string };
     functionsOnly: boolean;
@@ -135,16 +131,18 @@ export function createDiffPresentation(props: {
     return result;
   });
   const folds = createMemo(() => projectDiffCodeFolds(rows(), syntaxFolds()));
-  const effectiveClosed = createMemo(() => {
+  const [closed, setClosed] = createSignal<ReadonlySet<DiffLine>>((previous) => {
+    const present = new Set(sourceLines());
+    const retained = new Set([...(previous ?? [])].filter((line) => present.has(line)));
     const pending = pendingCollapse();
     if (pending && prepared()?.source === pending.source) {
-      return new Set(
-        folds()
-          .filter((fold) => !pending.functionsOnly || fold.function)
-          .map((fold) => fold.key),
-      );
+      for (const fold of folds()) {
+        if (!pending.functionsOnly || fold.function) {
+          retained.add(fold.key);
+        }
+      }
     }
-    return closed();
+    return retained;
   });
   const visibility = createMemo(() => {
     const hidden = new Set<DiffLine>();
@@ -153,7 +151,7 @@ export function createDiffPresentation(props: {
     const indices = new Map(props.lines.map((line, index) => [line, index]));
     const visibleRows: SessionSplitDiffRow[] = [];
     const rowPlaceholders = new Map<SessionSplitDiffRow, DiffCodeFold>();
-    const closedKeys = effectiveClosed();
+    const closedKeys = closed();
     let end = -1;
     let cursor = 0;
     for (let index = 0; index < rows().length; index++) {
@@ -191,7 +189,7 @@ export function createDiffPresentation(props: {
     };
   });
   const toggle = (fold: DiffCodeFold) => {
-    const base = effectiveClosed();
+    const base = closed();
     setPendingCollapse(null);
     const next = new Set(base);
     if (next.has(fold.key)) {
@@ -204,7 +202,7 @@ export function createDiffPresentation(props: {
   return {
     SyntaxLifetime,
     visibility,
-    closed: effectiveClosed,
+    closed,
     toggle,
     collapse: (functionsOnly: boolean) => {
       if (prepared()) {

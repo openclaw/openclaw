@@ -897,11 +897,17 @@ describe("manual code folding", () => {
       },
     );
     const analyze = vi.spyOn(diffSyntax, "analyzeDiffSyntax");
-    const foldablePatch = "@@ -1,3 +1,3 @@\n function greet() {\n-  return 1;\n+  return 2;\n }";
+    const foldablePatch =
+      "@@ -1,3 +1,3 @@\n function greet() {\n-  return 1;\n+  return 2;\n }\n@@ -6,3 +6,3 @@\n function bye() {\n-  return 3;\n+  return 4;\n }";
     const data = namedFileResult(["a.ts", "b.ts", "c.ts", "d.ts"]);
     data.files[3] = { ...data.files[3]!, patch: foldablePatch };
     const { panel, update } = mountPanel();
-    update({ mobile: true, loader: async () => data });
+    update({
+      mobile: true,
+      loader: async () => data,
+      loadFileText: async () =>
+        "function greet() {\n  return 2;\n}\nconst a = 1;\nconst b = 2;\nfunction bye() {\n  return 4;\n}\n",
+    });
     await settlePanel(panel);
     await waitForSolid(() => expect(analyze).toHaveBeenCalledTimes(2));
     expect(analyze.mock.calls.map(([, filePath]) => filePath)).toEqual(["a.ts", "b.ts"]);
@@ -926,9 +932,23 @@ describe("manual code folding", () => {
       expect(
         panel
           .querySelectorAll(".session-diff__file")[3]!
-          .querySelector(".session-diff__code-placeholder"),
-      ).not.toBeNull(),
+          .querySelectorAll(".session-diff__code-placeholder"),
+      ).toHaveLength(2),
     );
     expect(analyze).toHaveBeenCalledTimes(4);
+    panel
+      .querySelectorAll(".session-diff__file")[3]!
+      .querySelector<HTMLButtonElement>(".session-diff__gap-count")!
+      .click();
+    await waitForSolid(() =>
+      expect(panel.querySelectorAll(".session-diff__file")[3]!.textContent).toContain(
+        "const a = 1;",
+      ),
+    );
+    expect(
+      panel
+        .querySelectorAll(".session-diff__file")[3]!
+        .querySelectorAll(".session-diff__code-placeholder"),
+    ).toHaveLength(2);
   });
 });
