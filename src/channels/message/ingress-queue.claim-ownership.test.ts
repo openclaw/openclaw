@@ -2,6 +2,7 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import * as workerReplies from "../../infra/sqlite-worker-broker-reply.js";
 import type { SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
@@ -32,6 +33,39 @@ async function seedClaim(stateDir: string) {
 }
 
 describe("channel ingress claim ownership", () => {
+  it("sends claim planning and recovery to the writer without moving inspection or policy", () =>
+    withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir, { now: () => 10 });
+      await queue.enqueue("candidate", { text: "candidate" });
+      using routes = probe.postgresRoutes();
+      const claimed = await queue.claimNext({
+        ownerId: "worker",
+        candidateIds: ["candidate"],
+        deriveLaneKey: () => {
+          expect(isPostgresWriterOperation()).toBe(false);
+          return "lane";
+        },
+      });
+      expect(claimed?.id).toBe("candidate");
+      expect(
+        await queue.recoverStaleClaims({
+          now: 20,
+          staleMs: 1,
+          shouldRecover: () => {
+            expect(isPostgresWriterOperation()).toBe(false);
+            return true;
+          },
+        }),
+      ).toBe(1);
+      expect((await queue.listPending()).map(({ id }) => id)).toEqual(["candidate"]);
+      expect(routes.sent).toEqual(
+        expect.arrayContaining([
+          ["channelIngress.claimSnapshot", true],
+          ["channelIngress.staleClaims", true],
+          ["channelIngress.list", false],
+        ]),
+      );
+    }));
   it("deduplicates batched and competing admissions without replacing the first payload", async () => {
     await withTempState(async (stateDir) => {
       const queue = createTestIngressQueue(stateDir, { now: () => 100 });

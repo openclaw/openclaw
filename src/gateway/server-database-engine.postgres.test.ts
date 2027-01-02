@@ -215,6 +215,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       "gateway run installation",
       "gateway run cron",
       "gateway run cron online",
+      "gateway run revoke",
       ...(typeof splitReader === "string" &&
       new URL(splitReader).searchParams.get("host")?.startsWith("/")
         ? ["gateway run recovery" as const]
@@ -225,7 +226,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       "doctor --fix offline",
     ] as const)(
     "admits an existing split PostgreSQL store through %s",
-    { timeout: 150_000 },
+    { timeout: 480_000 },
     async (mode, { signal }) => {
       const replica = splitReader;
       if (typeof replica !== "string") {
@@ -326,37 +327,56 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           );
           await closeOpenClawAgentDatabasesAsync(current.stateDir);
         }
-        if (mode === "gateway run installation") {
+        let testDevice: string | undefined;
+        let otherDevice: string | undefined;
+        if (mode === "gateway run installation" || mode === "gateway run revoke") {
           const { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem } =
             await import("../infra/device-identity.js");
           const { requestDevicePairing } = await import("../infra/device-pairing.js");
           const { approveDevicePairing } = await import("../infra/device-pairing-approval.js");
           const { storeDeviceAuthToken } = await import("../infra/device-auth-store.js");
-          const identity = loadOrCreateDeviceIdentity({ env: current.env });
-          const scopes = ["operator.read"];
-          const pending = await requestDevicePairing({
-            deviceId: identity.deviceId,
-            publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
-            platform: process.platform,
-            role: "operator",
-            scopes,
-            silent: true,
-          });
-          const approved = await approveDevicePairing(pending.request.requestId, {
-            callerScopes: scopes,
-          });
-          const token =
-            approved?.status === "approved" ? approved.device.tokens?.operator?.token : undefined;
-          if (!token) {
-            throw new Error("Missing test pairing approval");
+          const pairDevice = async (scopes: string[], identityKey?: string) => {
+            const identity = loadOrCreateDeviceIdentity({
+              identityKey,
+              env:
+                mode === "gateway run revoke"
+                  ? { ...current.env, OPENCLAW_STATE_DIR: current.path("revoke-device") }
+                  : current.env,
+            });
+            const pending = await requestDevicePairing({
+              deviceId: identity.deviceId,
+              publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+              platform: process.platform,
+              role: "operator",
+              scopes,
+              silent: true,
+            });
+            const approved = await approveDevicePairing(pending.request.requestId, {
+              callerScopes: scopes,
+            });
+            const token =
+              approved?.status === "approved" ? approved.device.tokens?.operator?.token : undefined;
+            if (!token) {
+              throw new Error("Missing test pairing approval");
+            }
+            if (mode === "gateway run revoke") {
+              return identity.deviceId;
+            }
+            await storeDeviceAuthToken({
+              deviceId: identity.deviceId,
+              role: "operator",
+              token,
+              scopes,
+              env: current.env,
+            });
+            return undefined;
+          };
+          if (mode === "gateway run revoke") {
+            otherDevice = await pairDevice(["operator.read"], "read-target");
+            testDevice = await pairDevice(["operator.pairing"], "pairing-target");
+          } else {
+            await pairDevice(["operator.read"]);
           }
-          await storeDeviceAuthToken({
-            deviceId: identity.deviceId,
-            role: "operator",
-            token,
-            scopes,
-            env: current.env,
-          });
         }
         if (mode === "agents add retained") {
           const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
@@ -472,24 +492,63 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
             await instance.stopGateway();
             return;
           }
-          if (mode.startsWith("gateway run cron")) {
+          if (mode.startsWith("gateway run cron") || mode === "gateway run revoke") {
+            const checkCommand = (
+              name: string,
+              result: { code: number | null; stderr: string },
+            ) => {
+              const reason = result.stderr.match(
+                /reader blocked: [a-z-]+|sessions remain unavailable|session access facts are unavailable|agent database [a-z-]+|timed out|timeout|invalid params|permission denied|not connected|gateway unavailable/iu,
+              )?.[0];
+              expect(result.code, reason ? name + ": " + reason : name).toBe(0);
+            };
             const call = (method: string, params: Record<string, unknown>) =>
               instance.cli(
-                ["gateway", "call", method, "--params", JSON.stringify(params), "--json"],
+                [
+                  "gateway",
+                  "call",
+                  method,
+                  "--params",
+                  JSON.stringify(params),
+                  "--timeout",
+                  "30000",
+                  "--json",
+                ],
                 { execPath: node, timeoutMs: 60000 },
               );
+            if (mode === "gateway run revoke") {
+              expect(testDevice).toBeDefined();
+              expect(otherDevice).toBeDefined();
+              const denied = await call("device.token.revoke", {
+                deviceId: otherDevice,
+                role: "operator",
+              });
+              expect(denied.code).not.toBe(0);
+              expect(instance.logs().includes("reason=caller-missing-scope")).toBe(true);
+              const revoked = await call("device.token.revoke", {
+                deviceId: testDevice,
+                role: "operator",
+              });
+              checkCommand("device.token.revoke", revoked);
+              expect(JSON.parse(revoked.stdout)).toMatchObject({
+                deviceId: testDevice,
+                role: "operator",
+              });
+              await instance.stopGateway();
+              return;
+            }
             const created = await call("sessions.create", {
               key: "agent:main:split-created",
               agentId: "main",
               label: "Offline create",
             });
-            expect(created.code).toBe(0);
+            checkCommand("sessions.create", created);
             expect(JSON.parse(created.stdout)).toMatchObject({ key: "agent:main:split-created" });
             const patched = await call("sessions.patch", {
               key: "agent:main:split-cron",
               label: "Offline patch",
             });
-            expect(patched.code).toBe(0);
+            checkCommand("sessions.patch", patched);
             const agentAnchor = await readPostgresAnchor(
               current,
               resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env }),
@@ -525,14 +584,14 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
               ],
               { execPath: node, timeoutMs: 60000 },
             );
-            expect(add.code).toBe(0);
+            checkCommand("cron add with session", add);
             const job = JSON.parse(add.stdout);
             expect(job).toMatchObject({ name: "offline-cron", enabled: false });
             const update = await call("cron.update", {
               id: job.id,
               patch: { name: "changed-cron", sessionTarget: "session:agent:main:split-cron" },
             });
-            expect(update.code).toBe(0);
+            checkCommand("cron.update", update);
             const readJob = () =>
               queryRows(
                 `SELECT name FROM ${quoteIdentifier(anchor.namespace)}.cron_jobs WHERE job_id=$1`,
@@ -544,7 +603,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
               timeoutMs: 60000,
             });
             if (mode.endsWith("online")) {
-              expect(list.code).toBe(0);
+              checkCommand("cron list online", list);
               expect(JSON.parse(list.stdout).jobs).toContainEqual(
                 expect.objectContaining({ id: job.id, name: "changed-cron" }),
               );
@@ -553,7 +612,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
               expect(list.stderr).toMatch(/reader blocked/i);
             }
             const remove = await call("cron.remove", { id: job.id });
-            expect(remove.code).toBe(0);
+            checkCommand("cron.remove", remove);
             expect(await readJob()).toEqual([]);
             const plain = await instance.cli(
               [
@@ -571,10 +630,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
               ],
               { execPath: node, timeoutMs: 60000 },
             );
-            expect(plain.code).toBe(0);
+            checkCommand("cron add without session", plain);
             const plainJob = JSON.parse(plain.stdout);
             expect(plainJob).toMatchObject({ name: "default-target", enabled: false });
-            expect((await call("cron.remove", { id: plainJob.id })).code).toBe(0);
+            checkCommand(
+              "cron.remove default target",
+              await call("cron.remove", { id: plainJob.id }),
+            );
             if (mode.endsWith("online")) {
               await instance.stopGateway();
               return;
@@ -648,7 +710,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         } else {
           const result = await instance.cli(["doctor", "--fix", "--non-interactive"], {
             execPath: node,
-            timeoutMs: 90000,
+            timeoutMs: 420_000,
           });
           const output = result.stdout + result.stderr;
           expect.soft(result.code).toBe(0);

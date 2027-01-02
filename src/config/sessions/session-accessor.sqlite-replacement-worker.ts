@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
@@ -51,6 +52,41 @@ import {
 import { throwSessionWorkerOutcomeUnknown } from "./session-worker-receipt.js";
 
 type ReplacementDatabaseOptions = OpenClawAgentDatabaseOptions & { path: string };
+
+function sessionPlanWorker(worker: AgentDatabaseExecutionScope): AgentDatabaseExecutionScope {
+  return {
+    execute(command, options) {
+      const send = () => worker.execute(command, options);
+      switch (command.type) {
+        case "session.turn.prepare":
+        case "session.turn.commit":
+        case "session.turn.commitGroup":
+        case "session.entry.patch.prepare":
+        case "session.entry.patch.commit":
+        case "session.entries.replace":
+        case "session.lifecycle.deletePlan":
+        case "session.lifecycle.delete":
+          return withPostgresWriter(send);
+        default:
+          return send();
+      }
+    },
+  };
+}
+
+function sessionPlanExecution(
+  owner: OpenClawAgentDatabaseExecution,
+): OpenClawAgentDatabaseExecution {
+  return {
+    ...owner,
+    get fileIdentity() {
+      return owner.fileIdentity;
+    },
+    prepare: (source, signal) => withPostgresWriter(() => owner.prepare(source, signal)),
+    runExisting: (source, run, options) =>
+      owner.runExisting(source, (worker) => run(sessionPlanWorker(worker)), options),
+  };
+}
 
 export type SessionEntryWorkerPreparation = (
   execution: OpenClawAgentDatabaseExecution,
@@ -140,7 +176,8 @@ export async function withSessionEntryWorker<T>(
     if (!acquired.ok) {
       throw acquired.error;
     }
-    execution = acquired.value;
+    execution =
+      operationMode === "prepared-read" ? acquired.value : sessionPlanExecution(acquired.value);
   };
   let assertNativeCurrent: (() => void) | undefined;
   const context: SessionEntryCommitContext = {
@@ -193,7 +230,9 @@ export async function withSessionEntryWorker<T>(
     consume: () => Promise<Value>,
   ): Promise<Value> => {
     const read = <Read>(operation: (scope: AgentDatabaseExecutionScope) => Promise<Read>) =>
-      nativeWorker ? operation(nativeWorker) : execution.runExisting(source, operation);
+      withPostgresWriter(() =>
+        nativeWorker ? operation(nativeWorker) : execution.runExisting(source, operation),
+      );
     return withSessionEntryWriterReads(
       options,
       {

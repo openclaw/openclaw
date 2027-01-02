@@ -1,6 +1,7 @@
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { outboundDeliveryNotifications } from "../infra/delivery-queue-cache.js";
 import {
   captureDeliveryQueueStateContext,
@@ -173,15 +174,17 @@ export function scheduleGatewayPostReadyMaintenance(params: {
           const { runGatewayPostReadyStartupMaintenance } =
             await import("./server-startup-plugins.js");
           signal.throwIfAborted();
-          await runGatewayPostReadyStartupMaintenance({
-            getConfig: getRuntimeConfig,
-            getPluginRegistry: () => params.startupMaintenance.pluginRuntime.registry,
-            pluginMetadataSnapshot: params.startupMaintenance.pluginMetadataSnapshot,
-            databases: params.startupMaintenance.startupSessionDatabases,
-            startupTrace: params.startupMaintenance.startupTrace,
-            signal,
-            log: params.log,
-          });
+          await withPostgresStartup(() =>
+            runGatewayPostReadyStartupMaintenance({
+              getConfig: getRuntimeConfig,
+              getPluginRegistry: () => params.startupMaintenance.pluginRuntime.registry,
+              pluginMetadataSnapshot: params.startupMaintenance.pluginMetadataSnapshot,
+              databases: params.startupMaintenance.startupSessionDatabases,
+              startupTrace: params.startupMaintenance.startupTrace,
+              signal,
+              log: params.log,
+            }),
+          );
         },
       );
     },
@@ -207,7 +210,7 @@ export function scheduleGatewayPostReadyMaintenance(params: {
               params.startupMaintenance.startupSessionDatabases,
             );
             if (!params.isClosing()) {
-              const maintenance = await params.startMaintenance();
+              const maintenance = await withPostgresStartup(params.startMaintenance);
               if (params.isClosing()) {
                 await clearGatewayMaintenanceHandles(maintenance);
               } else if (maintenance) {

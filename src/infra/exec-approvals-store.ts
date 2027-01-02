@@ -35,6 +35,10 @@ import {
 } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
+import {
+  isPostgresWriterOperation,
+  withPostgresWriter,
+} from "./database-engine/writer-operation.js";
 import type { ExecAuthorizationWorkerOperations } from "./exec-approvals-authorization.worker-contract.js";
 import {
   createFailClosedExecApprovalsFallback,
@@ -114,6 +118,8 @@ async function readPreparedExecApprovals(
     return freezeTrustedJsonSnapshot(snapshotFromReadReply(reply, context.environment));
   };
   if (
+    (isPostgresWriterOperation() &&
+      context.databaseEngineSelection?.postgres?.reader !== undefined) ||
     isArtifactPreservingStateRead() ||
     getOpenClawDatabaseMaintenanceScope() ||
     getActiveOpenClawStateDatabaseReadSnapshot(options)
@@ -194,7 +200,9 @@ function failClosedExecApprovals(error: unknown): ExecApprovalsFile {
 
 export async function loadCurrentExecApprovalsPolicy(): Promise<ExecApprovalsFile> {
   try {
-    const { file } = await readPreparedExecApprovals(captureOpenClawStateReadWorkerContext());
+    const { file } = await withPostgresWriter(() =>
+      readPreparedExecApprovals(captureOpenClawStateReadWorkerContext()),
+    );
     return file.socket ? stripExecApprovalsSocketCredentials(file) : file;
   } catch (error) {
     return failClosedExecApprovals(error);

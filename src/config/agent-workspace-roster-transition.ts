@@ -5,6 +5,7 @@ import {
   resolveEffectiveAgentDir,
   toAgentEntriesRecord,
 } from "../agents/agent-scope-config.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveSessionStorePathCore } from "./sessions/paths.js";
@@ -12,7 +13,10 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 
 export class AgentDeletionTargetsPendingError extends Error {}
 
-export async function assertAgentDeletionTargetsUnchanged(
+export const assertAgentDeletionTargetsUnchanged =
+  postgresWriterOperation(checkAgentDeletionTargets);
+
+async function checkAgentDeletionTargets(
   sourceConfig: OpenClawConfig,
   targetConfig: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,

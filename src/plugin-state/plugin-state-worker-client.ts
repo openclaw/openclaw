@@ -168,7 +168,11 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       typedCommand.input.writeStores.length === 0;
     const unfilteredKeyRange =
       typedCommand.type === "pluginState.entriesInKeyRange" && !typedCommand.input.valueFilter;
+    const splitState =
+      context.databaseEngineSelection?.effectiveEngines.state === "postgres" &&
+      context.databaseEngineSelection.postgres?.reader !== undefined;
     if (
+      !splitState &&
       !currentEntries &&
       !isArtifactPreservingStateRead("shared", databasePath) &&
       (readOperation ||

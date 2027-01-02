@@ -14,6 +14,8 @@ import {
   describeReplicaLag,
   postgresReaderBlocked,
   assertReaderSource,
+  pendingWriterCheck,
+  readerCaughtUp,
   publishWriterReceipt,
   requiredReplayPosition,
   failedReceiptCount,
@@ -34,6 +36,32 @@ const writer = {
 const sample = { ...writer, read_only: "on", replica: 1, lag_ms: 50 };
 
 describe("PostgreSQL reader diagnostics", () => {
+  it("blocks an over-bound replica immediately even after replay and admits the next healthy read", () => {
+    const current = { ...sample, position: "50" };
+    expect(() => readerCaughtUp({ ...sample, position: "49" }, 50n, Infinity, 49)).toThrow(
+      /reader blocked: lag-exceeded/,
+    );
+    expect(readerCaughtUp({ ...sample, position: "49" }, 50n, Infinity, 50)).toBe(false);
+    expect(readerCaughtUp(current, 50n, Infinity, 50)).toBe(true);
+    expect(() => readerCaughtUp(current, 50n, Infinity, 49)).toThrow(
+      /reader blocked: lag-exceeded/,
+    );
+    expect(() => readerCaughtUp(current, 0n, Infinity, 49)).toThrow(/reader blocked: lag-exceeded/);
+    expect(readerCaughtUp({ ...current, lag_ms: 0 }, 50n, Infinity, 49)).toBe(true);
+  });
+
+  it("confirms ambiguous commit age once after an idle physical primary resumes", () => {
+    const first = { ...sample, position: "49", lag_ms: 100105 };
+    expect(readerCaughtUp(first, 50n, Infinity, 60_000, true)).toBe(false);
+    expect(() => readerCaughtUp(first, 50n, Infinity, 60_000, false)).toThrow(/lag-exceeded/);
+    expect(
+      readerCaughtUp({ ...first, position: "50", lag_ms: 0 }, 50n, Infinity, 60_000, false),
+    ).toBe(true);
+    expect(() => readerCaughtUp(first, 50n, performance.now(), 60_000, true)).toThrow(
+      /lag-exceeded/,
+    );
+  });
+
   it("reports lag without changing the destination", () => {
     expect(assessPostgresReader(writer, sample, 50)).toMatchObject({
       routing: "reader",
@@ -157,6 +185,29 @@ describe("PostgreSQL reader diagnostics", () => {
     expect(() => assertReaderSource({ ...sample, timeline: 2, position: "50" }, writer)).toThrow(
       /wrong-store/,
     );
+  });
+
+  it("recovers a missing backend PID on a later sample without masking a live backend", () => {
+    const previous = postgresPoolState.endpoints;
+    postgresPoolState.endpoints = {
+      services: [],
+      allocation: new SharedArrayBuffer(4),
+      replayPosition: new SharedArrayBuffer(8 * BigUint64Array.BYTES_PER_ELEMENT),
+    };
+    try {
+      markReceiptFailure(0);
+      expect(requiredReplayPosition).toThrow(/replay-pending/);
+      const missing = failedReceiptCount();
+      expect(pendingWriterCheck(missing)).toBeUndefined();
+      markReceiptFailure(29);
+      publishWriterReceipt(writer, missing);
+      expect(requiredReplayPosition).toThrow(/replay-pending/);
+      expect(pendingWriterCheck(failedReceiptCount())).toContain("pid IN (29)");
+      publishWriterReceipt({ ...writer, position: "17" }, failedReceiptCount());
+      expect(requiredReplayPosition()).toBe(17n);
+    } finally {
+      postgresPoolState.endpoints = previous;
+    }
   });
 
   it("does not let an earlier WAL sample clear a later failed write receipt", () => {

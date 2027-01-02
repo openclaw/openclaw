@@ -27,6 +27,7 @@ it.skipIf(!connection || typeof streamingReader !== "string").each(["setup", "re
       throw new Error("Missing PostgreSQL query implementation");
     }
     let delayed = 0;
+    let setupDelaySeconds: number | undefined;
     using interceptor = vi.spyOn(Client.prototype, "query").mockImplementation(function (
       this: Client,
       ...args: Parameters<Client["query"]>
@@ -43,7 +44,11 @@ it.skipIf(!connection || typeof streamingReader !== "string").each(["setup", "re
           (request.text.includes("openclaw:reader:maintenance") ||
             request.text.includes("AS aurora"))
         ) {
-          request.text += ", pg_catalog.pg_sleep(0.25)";
+          if (!("query_timeout" in request) || typeof request.query_timeout !== "number") {
+            throw new Error("Reader setup did not receive the remaining admission budget");
+          }
+          setupDelaySeconds ??= request.query_timeout / 1600;
+          request.text += `, pg_catalog.pg_sleep(${setupDelaySeconds})`;
           delayed++;
         } else if (stage === "replay" && delayed === 0 && request.text.endsWith("AS status")) {
           request.text += " CROSS JOIN pg_catalog.pg_sleep(0.75)";
@@ -58,7 +63,7 @@ it.skipIf(!connection || typeof streamingReader !== "string").each(["setup", "re
         postgres: {
           connection,
           readConnection: streamingReader,
-          readTimeoutMs: stage === "setup" ? 400 : 1500,
+          readTimeoutMs: 10_000,
         },
       },
     };
@@ -68,7 +73,7 @@ it.skipIf(!connection || typeof streamingReader !== "string").each(["setup", "re
     );
     const operation = withDatabasePortConnection(config, read, undefined, {
       readOnly: true,
-      query_timeout: stage === "setup" ? 3000 : 500,
+      query_timeout: stage === "setup" ? 20_000 : 500,
     });
     if (stage === "setup") {
       await expect(operation).rejects.toThrow(/reader/i);

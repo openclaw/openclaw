@@ -16,10 +16,13 @@ import type {
 } from "../config/sessions/session-entry-current.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../infra/database-engine/mixed-agent.conformance.test-support.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import { runEngineStoreOperation } from "../infra/database-engine/worker-store.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { PostgresSyncConnection } from "../infra/postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
@@ -168,6 +171,43 @@ it.for([false, true])(
     expect(await store.lookup("key")).toBe("after-inspection");
   },
 );
+
+it("dispatches a writer-grouped lookup past the warm plugin-state view", async ({ state }) => {
+  const store = openStore<string>("routing-fixture", "inventory", { env: state.env });
+  await store.register("key", "resident");
+  expect(await store.lookup("key")).toBe("resident");
+  using dispatch = vi
+    .spyOn(stateReader, "executeExistingOpenClawStateRead")
+    .mockRejectedValue(new Error("synthetic writer dispatch"));
+  using writerDispatch = vi
+    .spyOn(stateWriter, "runOpenClawStateWorkerOperation")
+    .mockRejectedValue(new Error("unexpected namespace load"));
+  const selection = {
+    effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+    postgres: {
+      connection: "writer-fixture",
+      schemaPrefix: "fixture",
+      reader: { connection: "reader-fixture", timeoutMs: 1, maxLagMs: 0 },
+    },
+  };
+  await withDatabaseEngineSelection(selection, async () => {
+    await expect(
+      runEngineStoreOperation({ intent: "write", run: () => store.lookup("key") }),
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: "synthetic writer dispatch" }),
+    });
+    expect(writerDispatch).not.toHaveBeenCalled();
+    expect(dispatch.mock.calls.at(-1)?.[2]?.context?.databaseEngineSelection?.writerOperation).toBe(
+      true,
+    );
+    await expect(store.lookup("key")).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: "synthetic writer dispatch" }),
+    });
+    expect(
+      dispatch.mock.calls.at(-1)?.[2]?.context?.databaseEngineSelection?.writerOperation,
+    ).toBeUndefined();
+  });
+});
 
 it("checks cross-namespace leases in the write transaction", async ({ state }) => {
   const options = { namespace: "journal", maxEntries: 10, env: state.env };

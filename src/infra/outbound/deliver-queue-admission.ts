@@ -1,5 +1,6 @@
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { withPostgresWriter } from "../database-engine/writer-operation.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { throwSqliteLifecycleErrors } from "../sqlite-lifecycle-errors.js";
@@ -15,6 +16,7 @@ import { cancelDeliveryQueueMediaRetention } from "./delivery-queue-media-stagin
 import { projectQueuedDeliveryOptions } from "./delivery-queue-projection.js";
 import {
   loadPendingDelivery,
+  findDeliveryIntentOwner,
   type QueuedDelivery,
   enqueueDelivery,
   enqueueDeliveryOnce,
@@ -28,6 +30,14 @@ import {
   type PreparedOutboundBatch,
 } from "./prepared-batch.js";
 import { normalizeOutboundReplyFacts } from "./reply-policy.js";
+
+export function loadPendingDeliveryForSend(...args: Parameters<typeof loadPendingDelivery>) {
+  return withPostgresWriter(() => loadPendingDelivery(...args));
+}
+
+export function findDeliveryOwnerForSend(...args: Parameters<typeof findDeliveryIntentOwner>) {
+  return withPostgresWriter(() => findDeliveryIntentOwner(...args));
+}
 
 export function restoreQueuedDeliveryCustody(
   params: InternalDeliverOutboundPayloadsParams,
@@ -94,7 +104,7 @@ export async function stageAndEnqueueOutboundDelivery(
     params.renderedBatchPlan ?? createRenderedMessageBatchPlan(acceptedPayloads);
 
   if (params.deliveryIntentId && params.reusePendingDeliveryIntent) {
-    const existing = await loadPendingDelivery(
+    const existing = await loadPendingDeliveryForSend(
       params.deliveryIntentId,
       stateDir,
       params.deliveryQueueStateContext,

@@ -340,7 +340,10 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
     generatedName = row?.generated_name ?? null;
     backendPid = row?.backend_pid;
-    if (data.requireWritable && backendPid) {
+    if (data.requireWritable) {
+      if (!backendPid) {
+        throw new PostgresWriterAdmissionError("Cannot identify the PostgreSQL writer backend");
+      }
       Atomics.store(control, 2, backendPid);
     }
     schema = namespace;

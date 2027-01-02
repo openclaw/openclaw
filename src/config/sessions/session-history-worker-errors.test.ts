@@ -6,9 +6,20 @@ import { serialize } from "node:v8";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readChatHistoryDelta } from "../../gateway/server-methods/chat-history-delta.js";
 import { decodeAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
+import {
+  captureDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
+import { createSqliteFamilyEngines } from "../../infra/database-engine/selection-fixture.test-support.js";
+import {
+  isPostgresWriterOperation,
+  withIndependentPostgresRead,
+  withPostgresWriter,
+} from "../../infra/database-engine/writer-operation.js";
 import * as sqliteAdmission from "../../infra/sqlite-database-admission.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
 import { SessionMetadataUnavailableError } from "../../state/session-metadata-unavailable-error.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import * as sqliteScope from "./session-accessor.sqlite-scope.js";
@@ -16,6 +27,8 @@ import {
   canonicalSessionKeyMigrationRequiredError,
   SessionCanonicalKeyMigrationRequiredError,
 } from "./session-canonical-row.js";
+import * as cold from "./session-cold-storage-read.worker.js";
+import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { readSessionHistoryPageInWorker } from "./session-history-worker-runtime.js";
 import {
   historyLane,
@@ -24,6 +37,7 @@ import {
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import { withHistoryDatabase } from "./session-transcript-worker-scopes.js";
 
 const closeCapabilities = vi.hoisted(() => ({ explicitSqliteCloseReleasesNativeResources: true }));
 vi.mock("../../infra/bun-sqlite-library.js", async (importOriginal) => ({
@@ -106,13 +120,17 @@ function installWorkerTransport() {
     const posted = createDeferredCore<unknown>();
     observed.post.mockImplementation(posted.resolve);
     assert(observed.receive);
-    observed.receive({
-      input: request,
-      taskId: 7,
-      interactive: Boolean(options.onRequest),
-      nativeSections: new SharedArrayBuffer(4),
-      taskContext: { deletedAgentDatabaseFences: [] },
-    });
+    const receive = observed.receive;
+    const databaseEngineSelection = captureDatabaseEngineSelection();
+    withIndependentPostgresRead(() =>
+      receive({
+        input: request,
+        taskId: 7,
+        interactive: Boolean(options.onRequest),
+        nativeSections: new SharedArrayBuffer(4),
+        taskContext: { deletedAgentDatabaseFences: [], databaseEngineSelection },
+      }),
+    );
     const reply = await posted.promise;
     assert(reply && typeof reply === "object" && "status" in reply);
     if (reply.status === "failed") {
@@ -144,6 +162,63 @@ afterEach(async () => {
   vi.restoreAllMocks();
   clearRuntimeConfigSnapshot();
   expect(observed.nativeWorker).not.toHaveBeenCalled();
+});
+
+const splitSelection = {
+  effectiveEngines: createSqliteFamilyEngines({ agent: "postgres" }),
+  postgres: {
+    connection: "unused",
+    schemaPrefix: "fixture",
+    reader: { connection: "offline", maxLagMs: 1000, timeoutMs: 1000 },
+  },
+};
+
+it("reports one database eviction only after neither endpoint retains its handle", async () => {
+  const { database } = input();
+  using opened = vi.spyOn(OpenClawAgentDatabaseReadOnlyScope.prototype, "run");
+  const read = (keep: boolean) =>
+    withHistoryDatabase(database, "cold-metadata", () => {
+      Object.defineProperty(opened.mock.contexts.at(-1)!, "hasRetainedConnection", {
+        configurable: true,
+        value: keep,
+      });
+      return "read";
+    });
+  await withDatabaseEngineSelection(splitSelection, async () => {
+    expect(await read(true)).toEqual({ ok: true, value: "read" });
+    expect(await withPostgresWriter(() => read(false))).toEqual({ ok: true, value: "read" });
+    expect(await read(false)).toEqual({ ok: true, value: "read", closedHistoryDatabase: database });
+  });
+});
+
+it("restores from writer-owned cold metadata but blocks a passive read on the same worker", async () => {
+  useAdmittedHistoryReader();
+  installWorkerTransport();
+  const { database, scope } = input();
+  const sessionId = "cold-routing";
+  using opened = vi.spyOn(OpenClawAgentDatabaseReadOnlyScope.prototype, "run");
+  const handles = new Map<OpenClawAgentDatabaseReadOnlyScope, boolean>();
+  using metadata = vi.spyOn(cold, "readSessionColdMetadataInWorker").mockImplementation(() => {
+    const handle = opened.mock.contexts.at(-1);
+    assert(handle instanceof OpenClawAgentDatabaseReadOnlyScope);
+    const writer = handles.get(handle) ?? isPostgresWriterOperation();
+    handles.set(handle, writer);
+    if (!writer) {
+      throw new Error("fixture reader offline");
+    }
+    return { kind: "cold-metadata", archive: undefined };
+  });
+  await withDatabaseEngineSelection(splitSelection, () =>
+    withSessionHistoryWorkerDatabase(database, async (owner) => {
+      const readMetadata = () => owner.readColdMetadata({ sessionId, env: {} });
+      await restoreSessionColdTranscript({ ...scope, sessionId }, undefined, {
+        target: { ...scope, path: database.path, sessionId },
+        readMetadata,
+      });
+      await expect(readMetadata()).rejects.toThrow("fixture reader offline");
+    }),
+  );
+  expect(metadata).toHaveBeenCalledTimes(2);
 });
 
 function failingVisibilityDelta(resetFirst: boolean) {

@@ -12,6 +12,10 @@ import type {
   WorkboardWriteAuthority,
 } from "./persistence-types.js";
 
+export function readForWorkboardMutation<T>(run: () => Promise<T>) {
+  return runEngineStoreOperation({ intent: "write", run });
+}
+
 export class WorkboardStoreRuntime {
   protected boardList: Promise<{ boards: WorkboardBoardSummary[] }> | undefined;
   protected readonly cardLists = new Map<

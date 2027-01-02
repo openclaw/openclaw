@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import { prepareSessionSystemTurnAuthority } from "../../gateway/session-sharing-authorization-async.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -163,14 +164,16 @@ export async function prepareReplySystemPrincipalAuthority(params: {
   if (!context || !sessionKey) {
     return undefined;
   }
-  const principal = await prepareSessionSystemTurnAuthority({
-    context,
-    agentId: followupRun.run.agentId,
-    sessionKey,
-    sessionId: params.sessionId,
-    storePath: params.storePath,
-    assertCurrent: params.assertCurrent,
-  });
+  const principal = await withPostgresWriter(() =>
+    prepareSessionSystemTurnAuthority({
+      context,
+      agentId: followupRun.run.agentId,
+      sessionKey,
+      sessionId: params.sessionId,
+      storePath: params.storePath,
+      assertCurrent: params.assertCurrent,
+    }),
+  );
   if (principal) {
     const { authority } = principal;
     const run = followupRun.run;
@@ -238,15 +241,17 @@ export async function prepareReplyCommandOwnerAuthority(params: {
       !run.internalEventExecution &&
       !run.sessionEventOrigin)
   ) {
-    const owner = await prepareCommandOwnerAuthority(
-      config,
-      nativeOwner ??
-        ownerReference ?? {
-          channel: origin?.messageProvider ?? undefined,
-          accountId: origin?.accountId ?? undefined,
-          senderId: origin?.senderId ?? undefined,
-          senderE164: origin?.senderE164 ?? undefined,
-        },
+    const owner = await withPostgresWriter(() =>
+      prepareCommandOwnerAuthority(
+        config,
+        nativeOwner ??
+          ownerReference ?? {
+            channel: origin?.messageProvider ?? undefined,
+            accountId: origin?.accountId ?? undefined,
+            senderId: origin?.senderId ?? undefined,
+            senderE164: origin?.senderE164 ?? undefined,
+          },
+      ),
     );
     params.assertCurrent();
     const senderIsOwner = owner.isCurrent(config);

@@ -3,6 +3,7 @@ import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
 } from "../../state/openclaw-state-worker-error.js";
+import { withPostgresWriter } from "../database-engine/writer-operation.js";
 import {
   emptyOutboundDeliveryQueueAdmission,
   notifyOutboundDeliveryEnqueued,
@@ -463,27 +464,31 @@ export async function failChatDeliveries(
     path: captured.workerContext.admission.databasePath,
     env: captured.workerContext.environment,
   };
-  const idsReply = await executeExistingOpenClawStateRead(
-    readLocation,
-    {
-      type: "deliveryQueue.pendingSessionIds",
-      sessionGeneration: { agentId: chat.agentId, sessionKey: chat.sessionKey },
-    },
-    { context: captured.workerContext, current: true },
+  const idsReply = await withPostgresWriter(() =>
+    executeExistingOpenClawStateRead(
+      readLocation,
+      {
+        type: "deliveryQueue.pendingSessionIds",
+        sessionGeneration: { agentId: chat.agentId, sessionKey: chat.sessionKey },
+      },
+      { context: captured.workerContext, current: true },
+    ),
   );
   if (!idsReply || idsReply.type !== "deliveryQueue.pendingSessionIds") {
     return;
   }
   const pageSize = 8;
   for (let offset = 0; offset < idsReply.ids.length; offset += pageSize) {
-    const pageReply = await executeExistingOpenClawStateRead(
-      readLocation,
-      {
-        type: "deliveryQueue.pendingSessionEntries",
-        sessionGeneration: { agentId: chat.agentId, sessionKey: chat.sessionKey },
-        ids: idsReply.ids.slice(offset, offset + pageSize).map(({ id }) => id),
-      },
-      { context: captured.workerContext, current: true },
+    const pageReply = await withPostgresWriter(() =>
+      executeExistingOpenClawStateRead(
+        readLocation,
+        {
+          type: "deliveryQueue.pendingSessionEntries",
+          sessionGeneration: { agentId: chat.agentId, sessionKey: chat.sessionKey },
+          ids: idsReply.ids.slice(offset, offset + pageSize).map(({ id }) => id),
+        },
+        { context: captured.workerContext, current: true },
+      ),
     );
     if (!pageReply || pageReply.type !== "deliveryQueue.pendingSessionEntries") {
       continue;
@@ -508,7 +513,7 @@ export async function moveToFailed(
   context?: DeliveryQueueStateContext,
 ): Promise<string[]> {
   const stateDir = context?.stateDir ?? requestedStateDir;
-  const entry = await loadPendingDelivery(id, stateDir, context);
+  const entry = await withPostgresWriter(() => loadPendingDelivery(id, stateDir, context));
   if (!entry) {
     throw new Error(`No pending outbound delivery queue entry ${id}`);
   }

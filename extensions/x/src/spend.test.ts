@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import * as engine from "openclaw/plugin-sdk/database-engine-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveXCostLimits, type XCostLimits } from "./cost-limits.js";
@@ -16,13 +18,21 @@ function fixture(config: Partial<XCostLimits> = {}) {
   const limits = resolveXCostLimits(config);
   const spend = openXSpend(runtime, "default", () => limits);
   const store = openKeyedStore<number>({ namespace: "x.spend" });
-  function replaceStore(beforeWrite: WriteHook) {
+  function replaceStore(beforeWrite: WriteHook, beforeRead?: () => void | Promise<void>) {
     const replacement = {
       ...state,
       openKeyedStore<T>(options: Parameters<typeof openKeyedStore>[0]): PluginStateKeyedStore<T> {
         const original = openKeyedStore<T>(options);
         return {
           ...original,
+          async lookup(key) {
+            await beforeRead?.();
+            return original.lookup(key);
+          },
+          async entries() {
+            await beforeRead?.();
+            return original.entries();
+          },
           async register(key, value, params) {
             await beforeWrite("register", key);
             await original.register(key, value, params);
@@ -59,6 +69,157 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("X spend", () => {
+  it("retains an incurred charge when inventory is already unavailable", async () => {
+    const test = fixture({ dailyUsd: 1 });
+    let offline = true;
+    const spend = test.replaceStore(
+      () => {},
+      () => {
+        if (offline) {
+          throw new Error("inventory unavailable");
+        }
+      },
+    );
+    await expect(spend.charge(600_000)).rejects.toThrow("inventory unavailable");
+    await expect(spend.reserve(1)).rejects.toThrow("inventory unavailable");
+    offline = false;
+    expect(await spend.status()).toMatchObject({ dayUsd: 0.6, cycleUsd: 0.6 });
+    await expect(spend.reserve(500_000)).rejects.toBeInstanceOf(XBudgetExceededError);
+    expect(await spend.status()).toMatchObject({ dayUsd: 0.6, cycleUsd: 0.6 });
+  });
+
+  it("defers unrelated reservation recovery until the next accounting admission", async () => {
+    const test = fixture();
+    const previous = "default:pending:2026-10-19:2026-10-01:previous";
+    await test.store.register(previous, 200_000);
+    const spend = test.replaceStore((operation, key) => {
+      if (operation === "delete" && key === previous) {
+        throw new Error("unrelated recovery write");
+      }
+    });
+    await expect(spend.charge(300_000)).resolves.toBeUndefined();
+    expect(await test.store.lookup(previous)).toBe(200_000);
+    expect(await spend.status()).toMatchObject({ dayUsd: 0.5, cycleUsd: 0.5 });
+    const recovered = test.reopen();
+    await (await recovered.reserve(1)).settle(0);
+    expect(await test.store.lookup(previous)).toBeUndefined();
+    expect(await recovered.status()).toMatchObject({ dayUsd: 0.5, cycleUsd: 0.5 });
+  });
+
+  it("does not reject a durable charge when only notice refresh loses inventory", async () => {
+    const test = fixture();
+    let unavailable = false;
+    const spend = test.replaceStore(
+      (operation) => {
+        unavailable = operation === "delete";
+      },
+      () => {
+        if (unavailable) {
+          throw new Error("inventory unavailable");
+        }
+      },
+    );
+    await expect(spend.charge(300_000)).resolves.toBeUndefined();
+    unavailable = false;
+    expect(await spend.status()).toMatchObject({ dayUsd: 0.3, cycleUsd: 0.3 });
+  });
+
+  it("retains both actual amounts before retrying earlier unavailable settlements", async () => {
+    const test = fixture({ dailyUsd: 1 });
+    const first = await test.spend.reserve(400_000);
+    const second = await test.spend.reserve(500_000);
+    let offline = true;
+    const spend = test.replaceStore(
+      () => {},
+      () => {
+        if (offline) {
+          throw new Error("inventory offline");
+        }
+      },
+    );
+    await expect(first.settle(100_000)).rejects.toThrow("inventory unavailable");
+    await expect(second.settle(200_000)).rejects.toThrow("inventory unavailable");
+    await expect(spend.reserve(1)).rejects.toThrow("inventory unavailable");
+    offline = false;
+    const next = await spend.reserve(700_000);
+    await next.settle(0);
+    expect(await spend.status()).toMatchObject({ dayUsd: 0.3, cycleUsd: 0.3 });
+    expect((await test.store.entries()).some(({ key }) => key.includes(":pending:"))).toBe(false);
+  });
+
+  it("projects cold reservations and cycle totals without requesting a writer or changing the ledger", async () => {
+    const test = fixture();
+    await test.store.register("default:pending:2026-10-19:2026-10-01:interrupted", 200_000);
+    await test.store.register("default:day:2026-10-19", 300_000);
+    const before = await test.store.entries();
+    using route = vi.spyOn(engine, "runEngineStoreOperation");
+    const mutations = vi.fn();
+    const spend = test.replaceStore(mutations);
+    expect(await spend.status()).toMatchObject({ dayUsd: 0.5, cycleUsd: 0.5 });
+    expect(route).not.toHaveBeenCalled();
+    expect(mutations).not.toHaveBeenCalled();
+    expect(await test.store.entries()).toEqual(before);
+  });
+
+  it("retains settlement during a writer inventory outage and keeps display reads independent", async () => {
+    const writer = new AsyncLocalStorage<boolean>();
+    const group = engine.runEngineStoreOperation;
+    using route = vi
+      .spyOn(engine, "runEngineStoreOperation")
+      .mockImplementation((...args) =>
+        args.length === 1 ? writer.run(true, () => group(...args)) : group(...args),
+      );
+    const test = fixture({ dailyUsd: 1 });
+    const reservation = await test.spend.reserve(400_000);
+    let writerOffline = true;
+    let readerOffline = false;
+    const spend = test.replaceStore(
+      () => {},
+      () => {
+        if (writer.getStore() ? writerOffline : readerOffline) {
+          throw new Error("inventory offline");
+        }
+      },
+    );
+    await expect(reservation.settle(300_000)).rejects.toThrow("inventory unavailable");
+    await expect(spend.reserve(1)).rejects.toThrow("inventory unavailable");
+    writerOffline = false;
+    readerOffline = true;
+    await expect(spend.reserve(800_000)).rejects.toBeInstanceOf(XBudgetExceededError);
+    await expect(spend.status()).rejects.toThrow("inventory unavailable");
+    await (await spend.reserve(200_000)).settle(200_000);
+    readerOffline = false;
+    expect(await spend.status()).toMatchObject({ dayUsd: 0.5, cycleUsd: 0.5 });
+    expect(route).toHaveBeenCalled();
+  });
+
+  it("retries a failed inventory read without losing committed spend or admitting unknown spend", async () => {
+    const test = fixture({ dailyUsd: 1 });
+    await (await test.spend.reserve(700_000)).settle(700_000);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let offline = true;
+    const spend = test.replaceStore(
+      () => {},
+      async () => {
+        if (offline) {
+          entered.resolve();
+          await release.promise;
+          throw new Error("inventory unavailable");
+        }
+      },
+    );
+    const blocked = spend.reserve(100_000);
+    await entered.promise;
+    expect((await test.store.entries()).some(({ key }) => key.includes(":pending:"))).toBe(false);
+    release.resolve();
+    await expect(blocked).rejects.toThrow();
+    offline = false;
+    await expect(spend.reserve(400_000)).rejects.toBeInstanceOf(XBudgetExceededError);
+    await (await spend.reserve(200_000)).settle(200_000);
+    expect(await spend.status()).toMatchObject({ dayUsd: 0.9, cycleUsd: 0.9 });
+  });
+
   it.each([
     [1, 10, "daily", false],
     [10, 1, "billing-cycle", false],

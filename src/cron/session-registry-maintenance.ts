@@ -3,6 +3,10 @@ import { getRuntimeConfig } from "../config/config.js";
 import { runSessionRegistryMaintenanceForStore } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
+import {
+  isPostgresWriterOperation,
+  withPostgresStartup,
+} from "../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -220,6 +224,9 @@ export async function runSessionRegistryMaintenance(params: {
   cronStorePath: string;
   assertCurrent?: () => void;
 }): Promise<SessionRegistryMaintenanceSummary> {
+  if (params.apply && !isPostgresWriterOperation()) {
+    return await withPostgresStartup(() => runSessionRegistryMaintenance(params));
+  }
   params.assertCurrent?.();
   const cfg = getRuntimeConfig();
   const runningCronJobs = await readRunningCronJobIds(params.cronStorePath);

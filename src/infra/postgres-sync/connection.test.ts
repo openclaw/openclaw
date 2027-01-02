@@ -341,6 +341,7 @@ it("waits past the deadline only while the bridge extends it for the current req
 it.each([
   [70, "connect", /wrong-instance/],
   [69, "connect", /unreachable/],
+  [69, "bridge-timeout", /wrong-instance/],
   [69, "identity", /wrong-instance/],
 ] as const)("classifies an unmatched snapshot at %d ms during %s", (elapsed, phase, reason) => {
   const fixture = transportFixture("normal");
@@ -356,6 +357,11 @@ it.each([
     .mockReturnValueOnce(fixture.bridge)
     .mockImplementation(() => {
       fixture.elapse(elapsed);
+      if (phase === "bridge-timeout") {
+        throw Object.assign(new Error("PostgreSQL reader request timed out"), {
+          code: "ETIMEDOUT",
+        });
+      }
       const { port1, port2 } = new MessageChannel();
       const service = new Int32Array(new SharedArrayBuffer(8));
       const control = new Int32Array(new SharedArrayBuffer(8));
@@ -741,6 +747,37 @@ it("retains unknown-write handling for a lost raw batch after a read-only BEGIN"
   );
   expect(readToken(fixture.db.anchor, "entry")).not.toBe(before);
 });
+
+it.each([
+  ["ECONNRESET", 2],
+  ["08006", 2],
+  ["28P01", 1],
+  ["25006", 1],
+] as const)(
+  "bounds reader admission retries for %s within the original deadline",
+  (code, attempts) => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const connect = vi.spyOn(bridgePrestart, "createPostgresBridge").mockImplementation(() => {
+      now += 40;
+      throw Object.assign(new Error("connection refused"), { code });
+    });
+    const anchor = harness.nativeDatabase();
+    expect(() =>
+      withEngineStoreAdmission(() =>
+        PostgresSyncConnection.openReader(
+          { connection: "postgresql://reader.example.test/db", maxLagMs: 50, timeoutMs: 100 },
+          "fixture",
+          anchor,
+          "fixture",
+          "postgresql://writer.example.test/db",
+        ),
+      ),
+    ).toThrow(/reader blocked/);
+    expect(connect).toHaveBeenCalledTimes(attempts);
+    expect(connect.mock.calls.at(-1)?.[0].readerTimeoutMs).toBe(attempts === 2 ? 60 : 100);
+  },
+);
 
 it("blocks independent readers when a split writer loses its COMMIT reply", () => {
   const previous = postgresPoolState.endpoints;

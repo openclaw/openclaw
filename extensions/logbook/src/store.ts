@@ -209,7 +209,10 @@ export class LogbookStore {
     const { buffer } = input;
     return this.frameIo.run(async () => {
       const contentHash = createHash("sha256").update(buffer).digest("hex");
-      const previous = await this.executeWorker("lastFrame", undefined);
+      const previous = await runEngineStoreOperation({
+        intent: "write",
+        run: () => this.executeWorker("lastFrame", undefined),
+      });
       const filePath = this.frameFilePath(input.day, input.capturedAtMs);
       await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
       await writeFile(filePath, buffer, { mode: 0o600 });

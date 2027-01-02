@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { isPostgresWriterOperation } from "../database-engine/writer-operation.js";
 import {
   restoreQueuedDeliveryCustody,
   stageAndEnqueueOutboundDelivery,
@@ -143,6 +144,23 @@ describe("stageAndEnqueueOutboundDelivery", () => {
       expect(queued?.[2]).toBe(snapshot);
     },
   );
+  it("reuses the writer's pending intent without staging another delivery", async () => {
+    storage.loadPendingDelivery.mockImplementationOnce(async () => {
+      if (!isPostgresWriterOperation()) {
+        throw new Error("standby unavailable");
+      }
+      return { id: "original-intent" };
+    });
+    await expect(
+      enqueue(undefined, {
+        queuePolicy: "required",
+        deliveryIntentId: "original-intent",
+        reusePendingDeliveryIntent: true,
+      }),
+    ).resolves.toEqual({ id: "original-intent", created: false });
+    expect(spool.stageQueuePayloadMedia).not.toHaveBeenCalled();
+    expect(storage.enqueueDeliveryOnce).not.toHaveBeenCalled();
+  });
   it("preserves admission and independent media cleanup failures", async () => {
     const original = new Error("enqueue failed before publication");
     const cancel = new Error("stage cancellation failed");

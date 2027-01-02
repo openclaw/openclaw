@@ -10,6 +10,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import {
   unregisterSessionBindingAdapter,
   type ConversationRef,
@@ -208,6 +209,9 @@ it.each([
     return release.promise;
   };
   const read = async (ref: ConversationRef) => {
+    if (pending && entrypoint === "getReply" && !isPostgresWriterOperation()) {
+      throw new Error("standby unavailable during route admission");
+    }
     if (pending && !duringTouch && (!childChange || ref.conversationId === "room")) {
       await pause();
     }

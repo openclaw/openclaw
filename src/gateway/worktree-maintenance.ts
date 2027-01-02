@@ -28,6 +28,7 @@ import {
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { toErrorObject } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
@@ -260,26 +261,27 @@ export function startWorktreeMaintenance(params: {
         delayMs: 0,
         run: () =>
           runWithGatewayIndependentRootWorkAdmission(
-            async () => {
-              await previousDrain;
-              const { prewarmRecentManagedTemplates } =
-                await import("../agents/worktrees/template-prewarm.js");
-              for (const repoRoot of refreshPending) {
-                refreshPending.delete(repoRoot);
-                if (!isActive()) {
-                  break;
+            () =>
+              withPostgresStartup(async () => {
+                await previousDrain;
+                const { prewarmRecentManagedTemplates } =
+                  await import("../agents/worktrees/template-prewarm.js");
+                for (const repoRoot of refreshPending) {
+                  refreshPending.delete(repoRoot);
+                  if (!isActive()) {
+                    break;
+                  }
+                  try {
+                    await prewarmRecentManagedTemplates({
+                      getConfig: params.getRuntimeConfig,
+                      signal: scheduler.signal,
+                      repoRoot,
+                    });
+                  } catch (error) {
+                    params.onError(`Worktree template refresh failed: ${String(error)}`);
+                  }
                 }
-                try {
-                  await prewarmRecentManagedTemplates({
-                    getConfig: params.getRuntimeConfig,
-                    signal: scheduler.signal,
-                    repoRoot,
-                  });
-                } catch (error) {
-                  params.onError(`Worktree template refresh failed: ${String(error)}`);
-                }
-              }
-            },
+              }),
             "runtime:worktree-template-refresh",
             scheduler.signal,
           ).finally(() => {
@@ -375,147 +377,151 @@ export function startWorktreeMaintenance(params: {
               batchItems = 0;
             };
             return runWithGatewayIndependentRootWorkAdmission(
-              async () => {
-                stopObserving = onGatewaySuspendAdmissionChange((phase) => {
-                  if (phase !== "accepting") {
-                    suspension.abort();
-                  }
-                });
-                await previousDrain;
-                assertCurrent();
-                let storagePressure = false;
-                const updateStoragePressure = async () => {
-                  const hostPressure =
-                    (await hasIoPressure()) || scheduler.now() < pressureBackoffUntil;
-                  // Remember a high watermark even if the host is already under pressure.
-                  const statePressure = await hasStatePressure(!hostPressure);
-                  storagePressure = hostPressure || statePressure;
-                };
-                try {
-                  await updateStoragePressure();
-                  const assertSavedOutputCurrent = () => {
-                    assertBetweenRemovals();
-                    if (storagePressure || scheduler.now() < pressureBackoffUntil) {
-                      throw savedOutputDeferred;
+              () =>
+                withPostgresStartup(async () => {
+                  stopObserving = onGatewaySuspendAdmissionChange((phase) => {
+                    if (phase !== "accepting") {
+                      suspension.abort();
                     }
-                  };
-                  const pacing = {
-                    now: scheduler.now(),
-                    assertCurrent: assertBetweenRemovals,
-                    pause: async (milliseconds: number) => {
-                      assertBetweenRemovals();
-                      await pause(milliseconds, suspension.signal);
-                      assertBetweenRemovals();
-                      await updateStoragePressure();
-                    },
-                    signal: scheduler.signal,
-                  };
-                  const scratch = await prepareScratchMaintenanceTargets(config);
-                  try {
-                    current.scratch = await cleanScratch({
-                      ...pacing,
-                      targets: scratch.targets,
-                      cursor: scratchCursor,
-                      onProgress: (progress) => {
-                        current.scratch = progress;
-                      },
-                    });
-                  } finally {
-                    scratch.release();
-                  }
-                  assertSavedOutputCurrent();
-                  await cleanSavedOutput({
-                    ...pacing,
-                    assertCurrent: assertSavedOutputCurrent,
-                    root: tmpdir(),
-                    directory: spillRootName(),
-                    listRunning: listRunningOutput,
-                    readChatActivity: (since) => readSavedOutputActivity(config, since),
-                    result: current.scratch,
                   });
-                } catch (error) {
+                  await previousDrain;
                   assertCurrent();
-                  if (error === savedOutputDeferred && current.scratch) {
-                    current.scratch.deferred++;
-                    current.scratch.errors = [
-                      `saved output: ${savedOutputDeferred.message}`,
-                      ...current.scratch.errors.slice(0, 15),
-                    ];
-                  } else {
-                    params.onError(`Scratch cleanup failed: ${String(error)}`);
-                  }
-                }
-                sweepPending = false;
-                const result = await managedWorktrees.gc({
-                  ...createManagedWorktreeOwnerPolicy(config),
-                  retryDeferred,
-                  automatic,
-                  deferArtifacts: automatic,
-                  signal: scheduler.signal,
-                  commitGuard: assertCurrent,
-                  beforeRemoval: async (record) => {
-                    await closeScratchCleanupCursor(scratchCursor, record.path);
-                    await beforeRemoval();
-                  },
-                  beforeTemplateRemoval: async (subvolume) => {
-                    assertBetweenRemovals();
-                    if (!subvolume) {
-                      await beforeRemoval();
-                    }
-                  },
-                  beforeArtifactRemoval: assertBetweenRemovals,
-                  beforeOrphanRemoval: async (alreadyRetired) => {
-                    assertBetweenRemovals();
-                    if (!alreadyRetired) {
-                      await beforeRemoval();
-                    }
-                  },
-                  checkpoint: async (progress) => {
-                    Object.assign(current, progress);
-                    current.issues = progress.issues.slice();
-                    if (progress.failuresByStage) {
-                      current.failuresByStage = { ...progress.failuresByStage };
-                    }
-                    if ((yielding ||= suspension.signal.aborted)) {
-                      return;
-                    }
-                    assertCurrent();
-                    if (++batchItems < 8 && scheduler.now() - batchStartedAt < 5_000) {
-                      return;
-                    }
-                    await pause(1_000, suspension.signal);
-                    if ((yielding ||= suspension.signal.aborted)) {
-                      return;
-                    }
-                    assertCurrent();
-                    batchItems = 0;
-                    batchStartedAt = scheduler.now();
-                  },
-                });
-                assertCurrent();
-                if (manifestSweepPending && automatic) {
-                  await updateStoragePressure();
-                  assertBetweenRemovals();
-                }
-                const canSweep =
-                  !automatic || (!storagePressure && scheduler.now() >= pressureBackoffUntil);
-                if (manifestSweepPending && canSweep) {
-                  manifestSweepPending = false;
+                  let storagePressure = false;
+                  const updateStoragePressure = async () => {
+                    const hostPressure =
+                      (await hasIoPressure()) || scheduler.now() < pressureBackoffUntil;
+                    // Remember a high watermark even if the host is already under pressure.
+                    const statePressure = await hasStatePressure(!hostPressure);
+                    storagePressure = hostPressure || statePressure;
+                  };
                   try {
-                    await sweepLocalWorkspaceManifests({ signal: scheduler.signal, assertCurrent });
+                    await updateStoragePressure();
+                    const assertSavedOutputCurrent = () => {
+                      assertBetweenRemovals();
+                      if (storagePressure || scheduler.now() < pressureBackoffUntil) {
+                        throw savedOutputDeferred;
+                      }
+                    };
+                    const pacing = {
+                      now: scheduler.now(),
+                      assertCurrent: assertBetweenRemovals,
+                      pause: async (milliseconds: number) => {
+                        assertBetweenRemovals();
+                        await pause(milliseconds, suspension.signal);
+                        assertBetweenRemovals();
+                        await updateStoragePressure();
+                      },
+                      signal: scheduler.signal,
+                    };
+                    const scratch = await prepareScratchMaintenanceTargets(config);
+                    try {
+                      current.scratch = await cleanScratch({
+                        ...pacing,
+                        targets: scratch.targets,
+                        cursor: scratchCursor,
+                        onProgress: (progress) => {
+                          current.scratch = progress;
+                        },
+                      });
+                    } finally {
+                      scratch.release();
+                    }
+                    assertSavedOutputCurrent();
+                    await cleanSavedOutput({
+                      ...pacing,
+                      assertCurrent: assertSavedOutputCurrent,
+                      root: tmpdir(),
+                      directory: spillRootName(),
+                      listRunning: listRunningOutput,
+                      readChatActivity: (since) => readSavedOutputActivity(config, since),
+                      result: current.scratch,
+                    });
                   } catch (error) {
-                    manifestSweepPending = true;
-                    throw error;
+                    assertCurrent();
+                    if (error === savedOutputDeferred && current.scratch) {
+                      current.scratch.deferred++;
+                      current.scratch.errors = [
+                        `saved output: ${savedOutputDeferred.message}`,
+                        ...current.scratch.errors.slice(0, 15),
+                      ];
+                    } else {
+                      params.onError(`Scratch cleanup failed: ${String(error)}`);
+                    }
                   }
-                }
-                assertCurrent();
-                result.scratch = current.scratch;
-                result.removalPressure = current.removalPressure;
-                Object.assign(current, result);
-                params.onComplete(result);
-                reportStall(sweepStall(result, scheduler.now()));
-                current.state = "completed";
-              },
+                  sweepPending = false;
+                  const result = await managedWorktrees.gc({
+                    ...createManagedWorktreeOwnerPolicy(config),
+                    retryDeferred,
+                    automatic,
+                    deferArtifacts: automatic,
+                    signal: scheduler.signal,
+                    commitGuard: assertCurrent,
+                    beforeRemoval: async (record) => {
+                      await closeScratchCleanupCursor(scratchCursor, record.path);
+                      await beforeRemoval();
+                    },
+                    beforeTemplateRemoval: async (subvolume) => {
+                      assertBetweenRemovals();
+                      if (!subvolume) {
+                        await beforeRemoval();
+                      }
+                    },
+                    beforeArtifactRemoval: assertBetweenRemovals,
+                    beforeOrphanRemoval: async (alreadyRetired) => {
+                      assertBetweenRemovals();
+                      if (!alreadyRetired) {
+                        await beforeRemoval();
+                      }
+                    },
+                    checkpoint: async (progress) => {
+                      Object.assign(current, progress);
+                      current.issues = progress.issues.slice();
+                      if (progress.failuresByStage) {
+                        current.failuresByStage = { ...progress.failuresByStage };
+                      }
+                      if ((yielding ||= suspension.signal.aborted)) {
+                        return;
+                      }
+                      assertCurrent();
+                      if (++batchItems < 8 && scheduler.now() - batchStartedAt < 5_000) {
+                        return;
+                      }
+                      await pause(1_000, suspension.signal);
+                      if ((yielding ||= suspension.signal.aborted)) {
+                        return;
+                      }
+                      assertCurrent();
+                      batchItems = 0;
+                      batchStartedAt = scheduler.now();
+                    },
+                  });
+                  assertCurrent();
+                  if (manifestSweepPending && automatic) {
+                    await updateStoragePressure();
+                    assertBetweenRemovals();
+                  }
+                  const canSweep =
+                    !automatic || (!storagePressure && scheduler.now() >= pressureBackoffUntil);
+                  if (manifestSweepPending && canSweep) {
+                    manifestSweepPending = false;
+                    try {
+                      await sweepLocalWorkspaceManifests({
+                        signal: scheduler.signal,
+                        assertCurrent,
+                      });
+                    } catch (error) {
+                      manifestSweepPending = true;
+                      throw error;
+                    }
+                  }
+                  assertCurrent();
+                  result.scratch = current.scratch;
+                  result.removalPressure = current.removalPressure;
+                  Object.assign(current, result);
+                  params.onComplete(result);
+                  reportStall(sweepStall(result, scheduler.now()));
+                  current.state = "completed";
+                }),
               "runtime:worktree-cleanup",
               scheduler.signal,
             )
@@ -622,24 +628,25 @@ export function startWorktreeMaintenance(params: {
           assertActive();
         };
         await runWithGatewayIndependentRootWorkAdmission(
-          async () => {
-            await previousDrain;
-            assertCurrent();
-            const deadline = scheduler.now() + PRESSURE_BACKOFF_MS - REMOVAL_INTERVAL_MS;
-            const result = await managedWorktrees.collectArtifacts({
-              signal: scheduler.signal,
-              commitGuard: assertCurrent,
-              admitOrphanRemoval: (alreadyRetired) =>
-                alreadyRetired
-                  ? scheduler.now() < deadline
-                  : paceRemoval(assertCurrent, suspension.signal, deadline),
-            });
-            assertCurrent();
-            if (result.orphansDeleted || result.snapshotsPruned || result.issueCount) {
-              params.onComplete(result);
-            }
-            reportStall(artifactStall(result, scheduler.now()));
-          },
+          () =>
+            withPostgresStartup(async () => {
+              await previousDrain;
+              assertCurrent();
+              const deadline = scheduler.now() + PRESSURE_BACKOFF_MS - REMOVAL_INTERVAL_MS;
+              const result = await managedWorktrees.collectArtifacts({
+                signal: scheduler.signal,
+                commitGuard: assertCurrent,
+                admitOrphanRemoval: (alreadyRetired) =>
+                  alreadyRetired
+                    ? scheduler.now() < deadline
+                    : paceRemoval(assertCurrent, suspension.signal, deadline),
+              });
+              assertCurrent();
+              if (result.orphansDeleted || result.snapshotsPruned || result.issueCount) {
+                params.onComplete(result);
+              }
+              reportStall(artifactStall(result, scheduler.now()));
+            }),
           "runtime:worktree-artifact-cleanup",
           scheduler.signal,
         )
@@ -658,16 +665,17 @@ export function startWorktreeMaintenance(params: {
       phase: "maintenance",
       run: () =>
         runWithGatewayIndependentRootWorkAdmission(
-          async () => {
-            await previousDrain;
-            assertActive();
-            await managedWorktrees.maintainGit({
-              signal: scheduler.signal,
-              commitGuard: assertActive,
-              checkBacklog: true,
-              automatic: true,
-            });
-          },
+          () =>
+            withPostgresStartup(async () => {
+              await previousDrain;
+              assertActive();
+              await managedWorktrees.maintainGit({
+                signal: scheduler.signal,
+                commitGuard: assertActive,
+                checkBacklog: true,
+                automatic: true,
+              });
+            }),
           "runtime:worktree-git-maintenance",
           scheduler.signal,
         ).catch((error: unknown) =>

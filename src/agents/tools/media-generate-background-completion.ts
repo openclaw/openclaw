@@ -15,6 +15,7 @@ import type { AgentRunRequest } from "../../gateway/server-methods/agent-request
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import type { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { readLocalFileSafely } from "../../infra/fs-safe.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { stageQueuePayloadMedia } from "../../infra/outbound/delivery-queue-media-spool.js";
@@ -297,9 +298,11 @@ async function retainMediaGenerationCandidate(
     requesterSessionOrigin: handle.requesterOrigin,
     completionDirectOrigin: handle.requesterOrigin,
   });
-  const existing = await loadPendingSessionDelivery(
-    sha256Hex(mediaGenerationCompletionDeliveryKey(params.toolName, handle.taskId)),
-    queueContext,
+  const existing = await withPostgresWriter(() =>
+    loadPendingSessionDelivery(
+      sha256Hex(mediaGenerationCompletionDeliveryKey(params.toolName, handle.taskId)),
+      queueContext,
+    ),
   );
   if (existing) {
     candidateId = existing.id;
@@ -369,7 +372,9 @@ async function retainMediaGenerationCandidate(
     );
   }
   if (handle.acceptedOperation.superseded) {
-    const candidate = await loadPendingSessionDelivery(candidateId, queueContext);
+    const candidate = await withPostgresWriter(() =>
+      loadPendingSessionDelivery(candidateId, queueContext),
+    );
     if (candidate) {
       await supersedeMediaGenerationCandidate(candidate, handle.taskId, queueContext);
     }
@@ -442,7 +447,9 @@ async function wakeMediaGenerationTaskCompletionOnce(
   }
   await handle.requesterSettlement?.catch(() => {});
   if (candidateId && queueContext) {
-    const candidate = await loadPendingSessionDelivery(candidateId, queueContext);
+    const candidate = await withPostgresWriter(() =>
+      loadPendingSessionDelivery(candidateId, queueContext),
+    );
     if (
       !candidate ||
       candidate.kind !== "mediaCandidate" ||
@@ -456,7 +463,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
     isMediaGenerationSourceCurrent(handle) && !handle.acceptedOperation.superseded;
   let requesterEntry;
   try {
-    requesterEntry = await readCurrentMediaGenerationRequester(handle);
+    requesterEntry = await withPostgresWriter(() => readCurrentMediaGenerationRequester(handle));
   } catch (error) {
     if (!isSourceCurrent()) {
       return { status: "permanent_failure" };

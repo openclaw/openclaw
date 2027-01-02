@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as sessionEntries from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import * as registry from "../../sessions/session-controller.js";
 import {
   runSessionMutation,
@@ -61,6 +62,26 @@ function complete(result: Awaited<ReturnType<typeof admitReplyTurn>> | undefined
     result.operation.complete();
   }
 }
+
+it("checks the writer's current session before granting a visible turn", async () => {
+  const storePath = path.join(tempDirs.make("reply-admission-writer-"), "owner.sqlite");
+  seed(storePath, "replacement");
+  const read = sessionEntries.loadSessionEntryForAdmission;
+  vi.spyOn(sessionEntries, "loadSessionEntryForAdmission").mockImplementation(async (...args) => {
+    const snapshot = await read(...args);
+    return isPostgresWriterOperation()
+      ? snapshot
+      : { ...snapshot, entry: { sessionId, updatedAt: 1 } };
+  });
+  const captureRunSelection = vi.fn();
+  const result = admit(storePath, { expectedSessionId: sessionId, captureRunSelection });
+  try {
+    await expect(result).rejects.toThrow(/session replaced/i);
+    expect(captureRunSelection).not.toHaveBeenCalled();
+  } finally {
+    complete(await result.catch(() => undefined));
+  }
+});
 
 it("keeps incognito admission and its actor with the existing memory owner", async ({ signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

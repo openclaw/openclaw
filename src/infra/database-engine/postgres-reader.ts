@@ -15,6 +15,7 @@ export type PostgresReaderStatus = {
     | "wrong-store"
     | "unknown-lag"
     | "lagging"
+    | "lag-exceeded"
     | "replay-pending"
     | "read-failed";
 };
@@ -43,6 +44,18 @@ export class ReaderAdmissionError extends Error {
       `PostgreSQL reader blocked: ${status.reason}. Check database.postgres.readConnection and replication.`,
     );
   }
+}
+
+export function retryableReaderConnection(error: unknown) {
+  if (!(error instanceof Error) || error instanceof ReaderAdmissionError) {
+    return false;
+  }
+  if ("code" in error && typeof error.code === "string") {
+    return /^(?:08[A-Z0-9]{3}|57P0[123]|ECONNREFUSED|ECONNRESET|EPIPE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN)$/u.test(
+      error.code,
+    );
+  }
+  return error.message === "Connection terminated unexpectedly";
 }
 
 export function failedReceiptCount() {
@@ -76,7 +89,7 @@ export function markReceiptFailure(backendPid?: number) {
       }
     }
   }
-  Atomics.store(position, slot, backendPid === undefined ? settledWrite : BigInt(backendPid));
+  Atomics.store(position, slot, backendPid ? BigInt(backendPid) : settledWrite);
 }
 
 export function pendingWriterCheck(failures: bigint) {
@@ -224,13 +237,26 @@ export function readerLagSql(aurora: boolean) {
   WHERE w.session_id = 'MASTER_SESSION_ID' AND r.server_id = pg_catalog.aurora_db_instance_identifier()`
     : `SELECT current_database() AS database, (pg_catalog.pg_control_system()).system_identifier::text AS cluster,
   (pg_catalog.pg_control_checkpoint()).timeline_id::int AS timeline, (pg_catalog.pg_last_wal_replay_lsn() - '0/0'::pg_lsn)::text AS position,
-  CASE WHEN pg_catalog.pg_last_wal_receive_lsn() = pg_catalog.pg_last_wal_replay_lsn() THEN 0
+  CASE WHEN pg_catalog.pg_last_wal_receive_lsn() <= pg_catalog.pg_last_wal_replay_lsn() THEN 0
        ELSE EXTRACT(EPOCH FROM clock_timestamp() - pg_catalog.pg_last_xact_replay_timestamp()) * 1000
   END::float8 AS lag_ms,
   pg_catalog.pg_is_in_recovery()::int AS replica`;
 }
 
-export function readerCaughtUp(progress: Row, position: bigint, deadline: number) {
+export function readerCaughtUp(
+  progress: Row,
+  position: bigint,
+  deadline: number,
+  maxLagMs: number,
+  confirmCommitAge = false,
+) {
+  const lag = progress.lag_ms;
+  if (typeof lag === "number" && Number.isFinite(lag) && lag > maxLagMs) {
+    if (confirmCommitAge && performance.now() + 15 < deadline) {
+      return false;
+    }
+    throw new ReaderAdmissionError(postgresReaderBlocked("lag-exceeded", Math.ceil(lag)));
+  }
   if (
     position === 0n ||
     (typeof progress.position === "string" && BigInt(progress.position) >= position)

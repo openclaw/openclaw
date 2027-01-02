@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { randomToken } from "../commands/random-token.js";
 import type { SecretRef } from "../config/types.secrets.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import {
   assertSecretStoreValue,
@@ -17,14 +18,20 @@ async function readStoredGatewayToken(): Promise<string | undefined> {
     scope: GATEWAY_AUTH_TOKEN_STORE_SCOPE,
     name: GATEWAY_AUTH_TOKEN_STORE_NAME,
   });
-  return existing.ok ? normalizeOptionalString(existing.value) : undefined;
+  if (!existing.ok) {
+    if (existing.error.code === "SECRET_STORE_NOT_FOUND") {
+      return undefined;
+    }
+    throw Object.assign(new Error(existing.error.message), { code: existing.error.code });
+  }
+  return normalizeOptionalString(existing.value);
 }
 
 export async function provisionGatewayTokenStoreRef(params: {
   config: Parameters<typeof resolveDefaultSecretProviderAlias>[0];
   token?: string;
 }): Promise<{ ref: SecretRef; token: string }> {
-  const stored = params.token ? undefined : await readStoredGatewayToken();
+  const stored = params.token ? undefined : await withPostgresWriter(readStoredGatewayToken);
   const token = params.token ?? stored ?? randomToken();
   assertSecretStoreValue(token, "secret", GATEWAY_AUTH_TOKEN_STORE_NAME);
   if (token !== stored) {

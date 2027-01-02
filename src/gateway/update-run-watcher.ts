@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getRuntimeConfig } from "../config/config.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import type { GatewayScheduledJob } from "../infra/gateway-scheduler.js";
@@ -227,7 +228,7 @@ export function startUpdateRunWatcher(params: {
           const reconcileAll = reconcileAllRequested;
           scanRequested = false;
           reconcileAllRequested = false;
-          await scanOnce(reconcileAll);
+          await withPostgresStartup(() => scanOnce(reconcileAll));
         }
       } finally {
         scanning = undefined;
@@ -248,7 +249,9 @@ export function startUpdateRunWatcher(params: {
     polling = true;
     void work
       .track(async () => {
-        const settled = await reconcileInterruptedUpdateRuns({ signal: work.signal });
+        const settled = await withPostgresStartup(() =>
+          reconcileInterruptedUpdateRuns({ signal: work.signal }),
+        );
         if (work.isClosing) {
           return;
         }
@@ -309,7 +312,7 @@ export function startUpdateRunWatcher(params: {
     if (runId) {
       void work
         .track(async () => {
-          const run = await getUpdateRunAsync(runId);
+          const run = await withPostgresStartup(() => getUpdateRunAsync(runId));
           if (run && !work.isClosing) {
             reconciled.push(run);
             await scan(false);

@@ -1,3 +1,4 @@
+import { runEngineStoreOperation } from "openclaw/plugin-sdk/database-engine-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 
 export const AUTHORIZATION_NONCE_PARAM = "authorizationNonce";
@@ -66,7 +67,10 @@ async function consumeUniquePendingAuthorization<T extends PendingRequest>(
   request: PendingRequest,
 ): Promise<T | undefined> {
   let match: string | undefined;
-  for (const entry of await store.entries()) {
+  for (const entry of await runEngineStoreOperation({
+    intent: "write",
+    run: () => store.entries(),
+  })) {
     const candidate = entry.value;
     if (!matchesRequest(candidate, request)) {
       continue;

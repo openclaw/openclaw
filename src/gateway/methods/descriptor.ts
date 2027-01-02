@@ -39,7 +39,13 @@ export type GatewayMethodSessionAccess = {
 
 export type GatewayMethodHandler = (opts: never) => unknown;
 
+export type GatewayMethodOperation =
+  | "read"
+  | "write"
+  | ((params: Record<string, unknown> | undefined) => "read" | "write");
+
 export type GatewayMethodDescriptor = Partial<GatewayReadSharing> & {
+  operation?: GatewayMethodOperation;
   name: string;
   handler: GatewayMethodHandler;
   scope: GatewayMethodScope;

@@ -356,6 +356,38 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     if (extractErrorCode(options.error) === "CONFIG_READ_FAILED") {
       return [`[openclaw] ${options.title}`, reason(options.error)];
     }
+    if (
+      commandPath[0] === "status" &&
+      errors.some(
+        (error) =>
+          error instanceof Error && error.message.startsWith("Cannot open PostgreSQL connection:"),
+      )
+    ) {
+      return [
+        `[openclaw] ${options.title}`,
+        reason(
+          "Cannot open the PostgreSQL writer. Check database.postgres.connection and server availability.",
+        ),
+      ];
+    }
+    if (commandPath[0] === "setup" || commandPath[0] === "onboard") {
+      const blocked = errors.find(
+        (error): error is Error =>
+          error instanceof Error &&
+          /^PostgreSQL reader blocked: [a-z-]+\. Check database\.postgres\.readConnection and replication\.$/u.test(
+            error.message,
+          ),
+      );
+      if (blocked) {
+        return [`[openclaw] ${options.title}`, reason(blocked)];
+      }
+      if (errors.some((error) => extractErrorCode(error) === "SECRET_STORE_UNAVAILABLE")) {
+        return [
+          `[openclaw] ${options.title}`,
+          reason("Secret store unavailable. Restore database access before running setup again."),
+        ];
+      }
+    }
     const secretFailure = errors.map(readCommandSecretFailure).find(Boolean);
     const showReason = isInvalidConfigError(options.error)
       ? !options.error.diagnosticEmitted

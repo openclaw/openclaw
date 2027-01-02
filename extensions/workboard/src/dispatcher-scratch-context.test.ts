@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import { inWorkboardWriterScope } from "./test/database-config.js";
 import { createWorkboardSqliteTestHarness } from "./test/sqlite-store.js";
 
 describe("Workboard scratch worker context", () => {
@@ -12,7 +13,15 @@ describe("Workboard scratch worker context", () => {
       workspaceAccess: { unrestricted: true },
     });
     await store.update(card.id, { workspace: { kind: "scratch" } });
-    const run = vi.fn().mockResolvedValue({ runId: "run-scratch" });
+    const build = store.buildWorkerContext.bind(store);
+    vi.spyOn(store, "buildWorkerContext").mockImplementation((id) => {
+      expect(inWorkboardWriterScope()).toBe(true);
+      return build(id);
+    });
+    const run = vi.fn(async (_request: { message: string }) => {
+      expect(inWorkboardWriterScope()).toBe(false);
+      return { runId: "run-scratch" };
+    });
 
     const result = await dispatchAndStartWorkboardCards({
       store,

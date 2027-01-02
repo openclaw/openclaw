@@ -67,7 +67,7 @@ Per Gateway (up to 13 agents), allow 40 writer connections and `max_connections`
 | `database.families.<id>.engine`              | `"sqlite"` \| `"postgres"`              | Inherit             | Override for `state`, `agent`, `workboard`, `logbook` or `team-reports`. See [mixed engines](#mixed-engines).                                                    |
 | `database.postgres.connection`               | DSN or env/file/exec SecretRef          | None                | Required PostgreSQL writer.                                                                                                                                      |
 | `database.postgres.readConnection`           | Same as writer                          | None                | Optional [reader endpoint](#reader-endpoint).                                                                                                                    |
-| `database.postgres.readMaxLagMs`             | positive integer                        | 5000                | Replica age warning (ms), not a routing limit.                                                                                                                   |
+| `database.postgres.readMaxLagMs`             | positive integer                        | 5000                | Maximum measured lag (ms) for a routed read.                                                                                                                     |
 | `database.postgres.readTimeoutMs`            | positive integer                        | 1500                | Reader admission, replay and routed request timeout (ms).                                                                                                        |
 | `database.postgres.schemaPrefix`             | string                                  | `"openclaw"`        | Prefix for new schemas: 1–27 lowercase letters, digits or underscores, starting with a letter or underscore, but not `pg` or `pg_`. Existing stores keep theirs. |
 | `database.postgres.recoveryCaptures`         | `"portable"` \| `"server"`              | `"portable"`        | Where [rollback copies](#server-recovery-captures) are kept.                                                                                                     |
@@ -100,7 +100,7 @@ Use the same replicated database with `sslmode=verify-full`. Budget one read-onl
 
 Independent reads, reports, previews and exports use the reader without fallback. Writes, locks, write transactions and their planning and verification use the writer. Snapshots check writer progress. Multi-replica imports must reach the exporting replica within `readTimeoutMs`. Exports and standalone inspections keep separate statement budgets after admission.
 
-Check `openclaw status` or probe with `openclaw doctor`. Matching received and replayed WAL positions mean zero local lag, not zero network delay. Lag warnings require two samples. Logs are limited to one transition per 30 seconds.
+Check `openclaw status` or probe with `openclaw doctor`. Matching received and replayed WAL positions mean zero local lag, not zero network delay. Reads fail with `reader blocked: lag-exceeded` as soon as measured lag exceeds `readMaxLagMs`. A later read can succeed as soon as the reader catches up. Logs are limited to one transition per 30 seconds.
 
 Verify replication continuity after promotion. OpenClaw refuses unverified writers and never replays writes. Remove reader settings before downgrading.
 

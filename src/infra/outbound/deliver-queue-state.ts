@@ -9,6 +9,7 @@ import {
 import { formatErrorMessage } from "../errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
+import { findDeliveryOwnerForSend, loadPendingDeliveryForSend } from "./deliver-queue-admission.js";
 import {
   OutboundDeliveryError,
   OutboundDeliveryQueueStartError,
@@ -27,8 +28,6 @@ import {
   failDeliveryBeforePlatformSend,
   failDeliveryAfterPartialSend,
   finalizeDeliveryFailureSettlement,
-  findDeliveryIntentOwner,
-  loadPendingDelivery,
   markDeliveryPlatformOutcomeUnknown,
   markDeliveryPlatformSendAttemptStarted,
   moveToFailed,
@@ -99,7 +98,7 @@ export function createQueuedDeliveryOwner(
         if (
           terminalOutcome ||
           !hasSqliteWorkerOutcomeUnknown(error) ||
-          (await findDeliveryIntentOwner(owner.queueId, owner.stateDir, context))
+          (await findDeliveryOwnerForSend(owner.queueId, owner.stateDir, context))
         ) {
           throw error;
         }
@@ -219,7 +218,7 @@ export async function rejectQueuedDelivery(
 ): Promise<boolean> {
   try {
     owner.signal?.throwIfAborted();
-    const pending = await loadPendingDelivery(
+    const pending = await loadPendingDeliveryForSend(
       owner.queueId,
       owner.stateDir,
       params.deliveryQueueStateContext,

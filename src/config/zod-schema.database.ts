@@ -53,7 +53,7 @@ export const DatabaseConfigSchema = z
           }),
         readMaxLagMs: z.number().int().positive().optional().register(configUiMetadata, {
           label: "PostgreSQL Maximum Reader Lag (ms)",
-          help: "Reader lag warning threshold in milliseconds (default: 5000). Reporting only; reads never switch to the writer.",
+          help: "Maximum reported replica lag in milliseconds (default: 5000). Reads above this bound fail without switching to the writer.",
         }),
         readTimeoutMs: z.number().int().positive().optional().register(configUiMetadata, {
           label: "PostgreSQL Reader Timeout (ms)",

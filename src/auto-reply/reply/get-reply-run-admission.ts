@@ -20,6 +20,7 @@ import {
 import { cronOwnerAuthContext } from "../../cron/owner-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { logWarn } from "../../logger.js";
 import {
@@ -449,32 +450,34 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       authSessionStore[authSessionKey] = authSessionEntry;
     }
     const selectAuth = (selectedProfileId: string | undefined, hasJobPin = false) =>
-      resolveSessionAuthSelection({
-        cfg,
-        provider,
-        modelId: model,
-        agentId,
-        configuredProfileId: selectedProfileId,
-        agentDir,
-        reader:
-          providedReplyOperation?.key === authSessionKey
-            ? getReplyOperationSessionReader(providedReplyOperation)
-            : undefined,
-        sessionEntry: authSessionEntry,
-        sessionStore: authSessionStore,
-        sessionKey: authSessionKey,
-        storePath: shouldUseEphemeralSession ? undefined : storePath,
-        isNewSession,
-        assertCommitAllowed: assertPreparationActive,
-        requesterProfileId: readSessionInputProfileId(ctx),
-        ...cronOwnerAuthContext(
-          job,
-          preparedSessionState.sessionEntry,
-          authSessionKey,
-          selectedProfileId,
-          hasJobPin,
-        ),
-      });
+      withPostgresWriter(() =>
+        resolveSessionAuthSelection({
+          cfg,
+          provider,
+          modelId: model,
+          agentId,
+          configuredProfileId: selectedProfileId,
+          agentDir,
+          reader:
+            providedReplyOperation?.key === authSessionKey
+              ? getReplyOperationSessionReader(providedReplyOperation)
+              : undefined,
+          sessionEntry: authSessionEntry,
+          sessionStore: authSessionStore,
+          sessionKey: authSessionKey,
+          storePath: shouldUseEphemeralSession ? undefined : storePath,
+          isNewSession,
+          assertCommitAllowed: assertPreparationActive,
+          requesterProfileId: readSessionInputProfileId(ctx),
+          ...cronOwnerAuthContext(
+            job,
+            preparedSessionState.sessionEntry,
+            authSessionKey,
+            selectedProfileId,
+            hasJobPin,
+          ),
+        }),
+      );
     const selection = await selectAuth(
       configuredProfileId,
       Boolean(jobPin ?? legacyProfileId),

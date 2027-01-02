@@ -1,3 +1,5 @@
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import { exchangeSqliteDatabaseAdmission } from "../../infra/sqlite-database-admission-context.js";
 import {
   currentSqliteOperationTiming,
@@ -27,17 +29,23 @@ const MAX_RETAINED_HISTORY_DATABASES = 64;
 const log = createSubsystemLogger("sqlite/transaction");
 type HistoryScope = {
   database: SessionTranscriptHistoryWorkerInput["database"];
-  scope: OpenClawAgentDatabaseReadOnlyScope;
+  reader?: OpenClawAgentDatabaseReadOnlyScope;
+  writer?: OpenClawAgentDatabaseReadOnlyScope;
   activeTasks: number;
 };
 const historyDatabaseScopes = new Map<string, HistoryScope>();
+
+function hasRetainedHandle(owner: HistoryScope) {
+  return owner.reader?.hasRetainedConnection || owner.writer?.hasRetainedConnection;
+}
 
 function closeIdleHistoryScope(key: string, retained: HistoryScope): boolean {
   if (retained.activeTasks > 0) {
     return false;
   }
-  retained.scope.closeIfIdle();
-  return !retained.scope.hasRetainedConnection && historyDatabaseScopes.delete(key);
+  retained.reader?.closeIfIdle();
+  retained.writer?.closeIfIdle();
+  return !hasRetainedHandle(retained) && historyDatabaseScopes.delete(key);
 }
 
 export async function withHistoryDatabase<T>(
@@ -60,17 +68,20 @@ export async function withHistoryDatabase<T>(
     creation.assertCurrent();
   }
   const key = JSON.stringify(database);
+  const endpoint =
+    isPostgresWriterOperation() && getDatabaseEngineInput("agent")?.reader ? "writer" : "reader";
   let retained = historyDatabaseScopes.get(key);
-  if (!retained) {
+  let scope = retained?.[endpoint];
+  if (!retained || !scope) {
     const { OpenClawAgentDatabaseReadOnlyScope } =
       await import("../../state/openclaw-agent-db-readonly-scope.js");
     retained = historyDatabaseScopes.get(key);
     if (!retained) {
-      retained = { database, scope: new OpenClawAgentDatabaseReadOnlyScope(), activeTasks: 0 };
+      retained = { database, activeTasks: 0 };
       historyDatabaseScopes.set(key, retained);
     }
+    scope = retained[endpoint] ??= new OpenClawAgentDatabaseReadOnlyScope();
   }
-  const { scope } = retained;
   try {
     let value: T;
     retained.activeTasks++;
@@ -109,7 +120,7 @@ export async function withHistoryDatabase<T>(
     } finally {
       retained.activeTasks--;
     }
-    if (!scope.hasRetainedConnection) {
+    if (!hasRetainedHandle(retained)) {
       if (retained.activeTasks === 0) {
         historyDatabaseScopes.delete(key);
         return { ok: true, value, closedHistoryDatabase: database };
@@ -144,7 +155,7 @@ export function closeIdleHistoryDatabaseScopes(): void {
 
 export function pruneClosedHistoryDatabaseScopes(): void {
   for (const [identity, retained] of historyDatabaseScopes) {
-    if (retained.activeTasks === 0 && !retained.scope.hasRetainedConnection) {
+    if (retained.activeTasks === 0 && !hasRetainedHandle(retained)) {
       historyDatabaseScopes.delete(identity);
     }
   }

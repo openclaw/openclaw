@@ -22,6 +22,7 @@ import {
 import { createLinkedCard } from "./lifecycle-sync.test-support.js";
 import { workboardSessionKeyForCard } from "./session-link.js";
 import { WorkboardStore } from "./store.js";
+import { inWorkboardWriterScope } from "./test/database-config.js";
 import {
   createWorkboardSqliteTestHarness,
   createWorkboardSqliteTestStore,
@@ -403,6 +404,11 @@ describe("Workboard gateway lifecycle sync", () => {
 
   it("matches cards by run id", async () => {
     const { end, read } = await linked({ runId: "run-linked" });
+    const list = store.list.bind(store);
+    vi.spyOn(store, "list").mockImplementation((options) => {
+      expect(inWorkboardWriterScope()).toBe(true);
+      return list(options);
+    });
     await end({ targetSessionKey: "agent:main:dashboard:other", runId: "run-linked" });
 
     expect((await read())?.status).toBe("review");

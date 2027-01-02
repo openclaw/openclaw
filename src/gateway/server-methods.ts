@@ -2,7 +2,6 @@ import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
-import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { withDiagnosticsTimelineObserver } from "../infra/diagnostics-timeline.js";
 import { startDiffReadTiming } from "../infra/diff-read-timing.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
@@ -33,6 +32,7 @@ import { errorShapeFromError } from "./error-shape.js";
 import { createExpectedProfileBinding } from "./expected-profile.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
 import type { GatewayMethodRegistryView, GatewayMethodServices } from "./methods/descriptor.js";
+import { runGatewayMethodOperation } from "./methods/operation.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodDescriptorsFromHandlers,
@@ -72,10 +72,6 @@ import {
 import { GatewayRpcDiagnostics } from "./server/ws-connection/request-diagnostics.js";
 import type { GatewaySessionAccessAuthority } from "./session-access-authority.js";
 import { sessionLog } from "./session-log.js";
-import {
-  sessionMutationTargetFields,
-  sessionMethodDatabaseAdmission,
-} from "./session-method-policy.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { resolveSessionRuntimeAuthorityRequest } from "./session-runtime-authority.js";
 import { SessionMutationAuthorizationChangedError } from "./session-sharing.js";
@@ -636,13 +632,10 @@ export async function handleGatewayRequest(
       }
     }
   };
-  const sessionWrite =
-    !observation &&
-    sessionMethodDatabaseAdmission(req.method) === "write" &&
-    (sessionMutationTargetFields(req.method).length > 0 || req.method === "sessions.patchMany");
+  const operation = methodRegistry.getDescriptor(req.method)?.operation;
   const dispatchLive = (retainRoot?: () => void) =>
     withLiveStateReads(() =>
-      sessionWrite ? withPostgresStartup(() => dispatch(retainRoot)) : dispatch(retainRoot),
+      runGatewayMethodOperation(operation, req.params, () => dispatch(retainRoot)),
     );
   const dispatchObserved = workboardDiagnostics
     ? (retainRoot?: () => void) =>

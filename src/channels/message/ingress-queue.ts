@@ -1,3 +1,4 @@
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "../../infra/sqlite-worker-operation-settlement.js";
@@ -131,7 +132,12 @@ export function createChannelIngressQueue<
         : undefined;
     const result = await runOpenClawStateWorkerOperation(
       context,
-      (worker) => worker.execute({ type, input }, { signal }),
+      (worker) => {
+        const send = () => worker.execute({ type, input }, { signal });
+        return type === "channelIngress.claimSnapshot" || type === "channelIngress.staleClaims"
+          ? withPostgresWriter(send)
+          : send();
+      },
       {
         assertCurrent: assertActive,
         createAdmission:

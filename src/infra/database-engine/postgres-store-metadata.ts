@@ -18,6 +18,7 @@ import {
   type WriterReceipt,
   ReaderAdmissionError,
   readerCaughtUp,
+  retryableReaderConnection,
   requiredReplayPosition,
   replayReceiptPending,
   publishWriterReceipt,
@@ -76,7 +77,10 @@ export function withPostgresConnection<T>(
           readerPlatformSql + ", pg_backend_pid() AS pid",
         )
       ).rows[0];
-      const aurora = backend?.aurora === 1;
+      if (!backend?.pid) {
+        throw new Error("Cannot identify the PostgreSQL writer backend");
+      }
+      const aurora = backend.aurora === 1;
       const capture = async () =>
         publishWriterReceipt(
           writerReceipt((await client.query(writerReceiptSql(aurora))).rows[0], aurora),
@@ -88,7 +92,7 @@ export function withPostgresConnection<T>(
         try {
           await capture();
         } catch {
-          markReceiptFailure(backend?.pid ?? 0);
+          markReceiptFailure(backend.pid);
         }
       }
     },
@@ -114,7 +118,7 @@ export async function withPostgresInspectionConnection<T>(
   if (!input.reader) {
     return withPostgresConnection(input, run, options);
   }
-  const { connection, timeoutMs } = input.reader;
+  const { connection, timeoutMs, maxLagMs } = input.reader;
   if (!connection.trim()) {
     throw new Error(
       "PostgreSQL reader connection is missing. Check database.postgres.readConnection.",
@@ -122,8 +126,8 @@ export async function withPostgresInspectionConnection<T>(
   }
   const deadline = performance.now() + timeoutMs;
   let admitted = false;
-  try {
-    return await withConnection(
+  const connect = () =>
+    withConnection(
       connection,
       (client, reserveControl) => {
         admitted = true;
@@ -136,8 +140,19 @@ export async function withPostgresInspectionConnection<T>(
             ? options.query_timeout
             : POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
       },
-      { deadline, reader: { timeoutMs, writer: input.connection } },
+      {
+        deadline,
+        reader: { timeoutMs, maxLagMs, writer: input.connection },
+      },
     );
+  try {
+    return await connect().catch((error: unknown) => {
+      options?.signal?.throwIfAborted();
+      if (admitted || !retryableReaderConnection(error) || performance.now() >= deadline) {
+        throw error;
+      }
+      return connect();
+    });
   } catch (error) {
     options?.signal?.throwIfAborted();
     if (error instanceof PostgresReaderRoleError || error instanceof ReaderAdmissionError) {
@@ -190,6 +205,7 @@ function setupQuery<Row extends QueryResultRow>(
 async function admitReadConnection(
   client: Client,
   deadline: number,
+  maxLagMs: number,
   writer?: string,
   signal?: AbortSignal,
 ) {
@@ -202,6 +218,7 @@ async function admitReadConnection(
   const platform = await query<{ aurora: number }>(readerPlatformSql);
   let position = writer ? 0n : requiredReplayPosition();
   let source: WriterReceipt | undefined;
+  let confirmCommitAge = platform.rows[0]?.aurora !== 1;
   const sql = `SELECT current_setting('transaction_read_only') AS read_only, status.* FROM (${readerLagSql(platform.rows[0]?.aurora === 1)}) AS status`;
   for (;;) {
     const { rows } = await query<{
@@ -243,9 +260,10 @@ async function admitReadConnection(
     if (source) {
       assertReaderSource(rows[0], source);
     }
-    if (readerCaughtUp(rows[0], position, deadline)) {
+    if (readerCaughtUp(rows[0], position, deadline, maxLagMs, confirmCommitAge)) {
       return;
     }
+    confirmCommitAge = false;
     await query("SELECT pg_catalog.pg_sleep(0.005)");
   }
 }
@@ -254,7 +272,10 @@ async function withConnection<T>(
   connection: string,
   run: ConnectionTask<T>,
   options?: ConnectionOptions,
-  admission?: { deadline: number; reader?: { timeoutMs: number; writer: string } },
+  admission?: {
+    deadline: number;
+    reader?: { timeoutMs: number; maxLagMs: number; writer: string };
+  },
 ): Promise<T> {
   const { Client } = await import("pg");
   const { signal, onSingleConnection, deferControl, ...connectionOptions } = options ?? {};
@@ -311,7 +332,13 @@ async function withConnection<T>(
     await racePromiseWithAbortSignal(() => client.connect(), signal);
     signal?.throwIfAborted();
     if (admission?.reader) {
-      await admitReadConnection(client, admission.deadline, admission.reader.writer, signal);
+      await admitReadConnection(
+        client,
+        admission.deadline,
+        admission.reader.maxLagMs,
+        admission.reader.writer,
+        signal,
+      );
     }
     const statementMs =
       reader && connectionOptions.query_timeout
@@ -363,8 +390,8 @@ async function withConnection<T>(
         await racePromiseWithAbortSignal(async () => {
           await probe.connect();
           signal?.throwIfAborted();
-          if (controlDeadline !== undefined) {
-            await admitReadConnection(probe, controlDeadline);
+          if (reader && controlDeadline !== undefined) {
+            await admitReadConnection(probe, controlDeadline, reader.maxLagMs);
           } else {
             await probe.query(`SELECT ${POSTGRES_APPLICATION_NAME_IF_EMPTY}`, [applicationName]);
           }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { runEngineStoreOperation } from "openclaw/plugin-sdk/database-engine-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -235,9 +236,16 @@ export class OnePasswordBroker {
     });
   }
 
+  private lookupGrantForAccess(key: string) {
+    return runEngineStoreOperation({ intent: "write", run: () => this.stores.grants.lookup(key) });
+  }
+
   private async pruneStaleGrants(config: OnePasswordConfig): Promise<void> {
     const now = Date.now();
-    for (const entry of await this.stores.grants.entries()) {
+    for (const entry of await runEngineStoreOperation({
+      intent: "write",
+      run: () => this.stores.grants.entries(),
+    })) {
       const item = Object.hasOwn(config.items, entry.value.slug)
         ? config.items[entry.value.slug]
         : undefined;
@@ -327,7 +335,7 @@ export class OnePasswordBroker {
 
     const grantKey =
       context.agentId === "unknown" ? undefined : standingGrantKey(context.agentId, input.slug);
-    const grant = grantKey ? await this.stores.grants.lookup(grantKey) : undefined;
+    const grant = grantKey ? await this.lookupGrantForAccess(grantKey) : undefined;
     if (
       grant &&
       grant.agentId === context.agentId &&
@@ -480,7 +488,7 @@ export class OnePasswordBroker {
       throw new BrokerError("POLICY_CHANGED", "1Password policy changed before tool execution");
     }
     if (authorization.outcome === "grant") {
-      const grant = await this.stores.grants.lookup(
+      const grant = await this.lookupGrantForAccess(
         standingGrantKey(authorization.agentId, input.slug),
       );
       if (

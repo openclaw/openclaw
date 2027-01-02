@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { runEngineStoreOperation } from "openclaw/plugin-sdk/database-engine-runtime";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
@@ -220,7 +221,10 @@ export async function ensureBrowserSessionTabStoreReady(
     return;
   }
   const initialization = (runtime.sessionTabInitialization ??= (async () => {
-    const entries = await getBrowserSessionTabStore({ runtime }).entries();
+    const entries = await runEngineStoreOperation({
+      intent: "write",
+      run: () => getBrowserSessionTabStore({ runtime }).entries(),
+    });
     assertBrowserSessionTabAuthority({ runtime });
     for (const entry of entries) {
       const record = parseBrowserSessionTabRecord(entry.value);
@@ -297,7 +301,7 @@ export async function withBrowserSessionTabOperation<T>(
     task: async () => {
       await Promise.all(dependencies);
       assertBrowserSessionTabAuthority({ ...authority, runtime });
-      return await operation(store);
+      return await runEngineStoreOperation({ intent: "write", run: () => operation(store) });
     },
   });
 }

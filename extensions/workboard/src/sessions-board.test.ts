@@ -18,6 +18,7 @@ import {
   OTHER_COLUMN,
 } from "./sessions-board.test-support.js";
 import { WorkboardBoardStore } from "./store-boards.js";
+import { inWorkboardWriterScope } from "./test/database-config.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 
 vi.mock("openclaw/plugin-sdk/logging-core", () => ({
@@ -154,6 +155,29 @@ function authority(isActive: () => boolean) {
     },
   };
 }
+
+it("uses writer inventory for board updates and moves but not display", async () => {
+  const row = facts("one");
+  const board = await createFixture([row]);
+  const boardReadScopes: boolean[] = [];
+  const get = board.store.getSessionsBoard.bind(board.store);
+  vi.spyOn(board.store, "getSessionsBoard").mockImplementation((id) => {
+    boardReadScopes.push(inWorkboardWriterScope());
+    return get(id);
+  });
+  await board.read();
+  expect(boardReadScopes.splice(0)).toEqual([false]);
+  await board.update({ scope: { maxAgeHours: 48 } });
+  expect(boardReadScopes.splice(0)).toContain(true);
+  const pins = board.store.listSessionPlacements.bind(board.store);
+  const pinScopes: boolean[] = [];
+  vi.spyOn(board.store, "listSessionPlacements").mockImplementation((id) => {
+    pinScopes.push(inWorkboardWriterScope());
+    return pins(id);
+  });
+  await board.move(row.key, "focus");
+  expect(pinScopes).toContain(true);
+});
 
 it("keeps a caller-filtered roster out of the shared projection", async () => {
   const own = facts("own", { key: "agent:helper:own", agentId: "helper" });

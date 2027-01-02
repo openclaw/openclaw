@@ -18,6 +18,7 @@ import {
   readerPlatformSql,
   ReaderAdmissionError,
   requiredReplayPosition,
+  retryableReaderConnection,
 } from "../database-engine/postgres-reader.js";
 import type { PostgresOwnerLock, PostgresReaderInput } from "../database-engine/types.js";
 import { isPostgresWriterOperation } from "../database-engine/writer-operation.js";
@@ -140,6 +141,31 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     this.reader = captureReaderTarget(input, store, version, this);
   }
 
+  private static connectReader(
+    input: PostgresReaderInput,
+    schema: string,
+    anchor: DatabaseSync,
+    storeId: string,
+    reuse?: boolean,
+  ) {
+    const deadline = performance.now() + input.timeoutMs;
+    const connect = (readerTimeoutMs: number, reuseBridge?: boolean) =>
+      new PostgresSyncConnection(input.connection, schema, anchor, storeId, {
+        readOnly: true,
+        readerTimeoutMs,
+        reuse: reuseBridge,
+      });
+    try {
+      return connect(input.timeoutMs, reuse);
+    } catch (error) {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining < 1 || !retryableReaderConnection(error)) {
+        throw error;
+      }
+      return connect(remaining, false);
+    }
+  }
+
   static openReader(
     input: PostgresReaderInput,
     schema: string,
@@ -153,15 +179,11 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     }
     let reader: PostgresSyncConnection | undefined;
     try {
-      reader = new PostgresSyncConnection(input.connection, schema, anchor, storeId, {
-        readOnly: true,
-        readerTimeoutMs: input.timeoutMs,
-        reuse,
-      });
+      reader = PostgresSyncConnection.connectReader(input, schema, anchor, storeId, reuse);
       reader.confirmReaderSource(writerUrl);
       const aurora = reader.prepare(readerPlatformSql).get()?.aurora === 1;
       const position = requiredReplayPosition();
-      const role = waitForReader(reader, aurora, position, reader.readerDeadline!);
+      const role = waitForReader(reader, aurora, position, reader.readerDeadline!, input.maxLagMs);
       const identity = reader.prepare("SELECT store_id FROM openclaw_schema_meta").all();
       if (identity.length !== 1 || identity[0]?.store_id !== storeId) {
         throw new ReaderAdmissionError(postgresReaderBlocked("wrong-store"));
@@ -216,7 +238,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
           return;
         }
       } catch (error) {
-        if (performance.now() >= deadline) {
+        if (
+          performance.now() >= deadline ||
+          (error instanceof Error && "code" in error && error.code === "ETIMEDOUT")
+        ) {
           throw mismatch();
         }
         throw error;
@@ -562,6 +587,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
           state.aurora,
           requiredReplayPosition(),
           this.readerDeadline,
+          state.input.maxLagMs,
         );
         observePostgresReader(describeReplicaLag(role.lag_ms, state.input.maxLagMs));
       } catch (error) {
@@ -679,16 +705,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     let active = this.snapshot;
     if (!active) {
       try {
-        active = new PostgresSyncConnection(
-          input.connection,
+        active = PostgresSyncConnection.connectReader(
+          input,
           this.schema,
           this.anchor,
           this.storeId,
-          {
-            readOnly: true,
-            reuse: true,
-            readerTimeoutMs: input.timeoutMs,
-          },
+          true,
         );
         active.traceStore = this.traceStore;
         if (readerInstance) {

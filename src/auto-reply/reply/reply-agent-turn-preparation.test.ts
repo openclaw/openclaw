@@ -15,6 +15,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { createSessionGoalFixture } from "../../gateway/session-goal.test-support.js";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { releaseSessionControllerClaim } from "../../sessions/session-controller.mailbox.js";
 import * as configuredOwners from "../../state/user-channel-identity-operations.js";
@@ -297,15 +298,21 @@ it.each([
     Atomics.store(generation, 0, Number(allowed));
     using _ = vi
       .spyOn(configuredOwners, "prepareConfiguredCommandOwnerAuthority")
-      .mockResolvedValue({
-        recoveryReference,
-        isCurrent: Object.assign(() => Atomics.load(generation, 0) === 1, {
-          transferable: {
-            generation: generation.buffer,
-            lifetime: { revision: new SharedArrayBuffer(8), epoch: 0n },
-            entries: [],
-          },
-        }),
+      .mockImplementation(async () => {
+        const onWriter = isPostgresWriterOperation();
+        return {
+          recoveryReference,
+          isCurrent: Object.assign(
+            () => (onWriter ? Atomics.load(generation, 0) === 1 : !allowed),
+            {
+              transferable: {
+                generation: generation.buffer,
+                lifetime: { revision: new SharedArrayBuffer(8), epoch: 0n },
+                entries: [],
+              },
+            },
+          ),
+        };
       });
     const turn = await admitted(prepare(queued));
     expect(turn.queued.run).toMatchObject({
@@ -364,7 +371,7 @@ it.each([
     current.goal!.status = change;
   }
   admit(operation, current);
-  state.loadEntry.mockImplementation(() => current);
+  state.loadEntry.mockImplementation(() => (isPostgresWriterOperation() ? current : original));
   const result = await prepare(
     createRun({ goalContinuation: { sessionId: "queued-session", goalId: "goal" } }),
     {
@@ -395,7 +402,9 @@ it.each(["Stop", "session reset", "new input"] as const)(
       state.queueDepth.mockReturnValue(1);
     }
     admit(operation, current);
-    state.loadEntry.mockImplementation(() => current);
+    state.loadEntry
+      .mockImplementationOnce(() => original)
+      .mockImplementation(() => (isPostgresWriterOperation() ? current : original));
     const result = await prepare(
       createRun({
         planFollowup: { sessionId: "queued-session", lifecycleRevision: "revision-1" },
@@ -751,7 +760,9 @@ it.each([
     queued.run.permissionMode = "workspace";
     let readOnly = !atAdmission;
     queued.toolsAllow = { mode: "exact", allow: ["message"] };
-    const readOwnerReadOnly = vi.fn(async () => readOnly);
+    const readOwnerReadOnly = vi.fn(async () =>
+      isPostgresWriterOperation() ? readOnly : !readOnly,
+    );
     queued.run.scheduledAutomation = {
       occurrence: TEST_SCHEDULED_OCCURRENCE,
       job: { id: "daily" } as ScheduledSessionAutomation["job"],
@@ -763,6 +774,7 @@ it.each([
       prepare(queued, {
         opts: {
           onQueuedFollowupAdmitted: async () => {
+            expect(isPostgresWriterOperation()).toBe(false);
             readOnly = atAdmission;
           },
         },

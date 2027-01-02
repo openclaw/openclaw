@@ -85,9 +85,11 @@ export function waitForReader(
   aurora: boolean,
   position: bigint,
   deadline: number,
+  maxLagMs: number,
   target?: ReaderTarget,
 ) {
   const replay = reader.prepare(readerLagSql(aurora));
+  let confirmCommitAge = !aurora;
   for (;;) {
     const progress = replay.get();
     if (!progress || progress.replica !== 1) {
@@ -98,9 +100,10 @@ export function waitForReader(
     } else {
       checkReplicationSource(progress);
     }
-    if (readerCaughtUp(progress, position, deadline)) {
+    if (readerCaughtUp(progress, position, deadline, maxLagMs, confirmCommitAge)) {
       return progress;
     }
+    confirmCommitAge = false;
     reader.exec("SELECT pg_catalog.pg_sleep(0.005)");
   }
 }
@@ -112,7 +115,14 @@ export function admitReaderSnapshot(
   reader: PostgresSqlConnection,
   deadline: number,
 ) {
-  const progress = waitForReader(reader, target.aurora, requiredReplayPosition(), deadline, target);
+  const progress = waitForReader(
+    reader,
+    target.aurora,
+    requiredReplayPosition(),
+    deadline,
+    target.input.maxLagMs,
+    target,
+  );
   const identity = reader
     .prepare(
       `SELECT version::int AS version, store_id, ddl_hash, current_setting('transaction_read_only') AS read_only FROM ${quoteSqliteIdentifier(namespace)}.openclaw_schema_meta WHERE store = ?`,

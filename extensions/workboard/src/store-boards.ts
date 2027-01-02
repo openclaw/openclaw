@@ -10,6 +10,7 @@ import type {
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
 import { WORKBOARD_STATUSES } from "@openclaw/workboard-contract";
+import { getDatabaseEngineInput } from "openclaw/plugin-sdk/database-engine-runtime";
 import { redactClaimToken } from "./card-redaction.js";
 import type {
   PersistedWorkboardAttachment,
@@ -186,6 +187,9 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
 
   listBoards(): Promise<{ boards: WorkboardBoardSummary[] }> {
     return this.runOperation(() => {
+      if (getDatabaseEngineInput("workboard")?.reader) {
+        return this.readBoardSummaries();
+      }
       const writeToken = this.refreshWriteReceipt();
       if (this.boardList) {
         return this.boardList;

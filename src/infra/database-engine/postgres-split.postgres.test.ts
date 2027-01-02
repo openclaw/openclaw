@@ -10,6 +10,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
+import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -644,6 +645,124 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         await expect(loadUnfinishedDeliveries(stateDir, context)).rejects.toThrow(
           /reader blocked/i,
         );
+      });
+    });
+
+    it("keeps every mutating Gateway descriptor on the writer with the reader offline", async () => {
+      const { createCoreGatewayMethodDescriptors, listCoreGatewayMethodNames } =
+        await import("../../gateway/methods/core-method-policy.js");
+      const { runGatewayMethodOperation } = await import("../../gateway/methods/operation.js");
+      const { withIndependentPostgresRead } = await import("./writer-operation.js");
+      const pg = input();
+      const selection = {
+        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+        postgres: {
+          ...pg,
+          reader: {
+            ...pg.reader,
+            connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          },
+        },
+      };
+      await withDatabaseEngineSelection(selection, async () => {
+        const database = withEngineStoreAdmission(() =>
+          openOpenClawStateDatabase({
+            env: { ...process.env, OPENCLAW_STATE_DIR: dirs.make("split-descriptor-") },
+          }),
+        );
+        const probe = withEngineStoreAdmission(() =>
+          database.db.prepare("SELECT pg_is_in_recovery()::int AS replica"),
+        );
+        const dispatch = () => withEngineStoreAdmission(() => probe.get());
+        const methods = createCoreGatewayMethodDescriptors(
+          Object.fromEntries(listCoreGatewayMethodNames().map((name) => [name, dispatch])),
+        );
+        const writes = methods.filter(({ operation }) => operation !== "read");
+        expect(writes.length).toBeGreaterThan(0);
+        for (const { name, operation } of writes) {
+          const params = { dismiss: true, action: "update" };
+          await runGatewayMethodOperation(operation, params, async () => {
+            expect(dispatch(), name).toEqual({ replica: 0 });
+            await Promise.resolve();
+            expect(dispatch(), name).toEqual({ replica: 0 });
+          });
+          expect(isPostgresWriterOperation(), name).toBe(false);
+        }
+        const list = methods.find(({ name }) => name === "cron.list");
+        await expect(
+          runGatewayMethodOperation(list?.operation, {}, async () => dispatch()),
+        ).rejects.toThrow(/reader blocked/i);
+        await runGatewayMethodOperation("write", {}, async () => {
+          await expect(
+            runGatewayMethodOperation(list?.operation, {}, async () => dispatch()),
+          ).rejects.toThrow(/reader blocked/i);
+          expect(() => withIndependentPostgresRead(dispatch)).toThrow(/reader blocked/i);
+          expect(dispatch()).toEqual({ replica: 0 });
+        });
+      });
+    });
+
+    it("checks authorization and handler dispatch for every mutating Gateway RPC offline", async () => {
+      const { sendAuthorizationRequest } =
+        await import("../../gateway/server-methods.authorization.test-support.js");
+      const authorization = await import("../../gateway/server-methods/request-authorization.js");
+      const { createGatewayMethodRegistry } = await import("../../gateway/methods/registry.js");
+      const { listCoreGatewayMethodNames, createCoreGatewayMethodDescriptors } =
+        await import("../../gateway/methods/core-method-policy.js");
+      const pg = input();
+      const selection = {
+        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+        postgres: {
+          ...pg,
+          reader: {
+            ...pg.reader,
+            connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          },
+        },
+      };
+      await withDatabaseEngineSelection(selection, async () => {
+        const db = withEngineStoreAdmission(() =>
+          openOpenClawStateDatabase({
+            env: { ...process.env, OPENCLAW_STATE_DIR: dirs.make("split-dispatch-") },
+          }),
+        );
+        const query = withEngineStoreAdmission(() =>
+          db.db.prepare("SELECT pg_is_in_recovery()::int AS replica"),
+        );
+        const phases: string[] = [];
+        const probe = (phase: string) => {
+          expect(
+            withEngineStoreAdmission(() => query.get()),
+            phase,
+          ).toEqual({ replica: 0 });
+          phases.push(phase);
+        };
+        using admission = vi
+          .spyOn(authorization, "authorizeGatewayRequestPreDispatch")
+          .mockImplementation(async ({ method }) => {
+            probe("authorize:" + method);
+            return { error: null };
+          });
+        const handler: GatewayRequestHandler = ({ req, respond }) => {
+          probe("handler:" + req.method);
+          respond(true, {});
+        };
+        const methods = createCoreGatewayMethodDescriptors(
+          Object.fromEntries(listCoreGatewayMethodNames().map((name) => [name, handler])),
+        );
+        const methodRegistry = createGatewayMethodRegistry(methods);
+        const writes = methods.filter(({ operation }) => operation !== "read");
+        for (const { name } of writes) {
+          phases.length = 0;
+          await sendAuthorizationRequest(
+            name,
+            { action: "update", dismiss: true },
+            { connId: name, methodRegistry },
+          );
+          expect(phases, name).toEqual(["authorize:" + name, "handler:" + name]);
+          expect(isPostgresWriterOperation(), name).toBe(false);
+        }
+        expect(admission).toHaveBeenCalledTimes(writes.length);
       });
     });
 

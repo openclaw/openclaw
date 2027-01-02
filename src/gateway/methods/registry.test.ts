@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
 import type { GatewayRequestHandler } from "../server-methods/types.js";
 import { isSessionProfileDependentMethod } from "../session-method-policy.js";
@@ -7,6 +8,7 @@ import {
   createPluginGatewayMethodDescriptor,
   type GatewayMethodDescriptorInput,
 } from "./descriptor.js";
+import { runGatewayMethodOperation } from "./operation.js";
 import { createCoreGatewayMethodDescriptors, createGatewayMethodRegistry } from "./registry.js";
 
 const handler: GatewayRequestHandler = ({ respond }) => respond(true, { ok: true });
@@ -19,6 +21,51 @@ const core = (
   scope: READ_SCOPE,
   owner: { kind: "core", area: "test" },
   ...overrides,
+});
+
+it("classifies every core method by operation, independently of permission and lifetime", () => {
+  const handlers = Object.fromEntries(listCoreGatewayMethodNames().map((name) => [name, () => {}]));
+  const methods = createCoreGatewayMethodDescriptors(handlers);
+  const missing = methods.filter((method) => !method.operation).map((method) => method.name);
+  expect(missing).toEqual([]);
+  const operation = (name: string) => methods.find((method) => method.name === name)?.operation;
+  for (const name of [
+    "chat.send",
+    "sessions.create",
+    "sessions.patch",
+    "sessions.delete",
+    "cron.acknowledgeFailure",
+    "board.event",
+    "device.token.revoke",
+    "users.prefs.set",
+    "agents.delete",
+    "exec.approvals.set",
+  ]) {
+    expect(operation(name), name).toBe("write");
+  }
+  for (const name of [
+    "status",
+    "cron.list",
+    "sessions.list",
+    "exec.approvals.get",
+    "agents.files.get",
+    "projects.moveSessionOptions",
+    "worktrees.list",
+  ]) {
+    expect(operation(name), name).toBe("read");
+  }
+});
+
+it("restores writer ownership after an independent nested Gateway read", async () => {
+  await runGatewayMethodOperation("write", {}, async () => {
+    expect(isPostgresWriterOperation()).toBe(true);
+    await runGatewayMethodOperation("read", {}, async () => {
+      await Promise.resolve();
+      expect(isPostgresWriterOperation()).toBe(false);
+    });
+    expect(isPostgresWriterOperation()).toBe(true);
+  });
+  expect(isPostgresWriterOperation()).toBe(false);
 });
 
 describe("gateway method registry", () => {
