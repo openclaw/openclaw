@@ -50,10 +50,11 @@ const loadPlanUsage = createLazyRuntimeSurface(
 );
 
 export function buildGoogleProvider(): ProviderPlugin {
+  const apiKeyEnv = new Set(["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
   return {
     ...googleProviderDiscovery,
     hookAliases: ["google-antigravity", "google-vertex", "google-interactions"],
-    envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    envVars: [...apiKeyEnv],
     auth: [
       googlePlanAuthMethod,
       createProviderApiKeyAuthMethod({
@@ -154,6 +155,15 @@ export function buildGoogleProvider(): ProviderPlugin {
         isOfficialGoogleAiStudioBaseUrl(ctx.model.baseUrl)
           ? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(ctx.modelId)?.compat?.codeMode
           : undefined;
+      const compat = { ...ctx.model.compat, ...(codeMode ? { codeMode } : {}) };
+      if (ctx.provider === "google" && ctx.model.provider === "google") {
+        compat.secretEgress = {
+          apiKeyEnv,
+          apiKeyHeader: api === "google-interactions" ? "x-goog-api-key" : undefined,
+        };
+      } else {
+        delete compat.secretEgress;
+      }
       const input = (ctx.model.input as string[]).filter((type) => type !== "video");
       const supportsVideo =
         ctx.provider === "google" &&
@@ -163,7 +173,7 @@ export function buildGoogleProvider(): ProviderPlugin {
       return {
         ...ctx.model,
         api,
-        ...(codeMode ? { compat: { ...ctx.model.compat, codeMode } } : {}),
+        compat: Object.keys(compat).length ? compat : undefined,
         input: supportsVideo ? [...input, "video"] : input,
       } as typeof ctx.model;
     },

@@ -9,7 +9,6 @@ import {
   findActiveDegradedSecretOwner,
   SecretSurfaceUnavailableError,
 } from "../secrets/runtime-degraded-state.js";
-import { mintSecretSentinel } from "../secrets/sentinel.js";
 import * as authConfig from "./model-auth-provider-config.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 
@@ -49,9 +48,7 @@ export function resolveManagedSecretRefRuntimeProviderAuth(params: {
   return {
     ...resolved,
     apiKey: params.secretSentinels
-      ? mintSecretSentinel(resolved.apiKey, {
-          label: `model-auth:${params.provider}`,
-        })
+      ? authConfig.protectSecretRefApiKey(resolved.apiKey, params.provider)
       : resolved.apiKey,
   };
 }

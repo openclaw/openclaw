@@ -114,9 +114,16 @@ describe("buildGoogleProvider createStreamFn", () => {
   it.each([
     ["google-vertex", "google-vertex"],
     ["custom-google", "google-generative-ai"],
-  ] as const)("strips inherited video for %s routes", (providerId, api) => {
-    const normalized = normalizeVideo({ provider: providerId, api });
+    ["custom-google", "google-interactions"],
+  ] as const)("strips inherited Google capabilities for %s on %s", (providerId, api) => {
+    const inherited = normalizeVideo({
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com",
+    });
+    assert(inherited?.compat?.secretEgress);
+    const normalized = normalizeVideo({ ...inherited, provider: providerId, api });
     expect(normalized?.input).toEqual(["text", "image"]);
+    expect(normalized?.compat?.secretEgress).toBeUndefined();
   });
 
   it("publishes every listed model id, including hidden non-chat rows", async () => {
@@ -226,10 +233,16 @@ describe("Google catalog transport defaults", () => {
       model: { ...catalogModel, baseUrl },
       config: { models: { providers: { google: providerConfig } } },
     });
+    const expectedApi =
+      api ?? (baseUrl === endpoints[0] ? "google-interactions" : "google-generative-ai");
     expect(resolved).toMatchObject({
       id: catalogModel.id,
       baseUrl,
-      api: api ?? (baseUrl === endpoints[0] ? "google-interactions" : "google-generative-ai"),
+      api: expectedApi,
+    });
+    expect(resolved?.compat?.secretEgress).toEqual({
+      apiKeyEnv: new Set(["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+      apiKeyHeader: expectedApi === "google-interactions" ? "x-goog-api-key" : undefined,
     });
   });
 
@@ -284,6 +297,10 @@ describe("Google catalog transport defaults", () => {
       expect(resolved?.compat).toEqual({
         supportsTemperature: false,
         codeMode: codeMode ?? "preferred",
+        secretEgress: {
+          apiKeyEnv: new Set(["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+          apiKeyHeader: "x-goog-api-key",
+        },
       });
     },
   );

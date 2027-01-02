@@ -145,6 +145,13 @@ the first, and `available` means that it is ready to use. `video providers` and
 `agents.defaults.imageModel.fallbacks`. Remote image URLs follow the normal
 media-fetch rules.
 
+In Gateway exec, Gemini image descriptions using the Google Interactions API
+can use a protected `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Allow
+`generativelanguage.googleapis.com` for the key in the
+[secret egress proxy](/gateway/secrets/secret-store-and-egress#secret-egress-proxy).
+If `NO_PROXY`, a proxy override, or custom TLS settings prevent that route,
+use the agent's `view_image` tool.
+
 For local vision models, see [Ollama](/providers/ollama#vision-and-image-description)
 and [llmman](/providers/llmman#vision-and-image-description).
 

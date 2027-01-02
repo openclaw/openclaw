@@ -6,7 +6,9 @@ import type { ProviderThinkingProfile } from "./provider-thinking.types.js";
 
 export type ProviderRuntimeModel = Omit<Model, "compat"> & {
   compat?: ModelCompatConfig &
-    Pick<OpenAIResponsesCompat, "supportedServiceTiers" | "retryOnServiceTierNotAllowed">;
+    Pick<OpenAIResponsesCompat, "supportedServiceTiers" | "retryOnServiceTierNotAllowed"> & {
+      secretEgress?: { apiKeyEnv: ReadonlySet<string>; apiKeyHeader?: string };
+    };
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextTokens?: number;
