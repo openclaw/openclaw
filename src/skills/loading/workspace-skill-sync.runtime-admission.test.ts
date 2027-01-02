@@ -1543,7 +1543,9 @@ describe("registered guests upgrading a released workspace", () => {
           };
           await check();
           expect(retire).toHaveBeenCalledOnce();
-          if (change !== "rollback") await fs.access(previous!.readPath);
+          if (change !== "rollback") {
+            await fs.access(previous!.readPath);
+          }
           await check();
           expect(retire).toHaveBeenCalledTimes(2);
           for (const [call] of retire.mock.calls) {
@@ -1575,7 +1577,9 @@ describe("registered guests upgrading a released workspace", () => {
           runCommand: vi.fn(),
           listPublished: async () => new Map(receipts),
           publish: async ({ destination, checkpoint }) => {
-            if (receipts.has(destination)) return "verified";
+            if (receipts.has(destination)) {
+              return "verified";
+            }
             await checkpoint!();
             const created = "a".repeat(64) + "-" + String(receipts.size).repeat(64);
             receipts.set(destination, created);

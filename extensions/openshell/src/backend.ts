@@ -813,7 +813,9 @@ class OpenShellSandboxBackendImpl {
         handle.skillRuntimeTransport.retire = ({ destination, receipt, signal }) =>
           this.runWorkspaceOperation(async () => {
             const row = await this.guestPublications().observe(destination);
-            if (!row.value || row.value.receipt !== receipt) return;
+            if (!row.value || row.value.receipt !== receipt) {
+              return;
+            }
             const result = await this.syncRemoteSkillAfterSeed({
               destination,
               signal,
@@ -1087,8 +1089,8 @@ class OpenShellSandboxBackendImpl {
       throw new Error("OpenShell requires a durable checkpoint before creating a skill");
     }
     const row = await this.guestPublications().observe(destination);
-    const inventory = files.map(({ path, sha256, executable, sizeBytes }) => ({
-      path,
+    const inventory = files.map(({ path: filePath, sha256, executable, sizeBytes }) => ({
+      path: filePath,
       sha256,
       executable,
       sizeBytes,

@@ -466,11 +466,15 @@ function isBusyRemovalError(error: unknown): boolean {
 }
 
 async function matchesSyncedSkillHost(folder: string, copy: SyncedGuestCopy) {
-  if ((await readSyncedSkillHost(folder)) !== copy.host) return false;
+  if ((await readSyncedSkillHost(folder)) !== copy.host) {
+    return false;
+  }
   try {
     return prepareSkillBundle(await readSkillBundleTree(folder)).revision === copy.revision;
   } catch (error) {
-    if (error instanceof SkillLibraryError && error.code === "INVALID_BUNDLE") return false;
+    if (error instanceof SkillLibraryError && error.code === "INVALID_BUNDLE") {
+      return false;
+    }
     throw error;
   }
 }

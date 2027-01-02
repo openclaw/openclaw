@@ -259,7 +259,9 @@ export function prepareOpenShellSkillPublication({
           bytes.length !== file.sizeBytes ||
           createHash("sha256").update(bytes).digest("hex") !== file.sha256
         ) {
-          if (moved) throw retained();
+          if (moved) {
+            throw retained();
+          }
           return "occupied";
         }
         offset += file.sizeBytes;
