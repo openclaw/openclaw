@@ -40,8 +40,9 @@ import {
   type AgentHarnessIsolatedCompletionParams,
 } from "./isolated-completion-model-authority.js";
 import {
+  isRetryableIsolatedFailure,
+  isRetryableIsolatedQuotaFailure,
   requireIsolatedAssistantText,
-  resolveRetryableIsolatedQuotaReason,
   type IsolatedCompletionResult,
 } from "./isolated-completion-output.js";
 import { createIsolatedProfileRotation } from "./isolated-completion-profile-rotation.js";
@@ -635,17 +636,21 @@ async function runIsolatedCompletionOwned(
             const candidate = await pending;
             execution.assertCurrent();
             assertCurrent();
-            const quotaReason = resolveRetryableIsolatedQuotaReason(candidate.assistant);
-            if (quotaReason) {
+            const recovering = Boolean(rotateProfile && harnessAuth);
+            if (
+              isRetryableIsolatedQuotaFailure(candidate.assistant) ||
+              (recovering && isRetryableIsolatedFailure(candidate.assistant))
+            ) {
               if (rotateProfile && authorization.owner === "host" && authorization.auth.profileId) {
                 const rotation = await rotateProfile({
                   assistant: candidate.assistant,
-                  reason: quotaReason,
                   profileId: authorization.auth.profileId,
                   model: authorization.model,
                 });
                 assertCurrent();
-                if (rotation && !harnessAuth) {
+                if (!rotation) {
+                  pendingAttempts.length = 0;
+                } else if (!harnessAuth) {
                   harnessAuth = rotation;
                   pendingAttempts.push(...rotation.attempts);
                 }

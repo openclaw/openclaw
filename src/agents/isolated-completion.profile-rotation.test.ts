@@ -27,6 +27,7 @@ vi.mock("./auth-profiles/usage.js", async (importOriginal) => ({
 
 const first = "openai:first";
 const backup = "openai:backup";
+const third = "openai:third";
 const rateLimit = "429 Too many requests. Retry after 90 seconds.";
 const billing = "Your credit balance is too low to access the API.";
 
@@ -46,7 +47,7 @@ let store: ReturnType<typeof prepareQuotaProfiles>;
 beforeEach(() => {
   resetIsolatedCompletionTestState();
   store = prepareQuotaProfiles();
-  prepareAttempts([first, backup]);
+  prepareAttempts([first, backup, third]);
   mocks.prepareSimpleCompletionModel.mockImplementation(
     async ({ profileId = first }: { profileId?: string }) => ({
       model: { provider: "openai", id: "gpt-test", api: "openai-responses" },
@@ -80,6 +81,7 @@ it.each([
 });
 
 it("reports the first limit after every account was tried once", async () => {
+  prepareAttempts([first, backup]);
   await expect(
     complete({ [first]: rateLimit, [backup]: "429 Too many requests. Retry after 120 seconds." }),
   ).rejects.toMatchObject({ code: "output-rejected", cause: { retryAfterMs: 90_000 } });
@@ -91,6 +93,7 @@ it("reports the first limit after every account was tried once", async () => {
 });
 
 it("skips an account that is cooling down for the same model", async () => {
+  prepareAttempts([first, backup]);
   mocks.ensureAuthProfileStore.mockReturnValue({
     ...store,
     usageStats: {
@@ -106,9 +109,31 @@ it("skips an account that is cooling down for the same model", async () => {
 });
 
 it.each([
+  ["sign-in refusal", "401 Invalid API key", "auth", [first, backup, third]],
+  ["request error", "400 Invalid request", undefined, [first, backup]],
+])("keeps the first limit after a second account's %s", async (_name, message, reason, used) => {
+  await expect(
+    complete({ [first]: rateLimit, [backup]: message, [third]: rateLimit }),
+  ).rejects.toMatchObject({ retryableRateLimit: true, cause: { retryAfterMs: 90_000 } });
+  expect(usedProfiles()).toEqual(used);
+  expect(limitedProfiles()[1]).toEqual(reason && [backup, reason]);
+});
+
+it("records the limit when no other account can be tried", async () => {
+  prepareAttempts([first]);
+  await expect(complete({ [first]: rateLimit })).rejects.toThrow(rateLimit);
+  expect(usedProfiles()).toEqual([first]);
+  expect(limitedProfiles()).toEqual([[first, "rate_limit"]]);
+});
+
+it("tries the next account when the limit cannot be saved", async () => {
+  hoisted.markAuthProfileFailure.mockRejectedValueOnce(new Error("store is read-only"));
+  await expect(complete({ [first]: rateLimit })).resolves.toMatchObject({ text: backup });
+});
+
+it.each([
   ["a chosen account", rateLimit, { authProfileId: first }, () => {}],
   ["a refused sign-in", "403 Permission denied", {}, () => {}],
-  ["the only account", rateLimit, {}, () => prepareAttempts([first])],
   [
     "a failed account lookup",
     rateLimit,

@@ -24,11 +24,10 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
       "output-rejected",
       assistant.errorMessage?.trim() ||
         `Isolated completion failed with stop reason ${assistant.stopReason}.`,
-      (assistant.stopReason === "error" && !isTerminalAssistantError(assistant)) ||
-        assistant.stopReason === "aborted"
+      isRetryableIsolatedFailure(assistant) || assistant.stopReason === "aborted"
         ? {
             cause: buildAssistantFailoverSignal(assistant),
-            retryableRateLimit: resolveRetryableIsolatedQuotaReason(assistant) === "rate_limit",
+            retryableRateLimit: resolveRetryableQuotaReason(assistant) === "rate_limit",
           }
         : undefined,
     );
@@ -54,7 +53,7 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
   return textParts.join("").trim();
 }
 
-export function resolveRetryableIsolatedQuotaReason(
+function resolveRetryableQuotaReason(
   assistant: AssistantMessage,
 ): "rate_limit" | "billing" | undefined {
   const reason = classifyAssistantFailoverReason(assistant);
@@ -62,4 +61,12 @@ export function resolveRetryableIsolatedQuotaReason(
     assistant.content.every((block) => block.type === "text" || block.type === "thinking")
     ? reason
     : undefined;
+}
+
+export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
+  return resolveRetryableQuotaReason(assistant) !== undefined;
+}
+
+export function isRetryableIsolatedFailure(assistant: AssistantMessage): boolean {
+  return assistant.stopReason === "error" && !isTerminalAssistantError(assistant);
 }
