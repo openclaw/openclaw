@@ -1,15 +1,91 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Header, type HeaderData } from "tar/raw";
 import { expect, it } from "vitest";
 import { hasMlxNativeProofInputs } from "../../scripts/ci-changed-scope.mjs";
 import {
   projectMlxSettingsManifest,
   verifyMlxSettingsPackageProjection,
 } from "../../scripts/lib/macos-mlx-settings-manifest.mts";
-import { execNodeEvalSync } from "../../src/test-utils/node-process.js";
+import { execNodeEvalSync, resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+const sourceExtractor = fileURLToPath(
+  new URL("../../scripts/lib/macos-mlx-settings-source.mts", import.meta.url),
+);
+
+function extractSource(root: string) {
+  return spawnSync(resolveTestNodeExecPath(), [sourceExtractor, "stable.tar", "stable"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, PATH: root },
+    timeout: 10_000,
+  });
+}
+
+it.skipIf(process.platform === "win32")(
+  "extracts a Git source archive with executable files, long names and internal links without Python",
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mlx-source-"));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: root,
+          encoding: "utf8",
+          env: { HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" },
+          timeout: 10_000,
+        }).trim();
+      git("init", "-q");
+      const file = "x".repeat(110);
+      const input = Buffer.from([0xff, 0, 1]);
+      fs.writeFileSync(path.join(root, file), input, { mode: 0o755 });
+      fs.mkdirSync(path.join(root, "bin"));
+      fs.symlinkSync("../" + file, path.join(root, "bin", "tool"));
+      git("add", "--", file, "bin");
+      git("archive", "--format=tar", "--output=stable.tar", git("write-tree"));
+      const result = extractSource(root);
+      expect(result.status, result.stderr).toBe(0);
+      const tool = path.join(root, "stable", "bin", "tool");
+      expect(fs.readlinkSync(tool)).toBe("../" + file);
+      expect(fs.readFileSync(tool)).toEqual(input);
+      expect(fs.statSync(tool).mode & 0o100).toBe(0o100);
+      expect(extractSource(root).status).toBe(1);
+      expect(fs.readFileSync(tool)).toEqual(input);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+const rejectedEntries: HeaderData[] = [
+  { path: ".git/config" },
+  { path: "../outside" },
+  { type: "SymbolicLink", linkpath: "/outside" },
+  { type: "SymbolicLink", linkpath: "../outside" },
+  { type: "Link", linkpath: "source" },
+  { size: 2 * 1024 ** 3 + 1 },
+  { size: 512 },
+];
+
+it.each(rejectedEntries)("rejects invalid source archives before extraction %j", (entry) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mlx-source-"));
+  try {
+    const header = Buffer.alloc(512);
+    new Header({ path: "fixture", type: "File", size: 0, mode: 0o644, ...entry }).encode(header);
+    fs.writeFileSync(
+      path.join(root, "stable.tar"),
+      entry.size ? header : Buffer.concat([header, Buffer.alloc(1024)]),
+    );
+    const result = extractSource(root);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr.trim()).toMatch(/\[macos-mlx-settings-source\] FAILED \(exit 1\)$/u);
+    expect(fs.existsSync(path.join(root, "stable"))).toBe(false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it("restricts the real settings test target through one manifest insertion", () => {
   const original = fs.readFileSync(
@@ -379,6 +455,7 @@ it.each([
   "scripts/test-macos-mlx-settings.mts",
   "scripts/lib/native-ci-budget.mts",
   "scripts/lib/macos-mlx-settings-manifest.mts",
+  "scripts/lib/macos-mlx-settings-source.mts",
   "scripts/test-macos-native.mts",
   "test/helpers/macos-mlx-settings-producer.ts",
   "apps/macos/Tests/OpenClawIPCTests/MLXSettingsUpgradeTests.swift",
