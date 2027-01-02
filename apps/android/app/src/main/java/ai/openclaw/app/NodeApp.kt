@@ -1,7 +1,7 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.chat.ToolDisplayConfig
 import ai.openclaw.app.chat.AndroidClientDatabases
+import ai.openclaw.app.chat.ToolDisplayConfig
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.notifyNativeLocaleChanged
@@ -57,9 +57,16 @@ class NodeApp : Application() {
   private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val runtimeLock = Any()
   private var runtimeInstance: NodeRuntime? = null
-  private val clientDatabaseOwner = lazy {
-    AndroidClientDatabases.start(this, registeredGatewayIds = prefs.gatewayRegistry.entries.value.map { it.stableId }.toSet())
-  }
+  private val clientDatabaseOwner =
+    lazy {
+      AndroidClientDatabases.start(
+        this,
+        registeredGatewayIds =
+          prefs.gatewayRegistry.entries.value
+            .map { it.stableId }
+            .toSet(),
+      )
+    }
   private val nodeServiceControlLock = Any()
 
   private class NodeServiceIntent

@@ -253,8 +253,7 @@ internal class ChatComposerTextDraftStore(
     publishSnapshot()
   }
 
-  internal fun snapshot(onOmitted: (ChatComposerOwner) -> Unit = {}): ArrayList<String> =
-    encodeChatComposerDrafts(drafts, mentions, pendingSends.values, onOmitted)
+  internal fun snapshot(onOmitted: (ChatComposerOwner) -> Unit = {}): ArrayList<String> = encodeChatComposerDrafts(drafts, mentions, pendingSends.values, onOmitted)
 }
 
 private fun encodeChatComposerDrafts(

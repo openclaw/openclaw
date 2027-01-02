@@ -112,8 +112,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
@@ -1021,7 +1021,7 @@ internal fun ChatScreen(
             {
               ClawSecondaryButton(
                 text = nativeString("Learn more"),
-                onClick = { uriHandler.openUri("https://docs.openclaw.ai/platforms/android#chat") },
+                onClick = { runCatching { uriHandler.openUri("https://docs.openclaw.ai/platforms/android#chat") } },
               )
             }
           } else if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
