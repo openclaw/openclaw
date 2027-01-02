@@ -592,19 +592,12 @@ These hooks are optional. Use them when the channel needs previews, its own stat
 
 ### Outbound adapters
 
-| Item                        | Meaning                                                                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `chunker(text, limit, ctx)` | Splits text. Apply `ctx.formatting` values such as `maxLinesPerMessage` here, not after chunking.                                           |
-| `replyToIdSource`           | `implicit` or `explicit`: where the native reply target came from. Explicit reply tags do not use up an implicit single-use reply.          |
-| `sessionKey`                | The session that produced the send, not one inferred from the target. It does not say whether a user or an internal event started the turn. |
-
-Use optional `outbound.deliveryPlacement` when a send resolves a user or alias to a
-physical chat. `captureTransportContext` copies the transport's verified binding
-from receipt metadata; `resolveDeliveryPlacement` checks it against the intended
-account, target and thread and every reported destination. Return `undefined`
-for contradictory or unverified placement, or `{ canonicalTo? }` for a match.
-This works for registered installed plugins as well as bundled channels. It does
-not replace the host's concrete message-ID and complete-batch checks.
+| Item                        | Meaning                                                                                                                                                                                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `chunker(text, limit, ctx)` | Splits text. Apply `ctx.formatting` values such as `maxLinesPerMessage` here, not after chunking.                                                                                                                                                                  |
+| `replyToIdSource`           | `implicit` or `explicit`: where the native reply target came from. Explicit reply tags do not use up an implicit single-use reply.                                                                                                                                 |
+| `sessionKey`                | The session that produced the send, not one inferred from the target. It does not say whether a user or an internal event started the turn.                                                                                                                        |
+| `deliveryPlacement`         | Optional alias-to-chat verification for registered adapters. `captureTransportContext` copies receipt metadata; `resolveDeliveryPlacement` checks account, destinations and threads, returning `{ canonicalTo? }` or `undefined`. Host receipt checks still apply. |
 
 ### Payload helpers
 

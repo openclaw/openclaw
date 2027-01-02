@@ -289,12 +289,15 @@ describe("resolveMSTeamsSendContext", () => {
         conversation: { id: targetId, conversationType },
       });
 
-      await sendMessageMSTeams({
+      const result = await sendMessageMSTeams({
         cfg: createConfig({ replyStyle: "thread" }),
         to: `conversation:${targetId};messageid=root-1`,
         text: "parity proof",
       });
 
+      expect(result.receipt.parts[0]?.raw?.meta).toMatchObject({
+        msteamsPreparedRoute: { threadId: conversationType === "channel" ? "root-1" : undefined },
+      });
       expect(store.get).toHaveBeenCalledWith(targetId);
       expect(getActivities).toHaveBeenCalledExactlyOnceWith(`${targetId}${expectedSuffix}`);
       expect(createActivity).toHaveBeenCalledWith(

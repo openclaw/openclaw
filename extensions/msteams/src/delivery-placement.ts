@@ -12,7 +12,9 @@ export const msteamsDeliveryPlacement: NonNullable<ChannelOutboundAdapter["deliv
       !route.accountId.trim() ||
       typeof route.conversationId !== "string" ||
       !route.conversationId.trim() ||
-      (route.userId !== undefined && (typeof route.userId !== "string" || !route.userId.trim()))
+      (route.userId !== undefined && (typeof route.userId !== "string" || !route.userId.trim())) ||
+      (route.threadId !== undefined &&
+        (typeof route.threadId !== "string" || !route.threadId.trim()))
     ) {
       return undefined;
     }
@@ -20,6 +22,7 @@ export const msteamsDeliveryPlacement: NonNullable<ChannelOutboundAdapter["deliv
       accountId: route.accountId,
       conversationId: route.conversationId,
       userId: route.userId,
+      threadId: route.threadId,
     };
   },
   resolveDeliveryPlacement: ({ intended, reported, contexts }) => {
@@ -28,6 +31,8 @@ export const msteamsDeliveryPlacement: NonNullable<ChannelOutboundAdapter["deliv
       return undefined;
     }
     const directConversation = target.replace(/^conversation:/i, "");
+    const requestedThread =
+      intended.threadId == null ? undefined : String(intended.threadId).trim() || undefined;
     const first = contexts[0];
     if (
       contexts.some(
@@ -35,7 +40,8 @@ export const msteamsDeliveryPlacement: NonNullable<ChannelOutboundAdapter["deliv
           normalizeAccountId(typeof route.accountId === "string" ? route.accountId : undefined) !==
             normalizeAccountId(intended.accountId) ||
           route.conversationId !== first?.conversationId ||
-          route.userId !== first?.userId,
+          route.userId !== first?.userId ||
+          route.threadId !== first?.threadId,
       )
     ) {
       return undefined;
@@ -53,8 +59,8 @@ export const msteamsDeliveryPlacement: NonNullable<ChannelOutboundAdapter["deliv
         (to) =>
           normalizeMSTeamsMessagingTarget(to)?.replace(/^conversation:/i, "") === conversationId,
       ) ||
-      !reported.threads.every((thread) => thread === String(intended.threadId ?? "").trim()) ||
-      (directConversation !== conversationId && intended.threadId != null)
+      !reported.threads.every((thread) => thread === first?.threadId) ||
+      (requestedThread !== undefined && requestedThread !== first?.threadId)
     ) {
       return undefined;
     }

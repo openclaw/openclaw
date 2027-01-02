@@ -118,6 +118,7 @@ function createMSTeamsSendReceipt(params: {
           accountId: params.ctx.accountId,
           conversationId: params.ctx.conversationId,
           userId: params.ctx.deliveryUserId,
+          threadId: params.ctx.threadActivityId,
         },
       },
     })),
