@@ -569,7 +569,10 @@ export function createConfigWriteCoordinator({
     confirmLost: async (client, patch) => {
       let current = false;
       for (let failures = 0; !current;) {
-        await (state.connected || connectionEnded() || connectionWake.promise);
+        await (state.connected ||
+          connectionEnded() ||
+          state.client !== client ||
+          connectionWake.promise);
         if (isDisposed() || connectionEnded() || state.client !== client) {
           return false;
         }

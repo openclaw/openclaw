@@ -56,9 +56,12 @@ async function changeMachine(
   config: RuntimeConfigCapability,
   previous?: Machine,
   next?: Omit<Machine, "credentials"> & { edits: CredentialEdits },
-  canDispatch?: () => boolean,
+  canceled?: () => boolean,
 ) {
   const saved = await config.patchFromSnapshot((base) => {
+    if (canceled?.()) {
+      return { options: { raw: {}, note: "", canDispatch: () => false } };
+    }
     const current = previous && machineIn(base, previous.name);
     if (
       previous &&
@@ -88,7 +91,6 @@ async function changeMachine(
       options: {
         note: "Update SSH machines",
         raw: { gateway: { nodes: { ssh: changes } } },
-        canDispatch,
       },
     };
   });
@@ -206,7 +208,7 @@ export function SshMachineForm(props: {
           port: Number(data.get("port")),
           edits,
         },
-        () => form.isConnected,
+        () => !form.isConnected,
       );
       if (form.isConnected) {
         props.close();

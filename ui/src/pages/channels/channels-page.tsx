@@ -359,7 +359,7 @@ export function ChannelsPage() {
       if (channelCapability.state.configEdits[channelId] !== edits) {
         return false;
       }
-      if (sent) {
+      if (sent && !(config.connected && config.client === client)) {
         interruptedSave = { channelId, edits };
         setSaveFeedback({ channelId, kind: "interrupted" });
         void confirmInterruptedSave();
@@ -401,7 +401,11 @@ export function ChannelsPage() {
     const config = context.runtimeConfig.state;
     const previous = config.configSnapshot;
     await context.runtimeConfig.refresh();
-    if (config.configSnapshot === previous || !config.connected) {
+    if (
+      config.configSnapshot === previous ||
+      !config.connected ||
+      config.configSnapshot?.valid === false
+    ) {
       interruptedSave ??= pending;
       return;
     }
