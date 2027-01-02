@@ -4744,6 +4744,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"ui-call","surface":"android","id":"native.android.cee2b043b9ff723d","source":"Groups"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"ui-call","surface":"android","id":"native.android.ccc5760f719f1aac","source":"Loading"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"ui-call","surface":"android","id":"native.android.e9acea3bb711db78","source":"More"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"ui-call","surface":"android","id":"native.android.fb1a16928502a28b","source":"New chat"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"ui-call","surface":"android","id":"native.android.74e5d0ad2769f490","source":"New session"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"ui-call","surface":"android","id":"native.android.84244f73da2b8e3b","source":"OpenClaw"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"ui-call","surface":"android","id":"native.android.e4be4e3b8a59e21f","source":"Pinned"},
