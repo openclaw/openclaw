@@ -13,6 +13,13 @@ import {
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
 import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
+import {
+  hasExplicitHookPolicyConfig,
+  normalizePluginsConfig,
+  resolveEffectivePluginActivationState,
+  resolveMemorySlotDecision,
+  resolveSelectedContextEnginePluginIdFromConfig,
+} from "./config-state.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -117,6 +124,64 @@ function pushNonBundledChannelConfigDescriptorDiagnostic(params: {
     pluginId: sanitizeForLog(params.record.id),
     source: sanitizeForLog(params.record.manifestPath),
     message: `channel plugin manifest declares ${safeMissingChannels.join(", ")} without channelConfigs metadata; add openclaw.plugin.json#channelConfigs so config schema and setup surfaces work before runtime loads. Channels without channelConfigs still appear in channel listings, but setup UI may be limited.`,
+  });
+}
+
+function pushStandaloneFileStartupDiagnostic(params: {
+  record: PluginManifestRecord;
+  records: readonly PluginManifestRecord[];
+  diagnostics: PluginDiagnostic[];
+  explicitConfiguredFileSources: ReadonlySet<string>;
+  config: OpenClawConfig;
+}): void {
+  const { record, records, config } = params;
+  const { id, kind, origin, activation } = record;
+  if (
+    origin !== "config" ||
+    activation?.onStartup !== undefined ||
+    !params.explicitConfiguredFileSources.has(path.resolve(record.source))
+  ) {
+    return;
+  }
+  const normalized = normalizePluginsConfig(config.plugins);
+  const { slots } = normalized;
+  const state = resolveEffectivePluginActivationState({
+    id,
+    origin,
+    config: normalized,
+    channelIds: record.channels,
+    rootConfig: config,
+  });
+  if (!state.enabled || !state.explicitlyEnabled) {
+    return;
+  }
+  const entry = normalized.entries[normalizePluginPolicyId(id)];
+  const { tools, agentToolResultMiddleware, trustedToolPolicies } = record.contracts ?? {};
+  if (
+    activation?.onCapabilities?.includes("hook") ||
+    hasExplicitHookPolicyConfig(entry) ||
+    [tools, agentToolResultMiddleware, trustedToolPolicies].some((ids) => ids?.length) ||
+    (entry?.enabled === true && record.channels.length > 0)
+  ) {
+    return;
+  }
+  const memory = resolveMemorySlotDecision({ id, kind, slot: slots.memory, selectedId: null });
+  if (
+    memory.selected ||
+    !memory.enabled ||
+    resolveSelectedContextEnginePluginIdFromConfig(normalized, slots.contextEngine, records) === id
+  ) {
+    return;
+  }
+  const fixHint =
+    "Set activation.onStartup to true to request startup with the Gateway, or to false to rely on other triggers. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference";
+  params.diagnostics.push({
+    level: "warn",
+    code: "implicit-startup-lost",
+    fixHint,
+    pluginId: sanitizeForLog(id),
+    source: sanitizeForLog(record.manifestPath),
+    message: `Plugin file "${sanitizeForLog(id)}" has a manifest without activation.onStartup, so the Gateway does not start it just because it is enabled, as it does for a plugin file without a manifest. Other triggers can still start it. ${fixHint}`,
   });
 }
 
@@ -525,6 +590,13 @@ export function buildPluginManifestRegistry(
       });
     }
     pushNonBundledChannelConfigDescriptorDiagnostic({ record, diagnostics, normalized });
+    pushStandaloneFileStartupDiagnostic({
+      record,
+      records: plugins,
+      diagnostics,
+      explicitConfiguredFileSources,
+      config,
+    });
   }
   return { plugins, diagnostics: dedupePluginDiagnostics(diagnostics, discovered) };
 }

@@ -379,6 +379,17 @@ export function isTestDefaultMemorySlotDisabled(
   );
 }
 
+export function hasExplicitHookPolicyConfig(
+  entry: NormalizedPluginsConfig["entries"][string] | undefined,
+): boolean {
+  return (
+    entry?.hooks?.allowConversationAccess === true ||
+    entry?.hooks?.allowPromptModification === true ||
+    entry?.hooks?.timeoutMs !== undefined ||
+    (entry?.hooks?.timeouts !== undefined && Object.keys(entry.hooks.timeouts).length > 0)
+  );
+}
+
 export function resolveEffectivePluginActivationState(params: {
   id: string;
   origin: PluginOrigin;

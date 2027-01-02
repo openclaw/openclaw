@@ -400,6 +400,36 @@ describe("plugins cli list", () => {
     },
   );
 
+  it.each([
+    { code: "implicit-startup-lost" as const, exitCode: 0 },
+    { code: undefined, exitCode: 1 },
+  ])("shows plugin warnings with code $code and exits $exitCode", async ({ code, exitCode }) => {
+    const message = "has a manifest without activation.onStartup";
+    const mockWarning = () => {
+      mockPluginDoctorValidationWarnings([
+        { path: "plugins.entries.tool-policy", message: `plugin tool-policy: ${message}`, code },
+      ]);
+      mockDoctorReport({
+        diagnostics: [{ level: "warn", code, pluginId: "tool-policy", message }],
+      });
+    };
+
+    mockWarning();
+    expect(await doctor()).toContain(`- tool-policy: ${message}`);
+    expect(process.exitCode).toBe(exitCode);
+
+    logs.length = 0;
+    mockWarning();
+    expect(JSON.parse(await doctor("--json"))).toMatchObject({
+      ok: exitCode === 0,
+      diagnostics: [{ level: "warn", message }],
+      configurationWarnings: code
+        ? []
+        : [`- plugins.entries.tool-policy: plugin tool-policy: ${message}`],
+    });
+    expect(process.exitCode).toBe(exitCode);
+  });
+
   it("refreshes the persisted plugin registry on request", async () => {
     refreshRegistry.mockResolvedValue({
       plugins: [
