@@ -427,6 +427,50 @@ describe("Telegram registered action authority and input contracts", () => {
     );
   });
 
+  it.each([77, 78])("checks the observed private topic before editing target topic %s", async (topicId) => {
+    const observed = await recordOutboundMessageForPromptContext({
+      cfg,
+      account: { accountId: "default" },
+      chatId: "1234",
+      messageId: 42,
+      successfulSendThread: { scope: "dm", id: 77 },
+      message: {
+        message_id: 42,
+        chat: { id: 1234, type: "private", first_name: "Fixture" },
+        from: { id: 123456, is_bot: true, first_name: "Test Bot" },
+        message_thread_id: 77,
+        text: "Previous update",
+      },
+    });
+    expect(observed).toBe(true);
+    const edit = invoke("edit", {
+      chatId: `1234:topic:${topicId}`, messageId: 42, message: "Updated",
+    }, {
+      conversationReadOrigin: "delegated",
+      requesterAccountId: "default",
+      assertScheduledMessageEdit: () => {},
+    });
+    if (topicId === 77) {
+      await edit;
+      expect(requests.map(({ method, fields }) => [method, fields.chat_id, fields.message_id]))
+        .toEqual([["editMessageText", "1234", 42]]);
+    } else {
+      await expect(edit).rejects.toThrow("provider-observed binding");
+      expect(requests).toEqual([]);
+    }
+  });
+
+  it("gives a scoped owner a supported recovery step for missing observation without HTTP", async () => {
+    await expect(invoke("edit", {
+      chatId: "-1001:topic:1", messageId: 42, message: "Updated",
+    }, {
+      conversationReadOrigin: "delegated",
+      requesterAccountId: "default",
+      assertScheduledMessageEdit: () => {},
+    })).rejects.toThrow("Reply to the original bot message in that Telegram topic using this account, then retry the automation.");
+    expect(requests).toEqual([]);
+  });
+
   it("edits two owner-scoped General-topic messages without an inbound conversation or replacement sends", async () => {
     const edits = [
       { chatId: "-1001:topic:1", messageId: 42 },

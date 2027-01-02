@@ -63,7 +63,7 @@ export function assertCronModelJobAllowed(
   job: Pick<CronJobCreate, "payload" | "schedule" | "messageEditTargets">,
   patch?: CronJobPatch,
 ): void {
-  const editTargets = patch ? patch.messageEditTargets : job.messageEditTargets;
+  const editTargets = patch?.messageEditTargets;
   const identity = client?.internal?.agentRuntimeIdentity;
   if (editTargets?.length && identity) {
     const assertOwner = getCronManagementAuthority(identity);

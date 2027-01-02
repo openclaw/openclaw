@@ -525,7 +525,9 @@ async function prepareScheduledMessageWriteContext(
     }
   }
   const messageEdits =
-    action === "edit" ? ctx.messageActionAuthorization.scheduled.messageEdits : undefined;
+    action === "edit" && access.kind !== "trusted-operator"
+      ? ctx.messageActionAuthorization.scheduled.messageEdits
+      : undefined;
   const assertCurrent = () => {
     access.assertCurrent();
     messageEdits?.assertOwnerCurrent();

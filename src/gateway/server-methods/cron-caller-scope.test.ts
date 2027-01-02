@@ -40,9 +40,14 @@ it("requires host management authority to add an exact edit scope but allows exp
       },
     ],
   });
-  expect(() => assertCronModelJobAllowed(client, {}, job)).toThrow(
-    "requires current automation owner authorization",
-  );
+  expect(() => assertCronModelJobAllowed(client, {}, job)).not.toThrow();
+  expect(() => assertCronModelJobAllowed(client, {}, job, { name: "renamed" })).not.toThrow();
+  expect(() =>
+    assertCronModelJobAllowed(client, {}, job, { messageEditTargets: job.messageEditTargets }),
+  ).toThrow("requires current automation owner authorization");
+  expect(() =>
+    assertCronModelJobAllowed(null, {}, job, { messageEditTargets: job.messageEditTargets }),
+  ).not.toThrow();
   expect(() =>
     assertCronModelJobAllowed(client, {}, job, { messageEditTargets: null }),
   ).not.toThrow();

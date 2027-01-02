@@ -15,6 +15,7 @@ import {
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { resolveTelegramToken } from "./token.js";
 import { buildTelegramConversationId, resolveTelegramTargetThread } from "./topic-conversation.js";
@@ -173,14 +174,23 @@ export async function resolveTelegramMessageMutationChatId(params: {
     messageId: String(params.messageId),
   });
   assertScheduledEdit?.(editTarget);
-  const threadSpec = resolveTelegramTargetThread(target);
+  const threadSpec =
+    resolveTelegramSendThreadSpec({
+      targetMessageThreadId: target.messageThreadId,
+      targetDirectMessagesTopicId: target.directMessagesTopicId,
+      chatType: target.chatType,
+    }) ?? { scope: "none" };
   const hasBinding = assertScheduledEdit
     ? cached?.threadBinding?.kind === "provider-observed-v1" &&
       cached.threadBinding.threadSpec.scope === threadSpec.scope &&
       cached.threadBinding.threadSpec.id === threadSpec.id
     : hasProviderObservedTelegramThreadBinding(cached, threadId);
   if (!hasBinding) {
-    throw new Error(TOPIC_BINDING_ERROR);
+    throw new Error(
+      assertScheduledEdit
+        ? "Scheduled Telegram edits require a provider-observed binding to this exact account, topic and message. Reply to the original bot message in that Telegram topic using this account, then retry the automation."
+        : TOPIC_BINDING_ERROR,
+    );
   }
   if (assertScheduledEdit) {
     const botUserId = resolveTelegramBotUserIdFromToken(

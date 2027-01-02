@@ -13,11 +13,16 @@ import { prepareAutomationSystemEvents } from "../infra/system-events.js";
 import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { resolveCronSourceDeliveryPlan } from "./isolated-agent/source-delivery-plan.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
+import { cronTestDeps } from "./service.fixture-builders.test-support.js";
+import { createCronServiceWithStateForTest } from "./service.test-harness.js";
 import { createCronAgentWatchdog } from "./service/agent-watchdog.js";
+import { createCronCompletionDeliveryFence } from "./service/delivery-attempt-fence.js";
+import { claimCronRunReceiptForTest } from "./store/run-receipt-store.test-support.js";
 import { runCronSessionTurn } from "./session-run.js";
 import * as cronStore from "./store.js";
 
@@ -36,7 +41,10 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
   enqueueSessionEventForHost: fixture.enqueue,
 }));
 // mock-isolation: The fixture supplies current configuration independently of process state.
-vi.mock("../config/config.js", () => ({ getRuntimeConfig: () => fixture.config }));
+vi.mock("../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/config.js")>()),
+  getRuntimeConfig: () => fixture.config,
+}));
 // mock-isolation: The fixed route avoids loading external channel runtimes; retain trace logic.
 vi.mock("./isolated-agent/run-delivery-trace.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./isolated-agent/run-delivery-trace.js")>()),
@@ -271,6 +279,85 @@ describe("scheduled session prompts", () => {
       await runCronSessionTurn(params);
       expect(fixture.capture).toHaveBeenCalledOnce();
       expect(fixture.capture.mock.calls[0]?.[2]?.scheduledRequester).toEqual(expected);
+    },
+  );
+
+  it.each(["narrow", "clear"] as const)(
+    "preserves committed edit-grant %s through the shared-session chat delivery wrapper",
+    async (change) => {
+      await withOpenClawTestState({ label: "shared-session-edit-revocation" }, async (testState) => {
+        const storePath = testState.statePath("cron", "jobs.json");
+        const first = {
+          channel: "telegram",
+          accountId: "default",
+          target: "-1001:topic:1",
+          messageId: "42",
+        };
+        const second = {
+          channel: "telegram",
+          accountId: "default",
+          target: "-1002:topic:1",
+          messageId: "73",
+        };
+        const job = makeCronJob({
+          agentId: "main",
+          sessionTarget: "session:agent:main:scheduled",
+          payload: { kind: "agentTurn", message: "edit original messages", toolsAllow: ["message"] },
+          scheduledToolPolicy: { version: 1, mode: "account" },
+          messageEditTargets: [first, second],
+          delivery: { mode: "announce", ...baseRoute },
+        });
+        await cronStore.saveCronStore(storePath, { version: 1, jobs: [job] });
+        const handle = claimCronRunReceiptForTest(storePath, job, Date.now());
+        const { cron, state } = createCronServiceWithStateForTest(
+          cronTestDeps({ storePath, cronEnabled: false }),
+        );
+        await cron.readJob(job.id);
+        const marker = markCronJobActive(job.id);
+        const originalFence = createCronCompletionDeliveryFence({
+          state,
+          job,
+          handle,
+          activeJobMarker: marker,
+          signal: new AbortController().signal,
+        });
+        const deliveryPlan = { source: "delivery", mode: "announce", requested: true } as const;
+        const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute } as const;
+        fixture.delivery.mockResolvedValue({
+          deliveryPlan,
+          resolvedDelivery,
+          deliveryRequested: true,
+          sourceDelivery: resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery }),
+          deliverySystemPrompt: undefined,
+          messageToolFormatPrompt: undefined,
+        });
+        const { terminal, enqueued } = captureSession();
+        const run = runCronSessionTurn({ ...input(), job, deliveryAttemptFence: originalFence });
+        try {
+          const options = await awaitGateBeforeSettlement(
+            enqueued.promise,
+            run,
+            "settled before enqueue",
+          );
+          const wrapped = options.scheduledAutomation?.deliveryAttemptFence;
+          assert(wrapped?.standingGrantAuthority);
+          expect(wrapped.standingGrantAuthority).toBe(originalFence.standingGrantAuthority);
+          expect(wrapped.standingGrantAuthority.assertCurrent).not.toThrow();
+          await cron.update(job.id, { messageEditTargets: change === "narrow" ? [first] : null });
+          expect(originalFence.assertCurrent).not.toThrow();
+          const providerWrite = vi.fn();
+          expect(() => {
+            wrapped.standingGrantAuthority!.assertCurrent();
+            providerWrite();
+          }).toThrow();
+          expect(providerWrite).not.toHaveBeenCalled();
+        } finally {
+          terminal.resolve({ status: "completed", executionStarted: true, delivered: false });
+          await run;
+          clearCronJobActive(job.id, marker);
+          await cron.stop();
+        }
+      });
     },
   );
 
