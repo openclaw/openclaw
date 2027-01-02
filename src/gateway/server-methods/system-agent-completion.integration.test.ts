@@ -545,6 +545,28 @@ const cases: ConfigApprovalCase[] = [
     guidance: "openclaw config unset locally",
     hidden: ["secrets.providers.mounted"],
   }),
+  fixedCase("egress proxy host list removal", {
+    initial: {
+      secrets: { egressProxy: { enabled: false, allowedHosts: ["api.example.com"] } },
+    },
+    path: "secrets.egressProxy.allowedHosts",
+    command: "config unset secrets.egressProxy.allowedHosts",
+    outcome: "apply",
+    visible: ["remove config secrets.egressProxy.allowedHosts"],
+  }),
+  fixedCase(
+    "egress proxy host with credentials",
+    configSet(
+      "secrets.egressProxy.allowedHosts",
+      ["synthuser:synthpass@proxy.example.com"],
+      {},
+      {
+        outcome: "refuse",
+        guidance: "openclaw config set locally",
+        hidden: ["synthuser", "synthpass"],
+      },
+    ),
+  ),
   fixedCase("literal target removal", {
     initial: { mcp: { servers: { "docs\u202Ecopy": originalServer } } },
     path: 'mcp.servers["docs\u202Ecopy"]',

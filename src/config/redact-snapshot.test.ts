@@ -93,6 +93,49 @@ describe("redactConfigSnapshot", () => {
     );
   });
 
+  it("shows egress proxy hosts while redacting everything else under secrets", () => {
+    const providers = {
+      vault: {
+        source: "exec",
+        command: "/synthetic/resolver",
+        args: ["--token", "synthetic-provider-argument"],
+        env: { VAULT_PASS: "synthetic-provider-environment" },
+      },
+    };
+    const config = {
+      secrets: {
+        egressProxy: {
+          enabled: true,
+          allowedHosts: ["api.example.com", "synthuser:synthpass@proxy.example.com"],
+          bypassHosts: ["pinned.example.com", "https://hooks.example.com/synthetic-path"],
+        },
+        providers,
+      },
+    };
+    const redactedProviders = {
+      vault: {
+        source: REDACTED_SENTINEL,
+        command: REDACTED_SENTINEL,
+        args: [REDACTED_SENTINEL, REDACTED_SENTINEL],
+        env: { VAULT_PASS: REDACTED_SENTINEL },
+      },
+    };
+    for (const hints of [undefined, mainSchemaHints]) {
+      const redacted = redactConfigObject(config, hints);
+      expect(redacted).toEqual({
+        secrets: {
+          egressProxy: {
+            enabled: true,
+            allowedHosts: ["api.example.com", REDACTED_SENTINEL],
+            bypassHosts: ["pinned.example.com", REDACTED_SENTINEL],
+          },
+          providers: redactedProviders,
+        },
+      });
+      expect(restoreRedactedValues(redacted, config, hints)).toEqual(config);
+    }
+  });
+
   it("redacts and restores MCP headers while leaving blank and env-backed values editable", () => {
     const hints = buildConfigSchemaCore().uiHints;
     const editable = {
