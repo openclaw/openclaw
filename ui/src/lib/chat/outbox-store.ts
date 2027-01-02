@@ -106,6 +106,13 @@ function stripPrivateQueueRetirement(queue: ChatQueueItem[] | undefined, private
   }
 }
 
+const savedSendState = Symbol("savedSendState");
+type ProjectedQueueItem = ChatQueueItem & { [savedSendState]?: ChatQueueItem["sendState"] };
+
+export function storedQueueSendState(item: ProjectedQueueItem) {
+  return savedSendState in item ? item[savedSendState] : item.sendState;
+}
+
 function protectSessionInterrupts(
   session: StoredComposerSession,
   state: ChatComposerScope,
@@ -478,7 +485,7 @@ export function readStoredOutboxStore(
     ) {
       throw new Error("Chat outbox owner or version mismatch");
     }
-    const upgrades: ChatQueueItem[] = [];
+    const upgrades: ProjectedQueueItem[] = [];
     for (const [key, value] of Object.entries(store.sessions)) {
       const scope = parseStoredChatOutboxScope(key);
       const session = normalizeStoredSession(value, scope ?? undefined);
@@ -505,6 +512,7 @@ export function readStoredOutboxStore(
       } catch {
         for (const item of upgrades) {
           item.storageScope = scope;
+          item[savedSendState] = item.sendState;
           item.sendState = "held";
         }
         store.protectionPending = true;

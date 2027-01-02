@@ -225,7 +225,26 @@ async function submitChat(
   if (intent && review?.sendDisabledReason) {
     return undefined;
   }
+  const editRevision = inlineEdit?.revision;
+  const editIsCurrent = () => {
+    if (!inlineEdit) {
+      return true;
+    }
+    const session = chatProviderReviewRow(host);
+    return (
+      activeQueuedMessageEdit(host) === inlineEdit &&
+      inlineEdit.revision === editRevision &&
+      (!session?.providerReview || inlineInterrupt !== null) &&
+      !(session && sessionParticipationBlocked(session)) &&
+      ((!host.connected && !host.hello) ||
+        readChatComposeScope(host.hello, session, !session && isChatSessionProvenAbsent(host))
+          .allowed)
+    );
+  };
   if (inlineInterrupt) {
+    if (!editIsCurrent()) {
+      return false;
+    }
     const { sessionKey, agentId, source: expected, draftText: text, mentions } = inlineInterrupt;
     const sendError = t("chat.sendErrors.reviewDraft");
     const next = { ...expected, text, mentions, sendError, sendState: "held" as const };
@@ -349,22 +368,6 @@ async function submitChat(
   if (requestedEditId != null && inlineEdit?.id !== requestedEditId) {
     return undefined;
   }
-  const editRevision = inlineEdit?.revision;
-  const editIsCurrent = () => {
-    if (!inlineEdit) {
-      return true;
-    }
-    const session = chatProviderReviewRow(host);
-    return (
-      activeQueuedMessageEdit(host) === inlineEdit &&
-      inlineEdit.revision === editRevision &&
-      !session?.providerReview &&
-      !(session && sessionParticipationBlocked(session)) &&
-      ((!host.connected && !host.hello) ||
-        readChatComposeScope(host.hello, session, !session && isChatSessionProvenAbsent(host))
-          .allowed)
-    );
-  };
   if (userMessage !== rawMessage) {
     rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
   }

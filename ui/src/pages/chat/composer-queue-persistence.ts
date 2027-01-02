@@ -23,6 +23,7 @@ import {
   readStoredOutboxStore as readStore,
   resolvePendingComposerSessions,
   storageTargetForComposer,
+  storedQueueSendState,
   writeStoredOutboxStore as writeStore,
   type captureChatOutboxAdmission,
   type ChatComposerScope,
@@ -96,7 +97,8 @@ function queueItemVersionMatches(
     ? normalizeStoredQueueItem(expected, scope)
     : serializeQueueItemForScope(expected, scope);
   if (canonicalExpected && isCapturedInterrupt(expected)) {
-    canonicalExpected.sendState = expected.sendState === "sending" ? "held" : expected.sendState;
+    const sendState = storedQueueSendState(expected);
+    canonicalExpected.sendState = sendState === "sending" ? "held" : sendState;
     if (stored.attachmentStorageError !== canonicalExpected.attachmentStorageError) {
       return false;
     }

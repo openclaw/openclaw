@@ -12,6 +12,8 @@ import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
   captureChatOutboxAdmission as captureAdmission,
   storageTargetForComposer,
+  storedChatOutboxScopeKey,
+  writeStoredOutboxStore,
 } from "../../lib/chat/outbox-store.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -45,7 +47,11 @@ import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
-import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import {
+  removeDeliveredQueuedChatSendForRun,
+  removeQueuedMessage,
+  updateQueuedMessage,
+} from "./chat-queue.ts";
 import {
   moveQueuedChatMessage as moveQueued,
   resumeStoredChatOutboxes,
@@ -647,17 +653,123 @@ it.each(["attempt", "destination", "text"] as const)(
   },
 );
 
-it("retains the source after a failed replacement write", async () => {
-  const { host } = queueHost([{}, {}, {}]);
-  startEdit(host, "queued-2", "message 2, corrected");
+function refuseStorageGrowth() {
   const storage = globalThis.sessionStorage;
   const write = storage.setItem.bind(storage);
-  vi.spyOn(storage, "setItem").mockImplementation((key: string, value: string) => {
+  return vi.spyOn(storage, "setItem").mockImplementation((key: string, value: string) => {
     if (value.length > (storage.getItem(key)?.length ?? 0)) {
       throw new DOMException("exceeded the quota", "QuotaExceededError");
     }
     write(key, value);
   });
+}
+
+const v4Interrupt = {
+  id: "saved-interrupt",
+  text: "Check the final figures and send the approved report to the project group before the deadline.",
+  createdAt: 1,
+  sessionKey: SESSION_KEY,
+  routingSessionKey: SESSION_KEY,
+  agentId: "main",
+  sessionId: "original-session",
+  expectedLeafEntryId: "original-leaf",
+  sendRunId: "saved-delivery",
+  queueMode: "interrupt",
+  offlineTarget: "captured",
+  sendAttempts: 0,
+  sendState: "held",
+} as const;
+
+it.each(["save", "discard", "receipt", "changed state"] as const)(
+  "compares the saved Interrupt version under quota: %s",
+  async (action) => {
+    const { host, sendRequest } = sendFixture([], { currentSessionId: v4Interrupt.sessionId });
+    const target = storageTargetForComposer(host);
+    const { id, sessionKey, sendRunId } = v4Interrupt;
+    const sendAttempts = Number(action === "receipt");
+    const store = (sendState: ChatQueueItem["sendState"]) => {
+      const item = {
+        ...v4Interrupt,
+        sendState,
+        sendAttempts,
+        storageScope: outboxStorageScope(host),
+      };
+      writeStoredOutboxStore(sessionStorage, target, {
+        version: 4,
+        gatewayOwner: target.gatewayOwner,
+        recovery: {},
+        sessions: { [storedChatOutboxScopeKey(item)]: { updatedAt: 1, queue: [item] } },
+      });
+    };
+    store(sendAttempts ? "waiting-reconnect" : "waiting-idle");
+    const original = sessionStorage.getItem(target.key);
+    const quota = refuseStorageGrowth();
+    expect(listOutboxes(host)[0]?.queue).toMatchObject([{ id, sendState: "held", sendAttempts }]);
+    expect(quota).toHaveBeenCalled();
+    expect(sessionStorage.getItem(target.key)).toBe(original);
+    if (action === "receipt") {
+      expect(removeDeliveredQueuedChatSendForRun(host, sendRunId, v4Interrupt)).toBe("retired");
+    } else if (action === "discard") {
+      expect(removeQueuedMessage(host, id, { discard: true })).toBe("removed");
+    } else {
+      startEdit(host, id, "Short edit");
+      if (action === "changed state") {
+        store("held");
+      }
+      await submitQueuedEdit(host);
+    }
+    if (action === "changed state") {
+      expect(activeEdit(host)?.draftText).toBe("Short edit");
+      expect(host.chatError).toContain("The queued message changed.");
+      expect(storedOrder(host)).toEqual([v4Interrupt.text]);
+    } else if (action === "save") {
+      expect(activeEdit(host)).toBeNull();
+      expect(listOutboxes(host)[0]?.queue).toMatchObject([
+        { id, sessionKey, sendRunId, text: "Short edit", sendState: "held", sendAttempts },
+      ]);
+    } else {
+      expect(listOutboxes(host)).toEqual([]);
+    }
+    expect(sendRequest).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["compose scope", "participation"])(
+  "preserves an open Interrupt edit after losing %s",
+  async (loss) => {
+    const { host, sendRequest } = sendFixture([v4Interrupt], {
+      currentSessionId: v4Interrupt.sessionId,
+    });
+    startEdit(host, v4Interrupt.id, "Unsaved correction");
+    expect(activeEdit(host)?.draftText).toBe("Unsaved correction");
+    if (loss === "compose scope") {
+      host.hello = sessionMutationGatewayHello(["operator.read"]);
+    } else {
+      host.sessionsResult = sessionsResult(
+        [
+          {
+            key: SESSION_KEY,
+            kind: "direct",
+            updatedAt: 2,
+            sessionId: v4Interrupt.sessionId,
+            sharingRole: "viewer",
+            visibility: "suggest",
+          },
+        ],
+        2,
+      );
+    }
+    await submitQueuedEdit(host);
+    expect(activeEdit(host)?.draftText).toBe("Unsaved correction");
+    expect(storedOrder(host)).toEqual([v4Interrupt.text]);
+    expect(sendRequest).not.toHaveBeenCalled();
+  },
+);
+
+it("retains the source after a failed replacement write", async () => {
+  const { host } = queueHost([{}, {}, {}]);
+  startEdit(host, "queued-2", "message 2, corrected");
+  refuseStorageGrowth();
 
   await submitQueuedEdit(host);
 
