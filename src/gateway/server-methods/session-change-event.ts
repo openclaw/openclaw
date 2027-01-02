@@ -71,6 +71,7 @@ type PendingSessionChange = {
   owner: SessionChangeOwner;
   key: string;
   latest?: SessionChange;
+  teardown?: SessionChange;
   catalogChanged: boolean;
   due: boolean;
   firstDeferredAt?: number;
@@ -138,13 +139,16 @@ function snapshotTarget(payload: SessionChangedPayload, scope: SessionEventAgent
     : undefined;
 }
 
+const isSessionTeardown = ({ reason }: SessionChangedPayload) =>
+  ["reset", "delete", "new"].includes(reason);
+
 function resolveSessionDrain(
   context: SessionChangeContext,
   payload: SessionChangedPayload,
   scope: SessionEventAgentScope | null,
   eventReceivers: ReadonlySet<string>,
 ): { connIds: ReadonlySet<string>; subscriptionKey: string } | undefined {
-  if (!payload.sessionKey || !scope?.[1] || !["reset", "delete", "new"].includes(payload.reason)) {
+  if (!payload.sessionKey || !scope?.[1] || !isSessionTeardown(payload)) {
     return undefined;
   }
   const key = resolveSessionStoreKey({
@@ -404,9 +408,9 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
       await publishSessionChange(pending.context, leading);
     }
     while (pending.due) {
-      const next = pending.latest;
+      const next = pending.teardown ?? pending.latest;
       if (next) {
-        pending.latest = undefined;
+        pending[pending.teardown ? "teardown" : "latest"] = undefined;
         await publishSessionChange(pending.context, next);
       } else {
         break;
@@ -525,6 +529,11 @@ export function emitSessionsChanged(
       ...payload,
       ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
     };
+    if (isSessionTeardown(payload)) {
+      pending.teardown = undefined;
+    } else if (pending.latest && isSessionTeardown(pending.latest.payload)) {
+      pending.teardown = pending.latest;
+    }
     pending.latest = { payload: latestPayload, scope, incognito };
     if (pending.due) {
       startPendingSessionChange(pending);

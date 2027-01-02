@@ -40,11 +40,17 @@ export type ChatPlacementStartupNoticeProps = {
   onNewSideChat?: () => void;
 };
 
+export type ChatRewindNotice =
+  | { status: "pending" }
+  | { status: "released"; onDismiss: () => void }
+  | { status: "kept"; onAddToDraft: () => void; onDismiss: () => void };
+
 export type ChatViewNoticesProps = {
   diskSpace?: SessionPlacementDiskSpace;
   workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
   error?: string | null;
   errorDetail?: unknown;
+  rewindNotice?: ChatRewindNotice;
   onDismissError?: () => void;
 };
 
@@ -112,7 +118,8 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
         when={
           (props.diskSpace && props.diskSpace.status !== "ok") ||
           props.workerRuntimeInstall ||
-          props.error
+          props.error ||
+          props.rewindNotice
         }
       >
         <ChatLazyBoundary>

@@ -437,6 +437,10 @@ openclaw-pending-session-create {
   display: none;
 }
 
+.chat-topbar-notices:has(> .chat-rewind-notice) {
+  flex-direction: column;
+}
+
 .chat-topbar-notices > * {
   min-width: 0;
   pointer-events: auto;

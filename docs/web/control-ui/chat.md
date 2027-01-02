@@ -429,13 +429,13 @@ The sidebar groups active sessions by agent. Drag a session onto **Pinned** or a
 
 ### Rewind, fork, and versions
 
-Right-click one of your messages for **Rewind to here** or **Fork from here**:
+Right-click your message for **Rewind to here** or **Fork from here**:
 
-- **Rewind** (`sessions.rewind`, `operator.admin`) returns the session to just before that message and puts its text back in the composer. Only chat context rewinds: files and other side effects are not reverted.
+- **Rewind** (`sessions.rewind`, `operator.admin`) returns to just before that message and puts its text in the composer. Files and other side effects are not reverted. If you edit your draft meanwhile, **Add to draft** offers the message until you reload, reconnect, or clear the chat.
 - **Fork** (`sessions.fork`, `operator.write`) creates a new session from the history before that message and seeds its composer.
-- Both need an idle agent. Neither works in sessions owned by an external agent harness.
+- Both need an idle agent, and neither works with an external agent harness.
 
-Earlier branches are preserved. Open **Versions** from the session **⋯** menu (or **Details → Versions** on mobile) to switch back (`sessions.branches.list`, `operator.read`; `sessions.branches.switch`, `operator.admin`).
+Earlier branches stay in **Versions**, in the session **⋯** menu (**Details → Versions** on mobile) (`sessions.branches.list`, `operator.read`; `sessions.branches.switch`, `operator.admin`).
 
 ### New session
 
@@ -443,7 +443,7 @@ On the New session page, **Cmd/Ctrl+Shift+Enter** starts the session in the back
 
 ### Split view
 
-Open the session **⋯** menu and select **Open split view**, or drag a session from the sidebar into the chat. **View** splits a pane right or down. **Close pane** closes only that view, not the session.
+Open the session **⋯** menu and select **Open split view**, or drag a session from the sidebar into the chat. **View** splits a pane right or down. **Close pane** keeps the session.
 
 Agents with the `screen` tool can change panes and panels in the browser that requested the turn; see [Screen](/tools/screen).
 

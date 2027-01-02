@@ -17,8 +17,10 @@ import { findChatSubmissionMessage } from "../../lib/chat/history-message-identi
 import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
+import type { ToastOptions } from "../../lib/toast.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type {
+  ChatRewindNotice,
   ChatComposerNoticesProps,
   ChatConversationNoticesContentProps,
   ChatViewNoticesProps,
@@ -320,6 +322,35 @@ function ChatErrorNotice(props: {
   );
 }
 
+function RewindNotice(props: { notice: ChatRewindNotice }) {
+  const toast = createMemo((): ToastOptions => {
+    const notice = props.notice;
+    if (notice.status === "pending") {
+      return { message: t("chat.rewindRecovery.inProgress"), severity: "progress" };
+    }
+    if (notice.status === "released") {
+      return { message: t("chat.rewindRecovery.filesReleased"), severity: "info" };
+    }
+    return {
+      message: t("chat.rewindRecovery.draftKept"),
+      severity: "info",
+      actionLabel: t("chat.rewindRecovery.addToDraft"),
+      onAction: notice.onAddToDraft,
+    };
+  });
+  const onDismiss = () => {
+    const notice = props.notice;
+    return notice.status !== "pending"
+      ? (reason: "action" | "dismiss") => {
+          if (reason === "dismiss") {
+            notice.onDismiss();
+          }
+        }
+      : undefined;
+  };
+  return <ToastNotice class="chat-rewind-notice" toast={toast()} onDismiss={onDismiss()} />;
+}
+
 export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
   return (
     <>
@@ -334,6 +365,7 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
           />
         )}
       </Show>
+      <Show when={props.rewindNotice}>{(notice) => <RewindNotice notice={notice()} />}</Show>
     </>
   );
 }

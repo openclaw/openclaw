@@ -63,6 +63,7 @@ import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { dismissRealtimeTalkError } from "./chat-realtime.ts";
+import { loadedRewindRecovery } from "./chat-rewind-recovery-loader.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { canSteerSessionTurn } from "./chat-send-queue-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
@@ -609,6 +610,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       disabledReasonAction: catalogReason?.action,
       error: providerPaused ? state.pausedError : state.lastError,
       errorDetail: state.lastErrorDetail,
+      rewindNotice: this.readRewindNotice(state, composerAvailability.canCompose),
       diskSpace: placementComposer.diskSpace,
       workerRuntimeInstall: placementComposer.workerRuntimeInstall,
       runError:
@@ -721,6 +723,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onSwitchRealtimeCamera: () => void state.switchRealtimeTalkCamera(),
       onDismissError: () => dismissChatError(state),
       onDismissRealtimeTalkError: () => dismissRealtimeTalkError(state),
+      onDictationLockChange: () =>
+        loadedRewindRecovery()?.rewindRecoveriesForPane(this.context, this.paneId).refresh(),
       onDismissRealtimeTalkInputNotice: () =>
         state.realtimeTalk.update({ realtimeTalkInputNotice: null }),
       ...sessionActionCallbacks,

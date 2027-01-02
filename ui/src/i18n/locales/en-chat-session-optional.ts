@@ -5,6 +5,17 @@ import { en } from "./en.ts";
 
 const catalog = {
   chat: {
+    rewindRecovery: {
+      inProgress: "Rewinding…",
+      draftKept: "The rewound message wasn’t added to your draft.",
+      draftTooLarge:
+        "Together, these attachments are over the size limit. Remove one from your draft, then try again.",
+      addToDraft: "Add to draft",
+      filesReleased:
+        "The rewound message’s files can’t be added to your draft anymore. Open Versions to find it.",
+      messageMoved:
+        "This message isn’t in the current version of the conversation. Open Versions to find it.",
+    },
     sessionDetails: {
       automationUpdateError: "Couldn’t load the latest automation list.",
       automationOffline:
@@ -436,6 +447,7 @@ export const registerChatSessionOptionalEnglish = Object.assign(
   () => {
     registerChatSessionEnglish();
     mergeCatalog(en.chat.sessionDetails, catalog.chat.sessionDetails);
+    mergeCatalog(en, { chat: { rewindRecovery: catalog.chat.rewindRecovery } });
     Object.assign(en.chat.sessionAutomation, catalog.chat.sessionAutomation);
     Object.assign(en.chat.activityPills, catalog.chat.activityPills);
     Object.assign(en.chat.usageLimit, catalog.chat.usageLimit);

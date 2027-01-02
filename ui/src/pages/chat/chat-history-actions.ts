@@ -111,6 +111,7 @@ type RewindChatHistoryState = ChatHistoryHost &
   Parameters<typeof persistChatComposerState>[0] &
   Parameters<typeof scheduleChatScroll>[0] & {
     handleChatDraftChange: (next: string, mentions?: ChatState["chatMentions"]) => void;
+    canRestoreComposer?: () => boolean;
     sessions: Pick<SessionCapability, "rewind">;
   };
 
@@ -220,6 +221,12 @@ export async function rewindChatHistory(
   entryId: string,
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
   onIncompleteRestore?: () => void,
+  recovery?: {
+    prepare: () => Promise<void>;
+    complete: (kept?: SessionsRewindResult) => void;
+    composerIsFree: () => boolean;
+    formatError: (error: unknown) => string | undefined;
+  },
 ): Promise<{ editorText?: string } | null> {
   if (!state.client || !state.connected || pendingChatBranchChange(state, entryId)) {
     return null;
@@ -240,6 +247,12 @@ export async function rewindChatHistory(
   const ownsRewind = (id: string) => id === entryId && ownsComposer();
   const finishChange = beginChatBranchChange(state, viewIsCurrent, ownsRewind);
   try {
+    if (recovery) {
+      await recovery.prepare();
+      if (!connectionIsCurrent()) {
+        return null;
+      }
+    }
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
@@ -260,7 +273,16 @@ export async function rewindChatHistory(
       finishChange(history);
       await Promise.all([history, refreshChatBranches(state)]);
     };
-    if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
+    if (
+      state.canRestoreComposer?.() === false ||
+      !connectionIsCurrent() ||
+      !ownsComposer() ||
+      readComposer() !== composerSignature ||
+      (viewMatches() && recovery?.composerIsFree() === false)
+    ) {
+      if (editorText || result.editorAttachments?.length || result.editorAttachmentsIncomplete) {
+        recovery?.complete(result);
+      }
       await reload();
       return null;
     }
@@ -273,6 +295,7 @@ export async function rewindChatHistory(
       expectedDraftRevision: loadChatComposerState(state, sessionKey, agentParams.agentId).revisions
         .committed,
     });
+    recovery?.complete();
     if (!viewMatches()) {
       await reload();
       return null;
@@ -292,7 +315,7 @@ export async function rewindChatHistory(
     return result;
   } catch (error) {
     if (viewIsCurrent()) {
-      setChatError(state, formatUiError(error));
+      setChatError(state, recovery?.formatError(error) ?? formatUiError(error));
       scheduleChatScroll(state);
     }
     return null;

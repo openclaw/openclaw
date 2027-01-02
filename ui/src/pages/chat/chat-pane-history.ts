@@ -50,9 +50,17 @@ import {
 } from "./chat-pane-shared.ts";
 import { ChatPaneSnapshotHydration } from "./chat-pane-snapshot-hydration.ts";
 import type { QuietRunProbe } from "./chat-quiet-run.runtime.ts";
+import {
+  loadedRewindRecovery,
+  loadRewindRecovery,
+  type RewindAttempt,
+} from "./chat-rewind-recovery-loader.ts";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
+import type { ChatRewindNotice } from "./chat-view-notices.tsx";
+import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import {
   captureChatSessionScrollPosition,
@@ -665,10 +673,71 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (!state) {
       return false;
     }
-    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads, () =>
-      this.showIncompleteEditorRestore(),
+    const { context, paneId } = this;
+    const { client, sessionKey } = state;
+    const { agentId } = scopedAgentParamsForSession(state, sessionKey);
+    let recovery: RewindAttempt | undefined;
+    try {
+      const result = await rewindChatHistory(
+        state,
+        entryId,
+        this.chatState.attachmentReads,
+        () => this.showIncompleteEditorRestore(),
+        {
+          prepare: async () => {
+            const { rewindRecoveriesForPane } = await loadRewindRecovery();
+            recovery = rewindRecoveriesForPane(context, paneId).begin(context.gateway, state, {
+              client,
+              sessionKey,
+              agentId,
+            });
+          },
+          complete: (kept) => recovery?.complete(kept),
+          composerIsFree: () => this.canRestoreRewind(state),
+          formatError: (error) => loadedRewindRecovery()?.formatRewindError(error),
+        },
+      );
+      return Boolean(result);
+    } finally {
+      recovery?.settle();
+    }
+  }
+
+  private canRestoreRewind(state: ChatPageHost): boolean {
+    return (
+      this.canAddRewindToDraft(state) &&
+      !getChatComposerState(this.presentationId).composerComposing
     );
-    return Boolean(result);
+  }
+
+  private canAddRewindToDraft(state: ChatPageHost): boolean {
+    return (
+      !state.chatGoalDraftMode &&
+      !getChatComposerState(this.presentationId).dictation?.locksComposer
+    );
+  }
+
+  protected readRewindNotice(
+    state: ChatPageHost,
+    canCompose: boolean,
+  ): ChatRewindNotice | undefined {
+    const recovery = loadedRewindRecovery();
+    const notice = recovery?.rewindRecoveriesForPane(this.context, this.paneId).notice(
+      state,
+      (result) =>
+        this.state === state &&
+        this.canRestoreRewind(state) &&
+        recovery.addRewindToDraft(state, result, {
+          attachmentReads: this.chatState.attachmentReads,
+          input: getChatComposerState(this.presentationId).composerTextarea,
+          anchor: this.composerShell ?? this.element,
+          signal: this.headerSessionDraftAbortController.signal,
+          onAttachmentsChange: this.chatState.attachmentInputProps(state).onAttachmentsChange,
+          onIncompleteRestore: () => this.showIncompleteEditorRestore(),
+        }),
+    );
+    const held = !canCompose || !this.canAddRewindToDraft(state);
+    return notice?.status === "kept" && held ? undefined : notice;
   }
 
   protected async forkFromMessage(entryId: string): Promise<void> {

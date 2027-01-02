@@ -137,6 +137,7 @@ it.each([
               expectCutFailure(reply, {
                 code: "INVALID_REQUEST",
                 message: expect.stringContaining(message),
+                ...(entryId === "alternate-user" ? { details: { reason: "off-active-path" } } : {}),
               });
               expect(paused).toBe(false);
               expect(

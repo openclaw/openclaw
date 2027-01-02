@@ -174,8 +174,11 @@ async function mutatePreparedSessionAtMessage({
     agentId: initial.agentId,
     storePath: initial.storePath,
   });
-  const reject = (message: string, code: ErrorCode = ErrorCodes.INVALID_REQUEST) =>
-    respond(false, undefined, errorShape(code, message));
+  const reject = (
+    message: string,
+    code: ErrorCode = ErrorCodes.INVALID_REQUEST,
+    extra?: Parameters<typeof errorShape>[2],
+  ) => respond(false, undefined, errorShape(code, message, extra));
   const { sessionMutationCommitGuard, sessionMutationAuthorization } = options;
   const assertMutationCurrent = () => {
     assertSourceCurrent();
@@ -609,6 +612,7 @@ async function mutatePreparedSessionAtMessage({
         reject(
           message,
           result.status === "failed" ? ErrorCodes.UNAVAILABLE : ErrorCodes.INVALID_REQUEST,
+          result.status === "off-active-path" ? { details: { reason: result.status } } : undefined,
         );
         return;
       }
