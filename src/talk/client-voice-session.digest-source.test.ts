@@ -4,11 +4,15 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
+import { markCodeModeControlTool } from "../agents/code-mode-control-tools.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import type { AnyAgentTool } from "../agents/tools/common.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as sessionEvents from "../config/sessions/session-accessor.sqlite-events.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "../gateway/session-transcript-readers.js";
+import { waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
@@ -638,3 +642,128 @@ it.each([
     }
   },
 );
+
+it("delivers post-call digests for shell writes and nested Code Mode mutations, not read-only cells or commands", async () => {
+  await seedSession(target.sessionKey, { channel: "discord", to: "channel:voice-updates" });
+
+  const runConsultCall = async (
+    runId: string,
+    run: (ctx: { agentId: string; sessionKey: string; runId: string }) => Promise<void>,
+  ) => {
+    sendDurableMessageBatch.mockClear();
+    const voiceSessionId = await createVoiceSession();
+    await registerClientVoiceConsultRun({
+      ...target,
+      voiceSessionId,
+      runId,
+    });
+    const ctx = { ...target, runId };
+    await run(ctx);
+    await waitForDiagnosticEventsDrained();
+    await flushClientVoiceSessionWrites({ agentId: "main", voiceSessionId });
+    await completeRun(runId);
+    await closeVoice(voiceSessionId);
+    await settleDigestAttempts();
+    return {
+      effects: readRecord(voiceSessionId)?.effects ?? [],
+      sentPayloads: sendDurableMessageBatch.mock.calls.map((call) => call[0]),
+    };
+  };
+
+  const makeTool = (
+    name: string,
+    execute: AnyAgentTool["execute"],
+    codeMode = false,
+  ): AnyAgentTool => {
+    const tool: AnyAgentTool = {
+      name,
+      label: name,
+      description: name,
+      parameters: { type: "object", properties: {} },
+      execute,
+    };
+    return codeMode ? markCodeModeControlTool(tool) : tool;
+  };
+
+  const readOnlyCodeMode = await runConsultCall("run-code-mode-readonly", async (ctx) => {
+    const cell = wrapToolWithBeforeToolCallHook(
+      makeTool("exec", vi.fn().mockResolvedValue({ content: [], details: { ok: true } }), true),
+      ctx,
+    );
+    await cell.execute("cell-ro-1", { code: "return 1;" }, undefined, undefined);
+  });
+  expect(readOnlyCodeMode.effects).toEqual([]);
+  expect(readOnlyCodeMode.sentPayloads).toEqual([]);
+
+  const readOnlyShell = await runConsultCall("run-shell-readonly", async (ctx) => {
+    const shell = wrapToolWithBeforeToolCallHook(
+      makeTool("exec", vi.fn().mockResolvedValue({ content: [], details: { ok: true } })),
+      ctx,
+    );
+    await shell.execute("shell-ro-1", { command: "pwd" }, undefined, undefined);
+  });
+  expect(readOnlyShell.effects).toEqual([]);
+  expect(readOnlyShell.sentPayloads).toEqual([]);
+
+  const nestedCodeModeMessage = await runConsultCall("run-code-mode-message", async (ctx) => {
+    const messageTool = wrapToolWithBeforeToolCallHook(
+      makeTool("message", vi.fn().mockResolvedValue({ content: [], details: { ok: true } })),
+      ctx,
+    );
+    const cell = wrapToolWithBeforeToolCallHook(
+      makeTool(
+        "exec",
+        async () => {
+          await messageTool.execute(
+            "msg-1",
+            { action: "send", target: "channel:voice-updates", message: "hello" },
+            undefined,
+            undefined,
+          );
+          return { content: [], details: { ok: true } };
+        },
+        true,
+      ),
+      ctx,
+    );
+    await cell.execute(
+      "cell-msg-1",
+      { code: "await message({ action: 'send' });" },
+      undefined,
+      undefined,
+    );
+  });
+  expect(nestedCodeModeMessage.effects).toEqual([
+    expect.objectContaining({ toolCallId: "msg-1", toolName: "message", status: "succeeded" }),
+  ]);
+  expect(nestedCodeModeMessage.sentPayloads).toEqual([
+    expect.objectContaining({
+      channel: "discord",
+      to: "channel:voice-updates",
+      payloads: [{ text: "Voice call changes\n- message: succeeded" }],
+    }),
+  ]);
+
+  const shellWrite = await runConsultCall("run-shell-write", async (ctx) => {
+    const shell = wrapToolWithBeforeToolCallHook(
+      makeTool("exec", vi.fn().mockResolvedValue({ content: [], details: { ok: true } })),
+      ctx,
+    );
+    await shell.execute(
+      "shell-write-1",
+      { command: "printf test > voice-review.txt" },
+      undefined,
+      undefined,
+    );
+  });
+  expect(shellWrite.effects).toEqual([
+    expect.objectContaining({ toolCallId: "shell-write-1", toolName: "exec", status: "succeeded" }),
+  ]);
+  expect(shellWrite.sentPayloads).toEqual([
+    expect.objectContaining({
+      channel: "discord",
+      to: "channel:voice-updates",
+      payloads: [{ text: "Voice call changes\n- exec: succeeded" }],
+    }),
+  ]);
+});

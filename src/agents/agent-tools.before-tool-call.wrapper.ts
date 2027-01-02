@@ -325,7 +325,9 @@ export function wrapToolWithBeforeToolCallHook(
         ...diagnosticIdentity,
         ...(toolCallId && { toolCallId }),
         paramsSummary: summarizeToolParams(toolParams),
-        mutatingAction: buildToolMutationState(normalizedToolName, toolParams).mutatingAction,
+        mutatingAction: isCodeModeControlTool(tool)
+          ? false
+          : buildToolMutationState(normalizedToolName, toolParams).mutatingAction,
       });
       const recordPreExecutionError = (
         error: unknown,
