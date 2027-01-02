@@ -35,6 +35,71 @@ function readStatusNumber(buffer: Buffer, field: Buffer): number {
 export type HostExecMemoryUsage = { memoryBytes: number; swapBytes: number };
 export type HostExecMemoryBudget = HostExecMemoryUsage & { throttleBytes: number };
 
+// Co-tenant reserve: host memory held back for consumers outside the gateway
+// (inference engines, desktop sessions). Zero (default) preserves stock
+// behaviour exactly. When set, the exec budget is reduced by the reserve and
+// re-evaluated against current MemAvailable on every assessment, so it shrinks
+// as co-tenants grow instead of assuming the whole host is discretionary.
+let hostExecMemoryReserveBytes = 0;
+
+export function configureHostExecMemoryReserve(bytes: number): void {
+  hostExecMemoryReserveBytes = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+}
+
+export function getHostExecMemoryReserve(): number {
+  return hostExecMemoryReserveBytes;
+}
+
+export function readHostMemAvailableBytes(): number | undefined {
+  try {
+    const match = /^MemAvailable:\s+(\d+)/mu.exec(readFileSync("/proc/meminfo", "utf8"));
+    return match ? Number(match[1]) * 1024 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type HostExecBudgetInputs = {
+  totalBytes: number;
+  swapTotalBytes: number;
+  gatewayRssBytes: number;
+  reserveBytes: number;
+  memAvailableBytes: number | undefined;
+};
+
+const MIN_DYNAMIC_BUDGET_BYTES = 256 * 1024 ** 2;
+
+export function computeHostExecMemoryBudget(inputs: HostExecBudgetInputs): HostExecMemoryBudget {
+  const {
+    totalBytes: total,
+    swapTotalBytes,
+    gatewayRssBytes: gatewayRss,
+    reserveBytes,
+    memAvailableBytes,
+  } = inputs;
+  const hostReserve = Math.max(256 * 1024 ** 2, total / 8);
+  const gatewayReserve = Math.max(total / 8, gatewayRss * 1.5) + reserveBytes;
+  const singleCommandAllowance = Math.min(total / 4, (total - gatewayRss) / 2);
+  const staticMemoryBytes = Math.max(total - hostReserve - gatewayReserve, singleCommandAllowance);
+  let memoryBytes = staticMemoryBytes;
+  if (reserveBytes > 0) {
+    // Co-tenant-aware cap: current discretionary headroom, never above the
+    // static design budget, floored so the budget cannot collapse to zero.
+    const headroom =
+      memAvailableBytes != null
+        ? Math.max(0, memAvailableBytes - reserveBytes - hostReserve)
+        : staticMemoryBytes;
+    memoryBytes = Math.max(Math.min(staticMemoryBytes, headroom), MIN_DYNAMIC_BUDGET_BYTES);
+  }
+  const wholeMiB = (bytes: number) =>
+    bytes < 1024 ** 2 ? bytes : Math.floor(bytes / 1024 ** 2) * 1024 ** 2;
+  return {
+    memoryBytes: wholeMiB(Math.max(1, Math.floor(memoryBytes))),
+    swapBytes: Math.floor(Math.min(swapTotalBytes, total / 4)),
+    throttleBytes: wholeMiB(Math.max(memoryBytes, total - gatewayReserve)),
+  };
+}
+
 function constrainToCgroupAncestors(capacity: HostExecMemoryUsage): void {
   const limits = readCgroupV2MemoryLimits(["memory.max", "memory.high", "memory.swap.max"]);
   for (const [file, value] of Object.entries(limits)) {
@@ -57,22 +122,17 @@ function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
       Number(/^SwapTotal:\s+(\d+)/mu.exec(readFileSync("/proc/meminfo", "utf8"))?.[1] ?? 0) * 1024;
   } catch {}
   constrainToCgroupAncestors(capacity);
-  const total = capacity.memoryBytes;
-  const gatewayRss = process.memoryUsage.rss();
-  const hostReserve = Math.max(256 * 1024 ** 2, total / 8);
-  const gatewayReserve = Math.max(total / 8, gatewayRss * 1.5);
-  const singleCommandAllowance = Math.min(total / 4, (total - gatewayRss) / 2);
-  const memoryBytes = Math.max(
-    1,
-    Math.floor(Math.max(total - hostReserve - gatewayReserve, singleCommandAllowance)),
-  );
-  const wholeMiB = (bytes: number) =>
-    bytes < 1024 ** 2 ? bytes : Math.floor(bytes / 1024 ** 2) * 1024 ** 2;
-  return {
-    memoryBytes: wholeMiB(memoryBytes),
-    swapBytes: Math.floor(Math.min(capacity.swapBytes, total / 4)),
-    throttleBytes: wholeMiB(Math.max(memoryBytes, total - gatewayReserve)),
-  };
+  return computeHostExecMemoryBudget({
+    totalBytes: capacity.memoryBytes,
+    swapTotalBytes: capacity.swapBytes,
+    gatewayRssBytes: process.memoryUsage.rss(),
+    reserveBytes: hostExecMemoryReserveBytes,
+    memAvailableBytes: hostExecMemoryReserveBytes > 0 ? readHostMemAvailableBytes() : undefined,
+  });
+}
+
+export function getHostExecMemoryTotal(): HostExecMemoryUsage {
+  return { memoryBytes: owner.total.memoryBytes, swapBytes: owner.total.swapBytes };
 }
 
 type SampledMemory = HostExecMemoryUsage & { exact?: boolean };
@@ -368,6 +428,9 @@ function assess() {
   owner.assessmentPending = true;
   queueMicrotask(() => {
     owner.assessmentPending = false;
+    if (hostExecMemoryReserveBytes > 0) {
+      owner.budget = resolveHostExecMemoryBudget();
+    }
     const budget = owner.budget;
     if (!budget) {
       return;
