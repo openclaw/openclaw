@@ -29,6 +29,7 @@ import type {
 import { createUpdateErrorFact } from "../infra/update-failure-facts.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.js";
+import { repairColdSessionPlaceholders } from "./doctor-session-cold-placeholders.js";
 import { repairLegacyDashboardChatTypes } from "./doctor-session-dashboard-chat-type.js";
 import {
   repairCanonicalSessionDeliveryStates,
@@ -241,6 +242,7 @@ export async function noteSessionTranscriptHealth(options?: {
     await repairLegacySessionExecPolicy(rowRepairParams);
     await repairLegacyDashboardChatTypes(rowRepairParams);
     await repairStaleInvalidEntryWindows(rowRepairParams);
+    await repairColdSessionPlaceholders(rowRepairParams);
     const acpKeyReport = await repairAcpSessionMetaKeysForDoctor({
       ...rowRepairParams,
       authority: maintenanceAuthority,
