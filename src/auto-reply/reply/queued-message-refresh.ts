@@ -35,29 +35,6 @@ export function bindQueuedMessageRefresh(
     if (recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
       return undefined;
     }
-    const finishRead = (accepted: boolean) => {
-      if (!accepted) {
-        retryChildSessionPublication(source.run);
-      }
-    };
-    const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
-    let latest: string | undefined;
-    if (remaining > 0) {
-      const abort = resolveFollowupAbortSignal(source);
-      const timeout = AbortSignal.timeout(remaining);
-      const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
-      latest = await racePromiseWithAbortSignal(async () => {
-        await prepareChildSessionPublication(source.run);
-        readSignal.throwIfAborted();
-        return message.deleted ? undefined : await message.read(readSignal);
-      }, readSignal).catch(() => undefined);
-    }
-    if (signal.aborted || isFollowupRunAborted(source)) {
-      return { finish: finishRead };
-    }
-    if (message.deleted) {
-      return { deleted: true, finish: finishRead };
-    }
     const render = (body: string) =>
       normalizeInboundTextNewlines(
         media?.length ? formatMediaUnderstandingBody({ body, outputs: media }) : body,
@@ -94,13 +71,39 @@ export function bindQueuedMessageRefresh(
         ? prompt
         : source.transcriptPrompt && normalizeInboundTextNewlines(source.transcriptPrompt);
     const emptyTranscript = !rendered && transcript === prefix.trimEnd();
-    if (
-      !body.startsWith(original) ||
-      !prompt.endsWith(body) ||
-      (transcript !== undefined &&
-        !emptyTranscript &&
-        !transcript.startsWith(prefix + transcriptOriginal))
-    ) {
+    const canRefresh =
+      body.startsWith(original) &&
+      prompt.endsWith(body) &&
+      (transcript === undefined ||
+        emptyTranscript ||
+        transcript.startsWith(prefix + transcriptOriginal));
+    if (!canRefresh && message.deleted === undefined) {
+      return undefined;
+    }
+    const finishRead = (accepted: boolean) => {
+      if (!accepted) {
+        retryChildSessionPublication(source.run);
+      }
+    };
+    const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
+    let latest: string | undefined;
+    if (remaining > 0) {
+      const abort = resolveFollowupAbortSignal(source);
+      const timeout = AbortSignal.timeout(remaining);
+      const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
+      latest = await racePromiseWithAbortSignal(async () => {
+        await prepareChildSessionPublication(source.run);
+        readSignal.throwIfAborted();
+        return message.deleted ? undefined : await message.read(readSignal);
+      }, readSignal).catch(() => undefined);
+    }
+    if (signal.aborted || isFollowupRunAborted(source)) {
+      return { finish: finishRead };
+    }
+    if (message.deleted) {
+      return { deleted: true, finish: finishRead };
+    }
+    if (!canRefresh) {
       return { finish: finishRead };
     }
     const reply = latest === undefined ? undefined : lifecycle.readQueuedReplyTarget?.();

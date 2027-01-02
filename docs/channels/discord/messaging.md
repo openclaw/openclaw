@@ -23,7 +23,7 @@ How Discord messages are routed, formatted, threaded, and acknowledged, plus com
 
 Messages that arrive while the agent is busy wait in the [reply queue](/concepts/queue). On Discord, `collect` mode answers each queued message separately, like `followup`.
 If you edit the text of a single DM, including a caption on transcribed audio, before its queued turn starts, the reply uses the updated text. Edits do not change turns that have already started.
-If Discord reports that a waiting single DM was deleted, its queued turn is skipped. Other refresh failures keep the text that was originally accepted.
+If Discord reports that a waiting single DM was deleted, its queued follow-up turn is skipped. Other refresh failures keep the text that was originally accepted.
 
 If the bot creates a thread on the message it answers, its automatic reply goes into that thread.
 

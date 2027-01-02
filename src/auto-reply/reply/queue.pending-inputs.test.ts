@@ -364,9 +364,11 @@ describe("followup queue durable input consumption", () => {
     },
   );
 
-  it.for([false, true])(
-    "refuses a queued edit after its save fails and source access is revoked (prepared media: %s)",
-    async (prepared, { signal }) => {
+  it.for(["text", "discord-media", "legacy-media"] as const)(
+    "refuses a queued edit after its save fails and source access is revoked (%s)",
+    async (kind, { signal }) => {
+      const prepared = kind !== "text";
+      const read = vi.fn(async () => "Friday");
       const { createFollowupRunner } = await import("./followup-runner.js");
       let allowed = true;
       const decisions: boolean[] = [];
@@ -415,7 +417,11 @@ describe("followup queue durable input consumption", () => {
           turnAdoptionLifecycle: {
             admission: "exclusive",
             onAdopted() {},
-            queuedMessage: { original: "Thursday", read: async () => "Friday" },
+            queuedMessage: {
+              original: "Thursday",
+              ...(kind === "legacy-media" ? {} : { deleted: false }),
+              read,
+            },
           },
         },
         { agentId: "main", sessionKey, sessionId, config },
@@ -465,6 +471,7 @@ describe("followup queue durable input consumption", () => {
       expect(beforeMessageWrite).toHaveBeenCalledTimes(2);
       expect(modelInputs).toEqual([]);
       expect(decisions.at(-1)).toBe(false);
+      expect(read).toHaveBeenCalledTimes(kind === "legacy-media" ? 0 : 1);
     },
   );
 
@@ -636,6 +643,11 @@ describe("followup queue durable input consumption", () => {
       const page = "Fetched page content";
       const original = "Read " + url + "\nRemove this message";
       const latest = keep ? "Read " + url : "Remove this message";
+      let confirmedDeleted = false;
+      const read = vi.fn(async () => {
+        confirmedDeleted = deleted;
+        return deleted ? undefined : latest;
+      });
       const onAdopted = vi.fn(async () => {});
       if (deleted) {
         onAdopted.mockRejectedValueOnce(new Error("source retirement busy"));
@@ -658,7 +670,13 @@ describe("followup queue durable input consumption", () => {
           turnAdoptionLifecycle: {
             admission: "exclusive",
             onAdopted,
-            queuedMessage: { original, deleted, read: async () => latest },
+            queuedMessage: {
+              original,
+              get deleted() {
+                return confirmedDeleted;
+              },
+              read,
+            },
           },
         },
         { agentId: "main", sessionKey, sessionId, config },
@@ -684,6 +702,7 @@ describe("followup queue durable input consumption", () => {
       );
       await withinTest(run.controllerInput!.settlement.promise, signal);
       expect(onAdopted).toHaveBeenCalledTimes(deleted ? 2 : 1);
+      expect(read).toHaveBeenCalledOnce();
       if (deleted) {
         expect(executeAgentTurn).not.toHaveBeenCalled();
         expect(await loadMessages()).toEqual([]);
