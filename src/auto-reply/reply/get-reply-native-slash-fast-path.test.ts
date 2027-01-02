@@ -27,11 +27,24 @@ import {
 import { buildTestCtx } from "./test-ctx.js";
 import type { TypingController } from "./typing.js";
 
-const { handleCommandsMock, buildStatusReplyMock } = vi.hoisted(() => ({
+const { beforePersist, handleCommandsMock, buildStatusReplyMock } = vi.hoisted(() => ({
+  beforePersist: vi.fn(async () => {}),
   handleCommandsMock: vi.fn(),
   buildStatusReplyMock: vi.fn(),
 }));
 
+vi.mock("./session-entry-persistence.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./session-entry-persistence.js")>();
+  return {
+    ...actual,
+    persistReplySessionEntry: async (
+      params: Parameters<typeof actual.persistReplySessionEntry>[0],
+    ) => {
+      await beforePersist();
+      return actual.persistReplySessionEntry(params);
+    },
+  };
+});
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -832,6 +845,35 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     expect(handleCommandsMock).not.toHaveBeenCalled();
     expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).toEqual(persistedArchivedEntry);
   });
+
+  it.each(["empty", "existing"])(
+    "starts the command once in the chat that replaced an %s one",
+    async (before) => {
+      const storePath = path.join(tempDirs.make("openclaw-native-slash-race-"), "sessions.json");
+      const sessionKey = "agent:main:main";
+      const save = (sessionId: string) =>
+        replaceSessionEntry({ sessionKey, storePath }, { sessionId, updatedAt: 1 });
+      if (before === "existing") {
+        await save("first");
+      }
+      beforePersist.mockImplementationOnce(async () => {
+        await save("current");
+      });
+      handleCommandsMock.mockResolvedValueOnce({ shouldContinue: false, reply: { text: "ok" } });
+
+      const result = await runTestNativeSlashFastReply({
+        ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: sessionKey }),
+        cfg: markCompleteReplyConfig({ session: { store: storePath } } as OpenClawConfig),
+      });
+
+      expect(result).toMatchObject({ handled: true, reply: { text: "ok" } });
+      expect(handleCommandsMock).toHaveBeenCalledTimes(1);
+      expect(handleCommandsMock.mock.calls[0]?.[0]).toMatchObject({
+        sessionEntry: { sessionId: "current" },
+      });
+      expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe("current");
+    },
+  );
 
   it("persists fast-path session initialization before command mutation", async () => {
     const storePath = path.join(tempDirs.make("openclaw-native-slash-init-"), "sessions.json");
