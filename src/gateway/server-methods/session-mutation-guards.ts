@@ -77,7 +77,8 @@ function requestLifetimeChecks(
   signal: AbortSignal | undefined,
   guard: SessionSourceAssertion | undefined,
 ) {
-  const assertNotAborted = () => signal?.throwIfAborted();
+  const assertNotAborted: SessionSourceAssertion = () => signal?.throwIfAborted();
+  assertNotAborted.assertScopeCurrent = assertNotAborted;
   bindSessionIndependentCheck(assertNotAborted);
   const assertLifetimeCurrent = composeSessionSourceAssertion([assertNotAborted, guard]);
   return { assertNotAborted, assertLifetimeCurrent };
