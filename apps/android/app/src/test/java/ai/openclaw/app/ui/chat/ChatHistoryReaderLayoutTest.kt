@@ -92,6 +92,7 @@ class ChatHistoryReaderLayoutTest {
   fun connectedChatSwitchKeepsPhotoLoadingUntilHealthReady() {
     var healthOk by mutableStateOf(false)
     var gatewayOffline by mutableStateOf(false)
+    var historyLoading by mutableStateOf(true)
     var fetches = 0
     val out = ByteArrayOutputStream()
     val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
@@ -115,7 +116,7 @@ class ChatHistoryReaderLayoutTest {
             onToggleListen = { _, _ -> },
             inlineMediaPlaybackBlocked = false,
             inlineWidgetResolverReady = healthOk,
-            photoWaitingForHealth = !healthOk && !gatewayOffline,
+            photoWaitingForHealth = !healthOk && !gatewayOffline && historyLoading,
             resolveInlineWidgetResource = { _, _ -> null },
             loadImageArtifact = {
               fetches += 1
@@ -129,10 +130,16 @@ class ChatHistoryReaderLayoutTest {
     composeRule.onNodeWithContentDescription("Loading image…").assertExists()
     composeRule.onNodeWithText("Image unavailable · Tap to retry").assertDoesNotExist()
     assertEquals(0, fetches)
-    composeRule.runOnIdle { gatewayOffline = true }
+    composeRule.runOnIdle { historyLoading = false }
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
+    composeRule.runOnIdle {
+      historyLoading = true
+      gatewayOffline = true
+    }
     composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
     composeRule.runOnIdle {
       gatewayOffline = false
+      historyLoading = false
       healthOk = true
     }
     composeRule.onNodeWithContentDescription("Switched photo").assertExists()

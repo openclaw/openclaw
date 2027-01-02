@@ -386,7 +386,7 @@ internal fun ChatMessageList(
                 inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
                 embedScriptsAllowed = embedScriptsAllowed,
                 inlineWidgetResolverReady = healthOk,
-                photoWaitingForHealth = !healthOk && !gatewayOffline,
+                photoWaitingForHealth = !healthOk && !gatewayOffline && historyLoading,
                 resolveInlineWidgetResource = resolveInlineWidgetResource,
                 loadImageArtifact = loadImageArtifact,
                 loadMediaArtifact = loadMediaArtifact,
