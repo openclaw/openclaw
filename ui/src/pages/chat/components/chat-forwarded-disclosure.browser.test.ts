@@ -56,29 +56,33 @@ function fixture(
   role: string,
   width: number,
   senderAgentAvatars?: ReadonlyMap<string, string | null>,
+  sent = false,
 ) {
   host = document.createElement("div");
   host.className = "chat-thread";
   host.style.width = `${width}px`;
   document.body.append(host);
   root = createMessageGroupHarness(host);
+  const peer = { sessionKey: "agent:research:main" };
   const group: MessageGroup = {
     kind: "group",
     key: "forwarded",
     role,
     timestamp: 0,
     visibleContent: "text",
-    senderSession: { sessionKey: "agent:research:main" },
+    ...(sent ? { recipientSession: peer } : { senderSession: peer }),
     isStreaming: false,
     messages: [
       longText,
       longText,
-      "First line.\nSecond line.",
+      sent ? "First line.\n\nSecond line." : "First line.\nSecond line.",
       "One.\nTwo.\nThree.\nFour.\nFive.\nSix.",
     ].map((content, i) => ({
       key: `message-${i}`,
       hasVisibleContent: true,
-      message: { role, content },
+      message: sent
+        ? { role, content, __openclawSentTo: { ...peer, state: "sent" } }
+        : { role, content },
     })),
   };
   const expanded = new Set<string>();
@@ -110,12 +114,14 @@ it.each([
   { role: "user", theme: "dark", width: 390 },
   { role: "assistant", theme: "dark", width: 1440 },
   { role: "assistant", theme: "light", width: 390 },
+  { role: "assistant", theme: "light", width: 1440, sent: true },
+  { role: "assistant", theme: "dark", width: 390, sent: true },
 ])(
   "collapses forwarded $role messages independently in $theme at $width",
-  async ({ role, theme, width }) => {
+  async ({ role, theme, width, sent }) => {
     await page.viewport(width, 800);
     document.documentElement.dataset.themeMode = theme;
-    const { draw } = fixture(role, width);
+    const { draw } = fixture(role, width, undefined, sent);
     const initialShortToggle = host.querySelectorAll<HTMLButtonElement>(
       ".chat-message-disclosure__toggle",
     )[2]!;
@@ -132,9 +138,13 @@ it.each([
       getComputedStyle(content!.querySelector(".chat-text")!).lineHeight,
     );
     const previewLines = content!.getBoundingClientRect().height / lineHeight;
-    expect(previewLines).toBeGreaterThan(4.6);
-    expect(previewLines).toBeLessThan(5);
-    expect(getComputedStyle(content!).maskImage).not.toBe("none");
+    if (sent) {
+      expect(previewLines).toBeCloseTo(2, 1);
+    } else {
+      expect(previewLines).toBeGreaterThan(4.6);
+      expect(previewLines).toBeLessThan(5);
+      expect(getComputedStyle(content!).maskImage).not.toBe("none");
+    }
     expect(content!.textContent?.trim()).toBe(longText);
     const box = bubbles[0]!.getBoundingClientRect();
     const button = toggle.getBoundingClientRect();

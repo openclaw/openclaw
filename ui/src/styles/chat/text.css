@@ -26,8 +26,15 @@
 .chat-message-disclosure {
   position: relative;
 
+  .chat-group--sent-message & {
+    --chat-sent-preview-lines: 2;
+  }
+
   &:not(.is-expanded) .chat-message-disclosure__content {
-    max-height: var(--chat-disclosure-clamp, calc(var(--chat-text-size) * 1.6 * 5));
+    max-height: var(
+      --chat-disclosure-clamp,
+      calc(var(--chat-text-size) * 1.6 * var(--chat-sent-preview-lines, 5))
+    );
     overflow: hidden;
   }
 }

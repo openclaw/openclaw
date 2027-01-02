@@ -91,10 +91,12 @@ export function messageOverflowRef(
       let clamp: string | undefined;
       let fadeSize: string | undefined;
       const scrollHeight = element.scrollHeight;
-      const overflows = scrollHeight > element.clientHeight + 1;
+      let overflows = scrollHeight > element.clientHeight + 1;
       if (!expanded && overflows && text && element.clientWidth > 0) {
         const origin = element.getBoundingClientRect().top - element.scrollTop;
-        const defaultLineHeight = Number.parseFloat(getComputedStyle(text).lineHeight);
+        const textStyle = getComputedStyle(text);
+        const defaultLineHeight = Number.parseFloat(textStyle.lineHeight);
+        const sentLines = Number(textStyle.getPropertyValue("--chat-sent-preview-lines"));
         const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
         const range = document.createRange();
         const rects: MessageTextRect[] = [];
@@ -102,6 +104,7 @@ export function messageOverflowRef(
           if (
             !node.textContent?.trim() ||
             !node.parentElement?.checkVisibility() ||
+            (sentLines && node.parentElement.closest(".code-block-header, button")) ||
             node.parentElement.matches("details:not([open])")
           ) {
             continue;
@@ -140,10 +143,19 @@ export function messageOverflowRef(
             lineHeight,
           });
         }
-        const lastLine = findMessageDisclosureLine(rects, USER_MESSAGE_PREVIEW_LINES);
+        const lastLine = findMessageDisclosureLine(
+          rects,
+          sentLines || USER_MESSAGE_PREVIEW_LINES,
+          Boolean(sentLines),
+        );
         if (lastLine) {
           clamp = `${lastLine.clamp}px`;
-          fadeSize = `${lastLine.clamp - lastLine.top - lastLine.lineHeight * MESSAGE_PREVIEW_FADE_START_FRACTION}px`;
+          fadeSize = sentLines
+            ? "0px"
+            : `${lastLine.clamp - lastLine.top - lastLine.lineHeight * MESSAGE_PREVIEW_FADE_START_FRACTION}px`;
+        } else if (sentLines && rects.length) {
+          clamp = "none";
+          overflows = false;
         }
       }
       const hidden = !expanded && !overflows;
