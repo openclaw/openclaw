@@ -16,6 +16,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { readConnectPairingRequiredMessage } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import type { LogsTailResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -263,6 +264,9 @@ const MAX_FOLLOW_RETRIES = 8;
 const FOLLOW_BACKOFF_POLICY = { initialMs: 1_000, maxMs: 30_000, factor: 2, jitter: 0.2 };
 
 function isTransientFollowError(error: unknown): boolean {
+  if (isGatewayRestartUnavailableError(error)) {
+    return true;
+  }
   if (isGatewayTransportError(error)) {
     if (error.kind === "timeout") {
       return true;

@@ -293,97 +293,105 @@ it.each([
   },
 );
 
-it("confirms registered Teams DM bindings without accepting contradictory receipts", async () => {
-  const previous = captureActivePluginRegistrySnapshot();
-  try {
-    const { msteamsPlugin } = await loadBundledPluginFacade<{ msteamsPlugin: ChannelPlugin }>({
-      pluginId: "msteams",
-      artifactBasename: "api.ts",
-    });
-    setActivePluginRegistry(
-      createTestRegistry([
-        { pluginId: "msteams", source: "test", origin: "global", plugin: msteamsPlugin },
-      ]),
-    );
-    const userId = "00000000-0000-4000-8000-000000000001";
-    const conversationId = "a:personal-chat";
-    const route = { accountId: "work", conversationId, userId };
-    const threadedRoute = {
-      accountId: "work",
-      conversationId: "19:channel@thread.tacv2",
-      threadId: "42",
+it("confirms Teams bindings without accepting contradictory receipts", async () => {
+  const userId = "00000000-0000-4000-8000-000000000001";
+  const conversationId = "a:personal-chat";
+  const route = { accountId: "work", conversationId, userId };
+  const threadedRoute = {
+    accountId: "work",
+    conversationId: "19:channel@thread.tacv2",
+    threadId: "42",
+  };
+  const cases = [
+    { name: "bound user", confirmed: true },
+    { name: "explicit conversation", to: "conversation:" + conversationId, confirmed: true },
+    {
+      name: "missing actual thread",
+      to: "conversation:" + conversationId,
+      threadId: 42,
+      confirmed: false,
+    },
+    {
+      name: "matching actual thread",
+      to: "conversation:" + threadedRoute.conversationId,
+      target: threadedRoute.conversationId,
+      threadId: 42,
+      route: threadedRoute,
+      confirmed: true,
+    },
+    {
+      name: "different actual thread",
+      to: "conversation:" + threadedRoute.conversationId,
+      target: threadedRoute.conversationId,
+      threadId: 43,
+      route: threadedRoute,
+      confirmed: false,
+    },
+    {
+      name: "Graph channel",
+      to: "graph-team/" + threadedRoute.conversationId,
+      target: threadedRoute.conversationId,
+      threadId: 42,
+      route: threadedRoute,
+      confirmed: true,
+    },
+    {
+      name: "Graph embedded thread",
+      to: "graph-team/" + threadedRoute.conversationId + ";messageid=42",
+      target: threadedRoute.conversationId,
+      route: threadedRoute,
+      confirmed: true,
+    },
+    {
+      name: "different embedded thread",
+      to: "graph-team/" + threadedRoute.conversationId + ";messageid=43",
+      target: threadedRoute.conversationId,
+      route: threadedRoute,
+      confirmed: false,
+    },
+    {
+      name: "implicit channel thread",
+      to: "conversation:" + threadedRoute.conversationId,
+      target: threadedRoute.conversationId,
+      route: threadedRoute,
+      confirmed: true,
+    },
+    { name: "another account", accountId: "other", confirmed: false },
+    { name: "another user", to: "user:other", confirmed: false },
+    { name: "another chat", target: "a:other-chat", confirmed: false },
+    { name: "unbound user", route: { ...route, userId: undefined }, confirmed: false },
+    { name: "missing platform ID", messageId: "unknown", confirmed: false },
+    { name: "mixed receipt", extraTarget: "a:other-chat", confirmed: false },
+  ];
+  for (const scenario of cases) {
+    const destination = {
+      channel: "msteams" as const,
+      to: scenario.to ?? "user:" + userId,
+      accountId: scenario.accountId ?? "work",
+      threadId: scenario.threadId,
     };
-    const cases = [
-      { name: "bound user", confirmed: true },
-      { name: "explicit conversation", to: "conversation:" + conversationId, confirmed: true },
-      {
-        name: "missing actual thread",
-        to: "conversation:" + conversationId,
-        threadId: 42,
-        confirmed: false,
-      },
-      {
-        name: "matching actual thread",
-        to: "conversation:" + threadedRoute.conversationId,
-        target: threadedRoute.conversationId,
-        threadId: 42,
-        route: threadedRoute,
-        confirmed: true,
-      },
-      {
-        name: "different actual thread",
-        to: "conversation:" + threadedRoute.conversationId,
-        target: threadedRoute.conversationId,
-        threadId: 43,
-        route: threadedRoute,
-        confirmed: false,
-      },
-      {
-        name: "implicit channel thread",
-        to: "conversation:" + threadedRoute.conversationId,
-        target: threadedRoute.conversationId,
-        route: threadedRoute,
-        confirmed: true,
-      },
-      { name: "another account", accountId: "other", confirmed: false },
-      { name: "another user", to: "user:other", confirmed: false },
-      { name: "another chat", target: "a:other-chat", confirmed: false },
-      { name: "unbound user", route: { ...route, userId: undefined }, confirmed: false },
-      { name: "missing platform ID", messageId: "unknown", confirmed: false },
-      { name: "mixed receipt", extraTarget: "a:other-chat", confirmed: false },
+    const messageId = scenario.messageId ?? "accepted";
+    const targets = [
+      scenario.target ?? conversationId,
+      ...(scenario.extraTarget ? [scenario.extraTarget] : []),
     ];
-    for (const scenario of cases) {
-      const destination = {
-        channel: "msteams" as const,
-        to: scenario.to ?? "user:" + userId,
-        accountId: scenario.accountId ?? "work",
-        threadId: scenario.threadId,
-      };
-      const messageId = scenario.messageId ?? "accepted";
-      const targets = [
-        scenario.target ?? conversationId,
-        ...(scenario.extraTarget ? [scenario.extraTarget] : []),
-      ];
-      const result: OutboundDeliveryResult = {
-        channel: "msteams",
-        messageId,
-        receipt: createMessageReceiptFromOutboundResults({
-          results: targets.map((target, index) => ({
-            channel: "msteams",
-            messageId: index ? "second" : messageId,
-            conversationId: target,
-            meta: { msteamsPreparedRoute: scenario.route ?? route },
-          })),
-        }),
-      };
-      const outcome = await sentOutcome(result, destination);
-      const batch = { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] };
-      expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination)), scenario.name).toBe(
-        scenario.confirmed,
-      );
-    }
-  } finally {
-    restoreActivePluginRegistrySnapshot(previous);
+    const result: OutboundDeliveryResult = {
+      channel: "msteams",
+      messageId,
+      receipt: createMessageReceiptFromOutboundResults({
+        results: targets.map((target, index) => ({
+          channel: "msteams",
+          messageId: index ? "second" : messageId,
+          conversationId: target,
+          meta: { msteamsPreparedRoute: scenario.route ?? route },
+        })),
+      }),
+    };
+    const outcome = await sentOutcome(result, destination);
+    const batch = { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] };
+    expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination)), scenario.name).toBe(
+      scenario.confirmed,
+    );
   }
 });
 

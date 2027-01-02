@@ -2,7 +2,6 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import type { OutboundDeliveryResult } from "../../infra/outbound/deliver-types.js";
-import type { DeliveryPlacementEvidence } from "../../infra/outbound/delivery-placement-evidence.types.js";
 import type { OutboundDeliveryFormattingOptions } from "../../infra/outbound/formatting.js";
 import type { OutboundIdentity } from "../../infra/outbound/identity-types.js";
 import type { MessagePresentation, ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
@@ -165,21 +164,6 @@ export type ChannelOutboundAdapter = {
     params: Pick<ChannelOutboundContext, "cfg" | "accountId" | "formatting">,
   ) => ChannelPresentationCapabilities;
   deliveryCapabilities?: ChannelDeliveryCapabilities;
-  deliveryPlacement?: {
-    captureTransportContext?: (result: {
-      meta?: Record<string, unknown>;
-    }) => Readonly<Record<string, string | number | undefined>> | undefined;
-    resolveDeliveryPlacement: (params: {
-      intended: {
-        channel: string;
-        to: string;
-        accountId?: string | null;
-        threadId?: string | number | null;
-      };
-      reported: DeliveryPlacementEvidence;
-      contexts: readonly Readonly<Record<string, string | number | undefined>>[];
-    }) => { canonicalTo?: string } | undefined;
-  };
   renderPresentation?: (params: {
     payload: ReplyPayload;
     presentation: MessagePresentation;

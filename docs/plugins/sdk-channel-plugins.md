@@ -596,12 +596,11 @@ These hooks are optional. Use them when the channel needs previews, its own stat
 
 ### Outbound adapters
 
-| Item                        | Meaning                                                                                                                                                                                                                 |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `chunker(text, limit, ctx)` | Split text with `ctx.formatting`, including `maxLinesPerMessage`.                                                                                                                                                       |
-| `replyToIdSource`           | `implicit` or `explicit` reply target. Explicit tags preserve an implicit single-use reply.                                                                                                                             |
-| `sessionKey`                | Producing session, not destination-derived; does not distinguish user-started from internal turns.                                                                                                                      |
-| `deliveryPlacement`         | `captureTransportContext` snapshots verified alias-to-chat metadata; `resolveDeliveryPlacement` validates account, destinations and threads. Return `{ canonicalTo? }` or `undefined`; host receipt checks still apply. |
+| Item                        | Meaning                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chunker(text, limit, ctx)` | Splits text. Apply `ctx.formatting` values such as `maxLinesPerMessage` here, not after chunking.                                           |
+| `replyToIdSource`           | `implicit` or `explicit`: where the native reply target came from. Explicit reply tags do not use up an implicit single-use reply.          |
+| `sessionKey`                | The session that produced the send, not one inferred from the target. It does not say whether a user or an internal event started the turn. |
 
 ### Payload helpers
 

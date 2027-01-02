@@ -11,8 +11,10 @@ import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  mergeDiscordGuildChannels,
   setDiscordPolicyBindings,
   type DiscordChannelPolicyBinding,
+  type DiscordGuildChannelSource,
 } from "../channel-policy-state.js";
 import { resolveDiscordChannelAllowlist } from "../resolve-channels.js";
 import { resolveDiscordUserAllowlist, type DiscordUserResolution } from "../resolve-users.js";
@@ -140,6 +142,7 @@ export async function resolveDiscordAllowlistConfig(params: {
     : undefined;
   const channelPolicyBindings: DiscordChannelPolicyBinding[] = [];
   const guildPolicyBindings = new Map<string, string>();
+  const channelSources: DiscordGuildChannelSource[] = [];
 
   if (hasGuildEntries(guildEntries)) {
     const sourceGuildEntries = guildEntries;
@@ -176,23 +179,21 @@ export async function resolveDiscordAllowlistConfig(params: {
               guildPolicyBindings.set(entry.guildId, source.guildKey);
             }
             const existing = nextGuilds[entry.guildId] ?? {};
-            let mergedChannels = {
-              ...sourceGuild.channels,
-              ...existing.channels,
+            const channelSource = {
+              guildId: entry.guildId,
+              guildKey: source.guildKey,
+              channelKey: source.channelKey,
+              channelId: entry.resolved ? entry.channelId : undefined,
             };
-            if (entry.resolved && source.channelKey && entry.channelId) {
-              const sourceChannel = sourceGuild.channels?.[source.channelKey];
-              if (sourceChannel) {
-                mergedChannels = {
-                  ...mergedChannels,
-                  [entry.channelId]: { ...sourceChannel, ...mergedChannels[entry.channelId] },
-                };
-              }
-            }
+            channelSources.push(channelSource);
             nextGuilds[entry.guildId] = {
               ...sourceGuild,
               ...existing,
-              channels: mergedChannels,
+              channels: mergeDiscordGuildChannels(
+                sourceGuildEntries,
+                existing.channels,
+                channelSource,
+              ),
             };
           }
           if (!entry.resolved || !entry.guildId) {
@@ -266,7 +267,12 @@ export async function resolveDiscordAllowlistConfig(params: {
       }
     })();
   }
-  setDiscordPolicyBindings(params.accountId, channelPolicyBindings, guildPolicyBindings);
+  setDiscordPolicyBindings(
+    params.accountId,
+    channelPolicyBindings,
+    guildPolicyBindings,
+    channelSources,
+  );
 
   if (isDangerousNameMatchingEnabled(params.discordConfig)) {
     allowFrom = await resolveUserAllowlist(
