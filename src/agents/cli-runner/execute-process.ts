@@ -49,7 +49,7 @@ import type { FailoverError } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { isErrorFromAgentRunStop } from "../run-termination.js";
+import { isAgentRunRestartAbortReason, isErrorFromAgentRunStop } from "../run-termination.js";
 import { cliInterimAssistantItemId, cliNativeReplyKey } from "./assistant-identity.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
@@ -773,13 +773,17 @@ export async function executeCliProcess(params: {
   } finally {
     backendActivity?.close();
   }
+  const restart = isAgentRunRestartAbortReason(runParams.abortSignal?.reason);
   if (
     (runParams.abortSignal?.aborted || nodeRunAbortSignal?.aborted) &&
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
-    interruptedOutput();
-    throw createCliAbortError(runParams.abortSignal);
+    const partial = interruptedOutput();
+    if (!restart || !partial?.text.trim() || partial.errorText || partial.terminalFailure) {
+      throw createCliAbortError(runParams.abortSignal);
+    }
+    terminalInterruption = { reason: "aborted" };
   }
   params.options?.onPhase?.("resolve");
   streamingParser?.finish();
@@ -1032,6 +1036,9 @@ export async function executeCliProcess(params: {
     }
     webSearch(searchResults);
   }
+  if (restart && streamingParser?.getAcceptedResult() !== undefined) {
+    terminalInterruption = undefined;
+  }
   const rawText = parsed.text;
   cliBackendLog.info(
     `cli turn: provider=${runParams.provider} model=${context.modelId} durationMs=${Date.now() - params.cliTurnStartedAt} ${formatCliBackendOutputDigest(rawText)}`,
@@ -1039,6 +1046,7 @@ export async function executeCliProcess(params: {
   return {
     ...transformCliResultText(parsed, context.backendResolved.textTransforms?.output),
     ...(terminalInterruption ? { terminalInterruption } : {}),
+    ...(streamingParser?.endedStopped() ? { stoppedTurn: true as const } : {}),
     diagnostics: { ...parsed.diagnostics, process: processDiagnostics },
     finalPromptText: params.prompt,
   };

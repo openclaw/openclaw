@@ -13,6 +13,7 @@ import type {
 } from "./cli-output-contracts.js";
 import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
 import {
+  claudeVisibleText,
   createLeadingTaggedReasoningRouter,
   createToolUseTracker,
   dispatchClaudeCliStreamingToolEvent,
@@ -72,6 +73,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
+  let pendingRawStart: number | undefined;
   const nativeReplies = createClaudeNativeReplies(
     params,
     () => assistantText.length + pendingClaudeText.length,
@@ -101,6 +103,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let sawCustomJsonlEvent = false;
   let sawGeminiStructuredOutput = false;
   let terminalResultCount = 0;
+  let acceptedResult: string | undefined;
+  let stoppedResult = false;
   let sawClaudeSyntheticNoResponse = false;
   const toolTracker = createToolUseTracker();
   const acceptsTaskResult = createClaudeTaskResultFilter();
@@ -125,9 +129,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const flushPendingClaudeText = (kind: "assistant" | "commentary") => {
+    if (kind === "commentary" && classifyClaudeCommentary) {
+      pendingNativeText = pendingNativeText?.slice(0, pendingRawStart);
+    }
     if (!pendingClaudeText) {
       return;
     }
+    pendingRawStart = undefined;
     const text = kind === "commentary" ? pendingClaudeText.trim() : pendingClaudeText;
     pendingClaudeText = "";
     if (kind === "assistant") {
@@ -194,6 +202,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
+    if (stoppedResult && output && (pendingNativeText ?? output.resumeCheckpointId) !== undefined) {
+      output.pendingNativeText ||= claudeVisibleText(pendingNativeText ?? output.text);
+      pendingNativeText = "";
+      pendingRawStart = undefined;
+    }
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
@@ -389,6 +402,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         preToolText || output?.preToolText ? rawLines : undefined,
       );
       if (nativeSource) {
+        pendingRawStart = undefined;
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(assistant);
@@ -428,6 +442,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preToolText = retained?.length ? retained : undefined;
       params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
       resumeCheckpointId = undefined;
+      pendingRawStart = undefined;
       pendingNativeText = "";
     }
     if (stopHook) {
@@ -443,8 +458,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
-      pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
+      if (!stoppedTurn) {
+        pendingRawStart = undefined;
+        pendingNativeText &&= "";
+      }
       if (result.errorText && !stoppedTurn) {
         output = result;
         return;
@@ -507,6 +525,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       }
       preToolText = undefined;
+      acceptedResult = interim || stoppedTurn ? undefined : result.text;
+      stoppedResult = stoppedTurn;
       const finalMessageText = result.text || finalStreamedMessageText();
       const coveredNativeReplies =
         params.onNativeReply && !interim && !stoppedTurn
@@ -606,6 +626,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       currentClaudeMessageText += delta;
       if (claudeStreamJson) {
         if (streamEvent) {
+          pendingRawStart ??= pendingNativeText?.length;
           pendingNativeText = pendingNativeText?.concat(delta);
         }
         routeTaggedReasoningDeltas(taggedReasoningRouter.push(delta));
@@ -821,6 +842,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     },
     getDiagnosticUsage: usageObserver.diagnosticUsage,
     getTerminalResultCount: () => terminalResultCount,
+    getAcceptedResult: () => acceptedResult,
+    endedStopped: () => stoppedResult,
     hasTerminalResult() {
       return terminalResultCount > 0;
     },
@@ -830,7 +853,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         output,
         parseErrorText,
         diagnosticUsage: usageObserver.diagnosticUsage(),
-        pendingNativeText,
+        pendingNativeText: output?.pendingNativeText || pendingNativeText,
         texts,
         assistantText: assistantText.slice(nativeReplies.rejectedAt),
         afterRejection: nativeReplies.rejectedAt !== undefined,

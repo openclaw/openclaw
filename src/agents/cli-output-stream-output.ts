@@ -10,6 +10,12 @@ export const CLI_STREAM_JSON_MISSING_RESULT_ERROR =
 const CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR =
   "Claude CLI interrupted during raw tool protocol.";
 
+export function hasCliRawToolProtocol(text: string): boolean {
+  const regions = findCodeRegions(text);
+  const markers = text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu);
+  return [...markers].some((m) => !isInsideCode(m.index + m[0].lastIndexOf("<"), regions));
+}
+
 type StreamOutputState = {
   params: CliJsonlStreamingParserOptions;
   texts: readonly string[];
@@ -87,16 +93,9 @@ function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutpu
         partialOutputRejected: true,
       };
     }
-    const codeRegions = findCodeRegions(text);
-    for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
-      if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
-        return {
-          ...partialOutput,
-          text: "",
-          errorText: CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR,
-          partialOutputRejected: true,
-        };
-      }
+    if (hasCliRawToolProtocol(text)) {
+      const errorText = CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR;
+      return { ...partialOutput, text: "", errorText, partialOutputRejected: true };
     }
   }
   if (sawCustomJsonlEvent || partialOutput.text) {

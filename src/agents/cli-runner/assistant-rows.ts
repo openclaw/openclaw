@@ -68,6 +68,7 @@ export function resolveCliAssistantRows(params: {
   nativeReplies: Iterable<CliNativeReply>;
   savedReplies?: Pick<ReadonlyMap<string, unknown>, "has" | "size">;
   preserveNativeWrites?: boolean;
+  restart?: boolean;
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
@@ -108,9 +109,10 @@ export function resolveCliAssistantRows(params: {
       ? last
       : final;
   let persistedText = terminal?.text;
+  let separate = false;
   if (
     terminal &&
-    !params.preserveNativeWrites &&
+    (params.restart || !params.preserveNativeWrites) &&
     !params.sourceReplyWasDelivered &&
     !output.terminalInterruption &&
     params.finalMessageText &&
@@ -144,16 +146,28 @@ export function resolveCliAssistantRows(params: {
       ) {
         persistedText = value.text;
       }
+    } else if (params.restart) {
+      persistedText = "";
+      separate = true;
     } else {
       replies = replies.filter((reply) => !matches(reply));
     }
+  } else if (
+    params.restart &&
+    terminal &&
+    !params.sourceReplyWasDelivered &&
+    !output.coveredNativeReplies
+  ) {
+    const key = cliNativeReplyKey(terminal);
+    const own = replies.find((reply) => cliNativeReplyKey(reply) === key);
+    separate = own !== undefined && !terminal.text.startsWith(own.text);
   }
   return {
     text: params.sourceReplyWasDelivered
       ? ""
       : (persistedText ??
         (replies.length || savedEarlier ? (output.pendingNativeText ?? "") : output.text)),
-    ...(terminal
+    ...(terminal && !separate
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),

@@ -4,19 +4,45 @@ import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import * as claudeHistory from "../../gateway/cli-session-history.claude.js";
+import * as loopback from "../../gateway/mcp-http.loopback-runtime.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
+import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
+import * as hooks from "../../plugins/hook-runner-global.js";
+import type { PluginHookBeforeMessageWriteEvent as WriteEvent } from "../../plugins/hook-types.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
+import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { createSqliteTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
+import {
+  claudeBlockStart,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta as delta,
+  createClaudeBackend,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
-import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
+import {
+  resolveClaudeCliProjectDirForWorkspace,
+  resolveClaudeCliProjectsDir,
+} from "../command/claude-cli-project-dir.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
-import { createAgentRunDirectAbortError, isErrorFromAgentRunStop } from "../run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+  createAgentRunSupersededAbortError,
+  isErrorFromAgentRunStop,
+} from "../run-termination.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -181,6 +207,581 @@ describe("CLI execution cancellation", () => {
   });
 
   afterEach(restoreTimersAndMocks);
+
+  const native = (uuid: string, block: object, id = "response") => ({
+    type: "assistant",
+    session_id: "session",
+    uuid,
+    message: { id, role: "assistant", stop_reason: null, content: [block] },
+  });
+  const note = native("note", { type: "text", text: "Checking" });
+  const finalResult = { type: "result", subtype: "success", result: "Done." };
+  const interim = { type: "result", result: "First.", openclaw_interim_result: true };
+  const fence = "```xml\n<invoke>\n```";
+  const readTool = native("read", { type: "tool_use", id: "call", name: "Read", input: {} });
+  const pause = native("pause", {
+    type: "tool_use",
+    id: "pause",
+    name: "mcp__openclaw__sessions_yield",
+    input: {},
+  });
+  const send = native("send", {
+    type: "tool_use",
+    id: "send",
+    name: "mcp__openclaw__message",
+    input: { action: "send", message: "Progress.", final: false },
+  });
+  async function interrupt(
+    frames: readonly Record<string, unknown>[],
+    transport = "plugin",
+    reason: unknown = createAgentRunRestartAbortError(),
+    provider = "claude-cli",
+    assertCurrent = () => controller.signal.throwIfAborted(),
+  ) {
+    const dir = tempDirs.make("cli-restart-");
+    const { sessionId } = context.params;
+    const target = createSqliteTranscriptTarget({ dir, sessionId });
+    const readRows = () => readVisibleSessionTranscriptMessageEntries(target);
+    await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
+    Object.assign(context.params, target, {
+      sessionTarget: target,
+      provider,
+      persistAssistantTranscript: true,
+      assertCurrent,
+    });
+    context.workspaceDir = dir;
+    context.backendResolved.id = provider;
+    Object.assign(context.preparedBackend.backend, createClaudeBackend(process.execPath));
+    const chunk = joinJsonlFrames(...frames, "");
+    const adapter = createTestAdapter();
+    const saved = createDeferred();
+    const unsubscribe = onInternalSessionTranscriptUpdate(({ target: t }) => {
+      if (t?.storePath === target.storePath) {
+        saved.resolve();
+      }
+    });
+    const boundary =
+      frames.includes(readTool) && (frames.includes(note) || frames.includes(opening));
+    const awaitBoundary = async () => {
+      if (boundary) {
+        await saved.promise;
+      }
+    };
+    if (transport === "node") {
+      context.executionTarget = { kind: "node", placement: { nodeId: "node-a" } };
+      vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun").mockImplementation(async ({ onProgress }) => {
+        onProgress(chunk);
+        await awaitBoundary();
+        controller.abort(reason);
+        return { ok: false, error: { code: "ABORTED", message: "cancelled" } };
+      });
+    } else if (transport === "process") {
+      createChildAdapterMock.mockResolvedValueOnce(adapter);
+    } else {
+      context.mcpDeliveryCapture =
+        frames.includes(send) || frames.includes(pause) ? true : undefined;
+      const execute: PluginTarget["execute"] = async function* (request) {
+        for (const frame of frames) {
+          yield frame;
+          if ((frame === readTool && boundary) || frame === extension) {
+            await saved.promise;
+          }
+          if (frame === pause) {
+            await saved.promise;
+            request.registerTurnInterrupt?.({ interrupt: vi.fn() });
+            const key = request.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
+            const handle = loopback.markMcpLoopbackRequestStarted(key);
+            try {
+              const yieldContext = loopback.resolveMcpLoopbackYieldContext(handle);
+              if (!yieldContext) {
+                throw new Error("Missing yield capture");
+              }
+              await yieldContext.onYield("pause");
+            } finally {
+              loopback.markMcpLoopbackRequestFinished(handle);
+            }
+          }
+          if (frame === send) {
+            await saved.promise;
+            expect(await readRows()).toHaveLength(1);
+            const delivery = await appendAssistantMessageToSessionTranscript({
+              ...target,
+              expectedSessionId: sessionId,
+              runId: context.params.runId,
+              idempotencyKey: "progress",
+              text: "Progress.",
+            });
+            expect(delivery.ok).toBe(true);
+            const messageCall = {
+              toolName: "message",
+              args: { action: "send", message: "Progress.", final: false },
+            };
+            const handle = loopback.markMcpLoopbackRequestStarted(
+              request.env.OPENCLAW_MCP_CLI_CAPTURE_KEY,
+            );
+            const call = loopback.markMcpLoopbackToolCallStarted({
+              requestCaptureHandle: handle,
+              ...messageCall,
+            });
+            if (!call) {
+              throw new Error("Missing delivery capture");
+            }
+            const sent = {
+              content: [{ type: "text", text: "sent" }],
+              details: {
+                deliveryStatus: "sent",
+                sourceReplySink: "internal-ui",
+                sourceReply: { text: "Progress." },
+                messageDelivery: {
+                  status: "settled",
+                  sourceReplyDelivered: true,
+                  partialDelivery: false,
+                  createdThreadIds: [],
+                },
+              },
+            };
+            loopback.recordMcpLoopbackToolCallResult({
+              captureHandle: call,
+              ...messageCall,
+              result: sent,
+              outcome: "completed",
+            });
+            loopback.markMcpLoopbackToolCallFinished(call);
+            loopback.markMcpLoopbackRequestFinished(handle);
+            const result = { type: "tool_result", tool_use_id: "send", content: sent.content };
+            yield { type: "user", message: { role: "user", content: [result] } };
+          }
+        }
+        if (transport === "settled") {
+          request.abortSignal?.addEventListener("abort", () => controller.abort(reason), {
+            once: true,
+          });
+          return;
+        }
+        controller.abort(reason);
+        throw new Error("Interrupted fixture");
+      };
+      configurePlugin(context, execute, process.execPath);
+    }
+    const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context);
+    const rejected =
+      frames.includes(send) || frames.includes(finalResult)
+        ? expect(run).rejects.toBe(reason)
+        : expect(run).rejects.toBeDefined();
+    if (transport === "process") {
+      await vi.waitFor(() => expect(adapter.onStdout).toHaveBeenCalled());
+      adapter.emitStdout(chunk);
+      await awaitBoundary();
+      controller.abort(reason);
+    }
+    await rejected.finally(unsubscribe);
+    expect(controller.signal.reason).toBe(reason);
+    return (await readRows()).map(({ message }) => message);
+  }
+  const secondFrame = claudeMessageStart("second");
+  const opening = native("opening", { type: "text", text: fence.split("\n")[0] });
+  const extension = { ...interim, result: "Checking the file." };
+  const short = delta("Checking the file.");
+  const raw = delta("Looking.\n<invoke>");
+  const progress = native("progress", { type: "text", text: "Progress." });
+  const tail = [secondFrame, delta("Working.")];
+  const answer = native("answer", { type: "text", text: "Done." }, "second");
+  const hidden = native("hidden", { type: "text", text: "Draft: discard" });
+  const ne = native("ne", { type: "text", text: "Ne" }, "second");
+  const directStop = createAgentRunDirectAbortError("user-stop");
+  const timeout = new DOMException("deadline", "TimeoutError");
+  it.each(["plugin", "process", "node"])(
+    "saves only the unrecorded restart tail through %s",
+    async (via) => {
+      const rows = await interrupt([note, readTool, ...tail], via);
+      expect(rows).toMatchObject([
+        { content: [{ text: "Checking" }], stopReason: "stop", __openclaw: { externalId: "note" } },
+        { content: [{ text: "Working." }], stopReason: "aborted" },
+      ]);
+      expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+    },
+  );
+  it.each(["tool", "interim"])(
+    "keeps streamed commentary out of the interrupted answer after a saved reply: %s",
+    async (boundary) => {
+      context.params.emitCommentaryText = true;
+      const rows = await interrupt([
+        note,
+        boundary === "tool" ? readTool : extension,
+        claudeMessageStart("narration"),
+        delta("Looking."),
+        claudeBlockStart({ type: "tool_use", id: "second-read", name: "Read", input: {} }, 1),
+        ...tail,
+      ]);
+      expect(rows).toMatchObject([
+        { content: [{ text: "Checking" }], stopReason: "stop" },
+        { content: [{ text: "Working." }], stopReason: "aborted" },
+      ]);
+    },
+  );
+  it.each([
+    ["plain", [delta(" Looking. ")]],
+    ["tagged", [delta("<think>hidden</think>Looking.")]],
+    ["split tags", [delta("<thi"), delta("nk>hidden</think>"), delta("Looking.")]],
+    [
+      "new text block",
+      [
+        delta("<think>hidden</think>"),
+        claudeBlockStart({ type: "text", text: "" }, 1),
+        delta("Looking."),
+      ],
+    ],
+  ] as const)("retains both answer fragments around %s commentary", async (_, commentary) => {
+    context.params.emitCommentaryText = true;
+    const rows = await interrupt([
+      note,
+      readTool,
+      claudeMessageStart("earlier"),
+      delta("Earlier. "),
+      claudeMessageStop(),
+      claudeMessageStart("narration"),
+      ...commentary,
+      claudeBlockStart({ type: "tool_use", id: "second-read", name: "Read", input: {} }, 1),
+      ...tail,
+    ]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual([
+      "Checking",
+      "Earlier. Working.",
+    ]);
+  });
+  it("keeps commentary out after a result resets the raw pending buffer", async () => {
+    context.params.emitCommentaryText = true;
+    const rows = await interrupt([
+      note,
+      readTool,
+      claudeMessageStart("earlier"),
+      delta("Earlier. "),
+      claudeMessageStop(),
+      claudeMessageStart("reasoning"),
+      delta("<think>hidden</think>"),
+      { type: "result", result: "Acknowledged.", openclaw_interim_result: true },
+      claudeMessageStart("narration"),
+      delta("Looking."),
+      claudeBlockStart({ type: "tool_use", id: "second-read", name: "Read", input: {} }, 1),
+      ...tail,
+    ]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Working."]);
+  });
+  it("keeps only the unrecorded suffix of a native answer with commentary enabled", async () => {
+    context.params.emitCommentaryText = true;
+    const suffix = " More.";
+    const rows = await interrupt([
+      note,
+      readTool,
+      secondFrame,
+      delta("Done."),
+      answer,
+      delta(suffix),
+    ]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done.", suffix]);
+  });
+  it.each(["process", "node", "plugin"])(
+    "keeps an accepted result when restart cancels the active %s transport",
+    async (transport) => {
+      const rows = await interrupt([note, finalResult], transport);
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done."]);
+      expect(rows[1]).toMatchObject({ stopReason: "stop" });
+      expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+    },
+  );
+  it.each(["Done. <think>example</think>", "Done.\n<invoke example>"])(
+    "keeps accepted result text unchanged on restart: %s",
+    async (result) => {
+      const rows = await interrupt([{ ...finalResult, result }], "process");
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual([result]);
+    },
+  );
+  it.each(["aborted_streaming", "hook_stopped"])(
+    "keeps the unfinished tail when %s precedes restart",
+    async (terminal_reason) => {
+      const stopped = { ...finalResult, result: "", terminal_reason, stop_reason: "tool_use" };
+      const rows = await interrupt([note, readTool, ...tail, stopped], "process");
+      expect(rows).toMatchObject([
+        { content: [{ text: "Checking" }], stopReason: "stop" },
+        { content: [{ text: "Working." }], stopReason: "aborted" },
+      ]);
+    },
+  );
+  it("stores a result extending the last native record once on restart", async () => {
+    const rows = await interrupt(
+      [note, { ...finalResult, result: "Checking the file." }],
+      "process",
+    );
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking the file."]);
+  });
+  it.each(["aborted_streaming", "hook_stopped"])(
+    "keeps a %s reply interrupted when the transport exits before restart",
+    async (terminal_reason) => {
+      const stopped = { ...finalResult, result: "", terminal_reason, stop_reason: "tool_use" };
+      const rows = await interrupt([note, readTool, ...tail, stopped], "settled");
+      expect(rows).toMatchObject([
+        { content: [{ text: "Checking" }], stopReason: "stop" },
+        { content: [{ text: "Working." }], stopReason: "aborted" },
+      ]);
+      expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+    },
+  );
+  it("applies the unfinished text checks to a stopped reply after a clean exit", async () => {
+    const stopped = { ...finalResult, result: "", terminal_reason: "hook_stopped" };
+    const rows = await interrupt(
+      [note, readTool, secondFrame, delta("Working.\n<invoke>"), stopped],
+      "settled",
+    );
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking"]);
+  });
+  it.each(["settled", "process"])(
+    "writes a result that echoes a saved note once on restart: %s",
+    async (via) => {
+      const rows = await interrupt([note, readTool, { ...finalResult, result: "Checking" }], via);
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking"]);
+      expect(rows[0]).toMatchObject({ __openclaw: { externalId: "note" } });
+    },
+  );
+  it.each(["settled", "process"])(
+    "keeps a rendered result that native records cover only in raw form: %s",
+    async (via) => {
+      context.backendResolved.textTransforms = { output: [{ from: "Ticket: ", to: "Case " }] };
+      const rows = await interrupt(
+        [
+          delta("Ticket: "),
+          native("label", { type: "text", text: "Ticket: " }),
+          delta("42"),
+          native("value", { type: "text", text: "42" }),
+          { ...finalResult, result: "Ticket: 42" },
+        ],
+        via,
+      );
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Ticket:", "Case 42"]);
+    },
+  );
+  it("keeps a stopped reply separate from a later unfinished message", async () => {
+    const stopped = { ...finalResult, result: "", terminal_reason: "hook_stopped" };
+    const rows = await interrupt([
+      note,
+      readTool,
+      ...tail,
+      stopped,
+      claudeMessageStart("third"),
+      delta("More"),
+    ]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Working."]);
+    expect(rows[1]).toMatchObject({ stopReason: "aborted" });
+  });
+  const stopHook = { ...finalResult, result: "", terminal_reason: "hook_stopped" };
+  const thirdStart = claudeMessageStart("third");
+  const recorded = [
+    thirdStart,
+    delta("More"),
+    native("more", { type: "text", text: "More" }, "third"),
+  ];
+  const fourthTail = [claudeMessageStart("fourth"), delta("Tail")];
+  const kept = ["Checking", "More", "Working."];
+  it.each([
+    ["keeps it after a newer native record", [...tail, stopHook, ...recorded], kept],
+    ["keeps it after a fourth message", [...tail, stopHook, ...recorded, ...fourthTail], kept],
+    [
+      "keeps it after more text in the recorded message",
+      [...tail, stopHook, ...recorded, delta(" and more")],
+      kept,
+    ],
+    [
+      "keeps the later reply after a second stop",
+      [...tail, stopHook, thirdStart, delta("More"), stopHook],
+      ["Checking", "More"],
+    ],
+    [
+      "keeps a later unfinished message when the stop had no text",
+      [stopHook, ...recorded, ...fourthTail],
+      ["Checking", "More", "Tail"],
+    ],
+  ])("stopped reply: %s", async (_name, frames, texts) => {
+    const rows = await interrupt([note, readTool, ...frames]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(texts);
+    expect(rows.at(-1)).toMatchObject({ stopReason: "aborted" });
+    expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
+  });
+  it.each([
+    ["a newer native record", recorded, "plugin"],
+    ["a fourth message", [...recorded, ...fourthTail], "plugin"],
+    ["a fourth message on the process path", [...recorded, ...fourthTail], "process"],
+    ["a newer native record and a clean exit", recorded, "settled"],
+  ])("keeps a stopped reply after a tool call and %s", async (_name, later, via) => {
+    const rows = await interrupt([readTool, ...tail, stopHook, ...later], via);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["More", "Working."]);
+    expect(rows.at(-1)).toMatchObject({ stopReason: "aborted" });
+    expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
+  });
+  const asked = { type: "user", uuid: "asked", message: { role: "user", content: "hello" } };
+  const late = native("late", { type: "text", text: "Working. Done." }, "second");
+  const same = native("same", { type: "text", text: "Working. Done." });
+  const pending = [note, readTool, ...tail];
+  const lateFile = [asked, note, readTool, late];
+  const nextTool = native(
+    "next",
+    { type: "tool_use", id: "next", name: "Read", input: {} },
+    "second",
+  );
+  const both = ["Checking", "Working."];
+  it.each([
+    ["skips a tail Claude recorded late", "plugin", pending, lateFile, true, ["Checking"]],
+    ["skips it on the process path", "process", pending, lateFile, true, ["Checking"]],
+    [
+      "skips it when a tool call follows",
+      "plugin",
+      pending,
+      [...lateFile, nextTool],
+      true,
+      ["Checking"],
+    ],
+    ["keeps a tail Claude did not record", "plugin", pending, [asked, note, readTool], true, both],
+    [
+      "keeps it after a record the stream delivered",
+      "plugin",
+      [same, readTool, ...tail],
+      [asked, same],
+      true,
+      ["Working. Done.", "Working."],
+    ],
+    [
+      "keeps it when the record is from an earlier turn",
+      "plugin",
+      pending,
+      [late, asked],
+      true,
+      both,
+    ],
+    ["keeps it when the session is not bound yet", "plugin", pending, lateFile, false, both],
+  ] as const)("restart %s", async (_name, via, frames, file, bound, texts) => {
+    const project = path.join(resolveClaudeCliProjectsDir(), "restart-tail");
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(project, "session.jsonl"), joinJsonlFrames(...file, ""));
+    if (bound) {
+      context.reusableCliSession = { mode: "reuse", sessionId: "session" };
+    }
+    try {
+      const rows = await interrupt(frames, via);
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(texts);
+    } finally {
+      await fs.rm(project, { recursive: true });
+    }
+  });
+  it("retains both records when restart follows a clean plugin result", async () => {
+    const rows = await interrupt([note, finalResult], "settled");
+    expect(rows[1]).toMatchObject({ stopReason: "stop" });
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done."]);
+    expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+  });
+  it("guards a process restart even when the current-owner assertion returns", async () => {
+    const current = vi.fn();
+    const rows = await interrupt(
+      [note, delta("<think>private")],
+      "process",
+      undefined,
+      undefined,
+      current,
+    );
+    expect(current).toHaveBeenCalled();
+    expect(rows).toMatchObject([{ content: [{ text: "Checking" }] }]);
+  });
+  it.each(["process", "node"])(
+    "preserves the native reply on an alternate %s backend",
+    async (via) => {
+      expect(await interrupt([note], via, undefined, "alternate-cli")).toMatchObject([
+        {
+          content: [{ text: "Checking" }],
+          stopReason: "aborted",
+          __openclaw: { externalId: "note" },
+        },
+      ]);
+    },
+  );
+  it.each([
+    ["interim extension", [note, extension, delta("Next")], ["Checking", "Next"]],
+    [
+      "short record then native answer",
+      [short, note, secondFrame, delta("Done."), answer],
+      ["Checking", "Done."],
+    ],
+    ["recorded opening", [delta(fence), opening], ["```xml"]],
+    [
+      "rejected markup then native answer",
+      [raw, readTool, secondFrame, delta("Done."), answer],
+      ["Done."],
+    ],
+    ["later native prefix", [note, extension, secondFrame, delta("Next"), ne], ["Checking", "Ne"]],
+    ["rejected markup without a native answer", [raw, readTool, secondFrame, delta("Done.")], []],
+    ["read after opening", [delta(fence), opening, readTool], ["```xml"]],
+  ] as const)("matches ordinary interrupted history: %s", async (_, frames, texts) => {
+    expect((await interrupt(frames)).map(extractAssistantTranscriptSourceText)).toEqual(texts);
+  });
+  it.each([
+    ["late text after yield", [note, pause, secondFrame, delta("Partial")], ["Checking"]],
+    ["initial open reasoning", [delta("<think>private")], []],
+    ["open reasoning after a record", [note, delta("<think>private")], ["Checking"]],
+    ["raw protocol after an interim result", [note, extension, delta("<invoke>")], ["Checking"]],
+    ["a fenced tool example", [delta(fence)], [fence]],
+    ["delivered progress", [note, progress, send, ...tail], ["Checking", "Progress.", "Working."]],
+  ] as const)("respects visible history on restart: %s", async (_, frames, texts) => {
+    expect((await interrupt(frames)).map(extractAssistantTranscriptSourceText)).toEqual(texts);
+  });
+  const blockedResult = { type: "result", result: "Draft: discard" };
+  const repeatedResult = { type: "result", result: "Checking" };
+  const originals = [delta("Checking"), note, delta("Draft: discard"), hidden];
+  const aggregate = [...originals, { type: "result", result: "CheckingDraft: discard" }];
+  const blocked = ["Checking", "Draft: discard"];
+  const distinct = ["Checking", "Done."];
+  const single = ["Checking"];
+  it.for([
+    ["plugin", "interrupted", originals, blocked, single],
+    ["settled", "aggregate", aggregate, blocked, single],
+    ["settled", "distinct result", [delta("Checking"), note, finalResult], distinct, distinct],
+    ["settled", "blocked result", [delta("Checking"), note, blockedResult], blocked, single],
+    ["settled", "repeated result", [delta("Checking"), note, repeatedResult], single, single],
+    ["process", "distinct result", [note, finalResult], distinct, distinct],
+    ["process", "blocked result", [note, blockedResult], blocked, single],
+    ["process", "repeated result", [note, repeatedResult], single, single],
+    ["process", "aggregate", aggregate, blocked, single],
+    ["process", "interim", [note, interim], single, single],
+  ] as const)(
+    "passes original records through the write hook on restart: %s %s",
+    async ([transport, , frames, expected, stored], { onTestFinished }) => {
+      const seen: string[] = [];
+      const registry = createEmptyPluginRegistry();
+      const handler = ({ message }: WriteEvent) => {
+        const text = extractAssistantTranscriptSourceText(message) ?? "";
+        seen.push(text);
+        return { block: text.startsWith("Draft:") };
+      };
+      registry.typedHooks.push({
+        pluginId: "test",
+        source: "test",
+        hookName: "before_message_write",
+        handler,
+      });
+      hooks.initializeGlobalHookRunner(registry);
+      onTestFinished(hooks.resetGlobalHookRunner);
+      const rows = await interrupt(frames, transport);
+      expect.soft(seen).toEqual(expected);
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(stored);
+      if (stored.length > 1) {
+        expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+      }
+    },
+  );
+  it.each([
+    ["plugin", directStop],
+    ["process", directStop],
+    ["plugin", timeout],
+    ["process", timeout],
+    ["plugin", createAgentRunSupersededAbortError()],
+  ] as const)("does not save a restart tail on %s %s", async (via, reason) => {
+    expect(await interrupt([delta("Working.")], via, reason)).toEqual([]);
+  });
 
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",
