@@ -70,7 +70,6 @@ it.each([
   ["not an object", true, { manifest: "[]" }],
   ["empty in a native plugin", true, { native: true }],
   ["empty in a disabled native plugin", false, { native: true }],
-  ["empty in a channel plugin", true, { native: true, channels: { notes: { enabled: true } } }],
 ] as const)(
   "warns about an installed plugin manifest that is %s and keeps its settings",
   async (_case, enabled, options) => {
@@ -103,4 +102,25 @@ it("still rejects an unrelated unknown channel when an installed plugin manifest
       { path: "channels.missing-channel", message: "unknown channel id: missing-channel" },
     ]),
   });
+});
+
+it("keeps the settings of a damaged channel plugin and asks for its repair", async () => {
+  const channels = { notes: { enabled: true } };
+  const { result } = await validateWithInvalidManifest(true, { native: true, channels });
+  assert(result.ok);
+  expect(result.config.channels).toMatchObject(channels);
+  expect(result.warnings).toContainEqual(
+    expect.objectContaining({
+      path: "channels.notes",
+      message: expect.stringContaining("settings kept; repair the plugin"),
+    }),
+  );
+});
+
+it("does not stop startup for invalid backup resources in a disabled plugin", async () => {
+  const { result } = await validateWithInvalidManifest(false, {
+    native: true,
+    manifest: JSON.stringify({ id: "notes", configSchema: {}, backupResources: {} }),
+  });
+  expect(result.ok).toBe(true);
 });
