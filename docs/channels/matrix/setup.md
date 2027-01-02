@@ -30,7 +30,9 @@ openclaw channels add
 openclaw configure --section channels
 ```
 
-The wizard asks for the homeserver, credentials, E2EE, room access, and auto-join. It can use existing `MATRIX_*` env vars. If a listed room has no allowed users yet, the wizard asks who the bot answers there and saves them for that room only. When you change the room list later, rooms listed by room ID keep their settings. A room listed by alias or name gets a new entry without its earlier settings. To find a room ID for an allowlist, run `openclaw channels resolve --channel matrix "Project Room"`.
+The wizard asks for the homeserver, credentials, E2EE, room access, and auto-join. It can use existing `MATRIX_*` env vars. To find a room ID for an allowlist, run `openclaw channels resolve --channel matrix "Project Room"`.
+
+After the room questions, the wizard names the room entries that allow no one yet. See [Allow room users](/channels/matrix/access-control#allow-room-users). When you enter the room list again, each room gets a new entry without its earlier settings.
 
 ### Minimal config
 

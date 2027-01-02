@@ -86,6 +86,32 @@ To silence DMs entirely while keeping rooms working, set `dm.enabled: false`:
 
 `dm.policy` and `dm.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies); `groupPolicy`, `groupAllowFrom`, and `groups` follow [Groups](/channels/groups). Approve DM pairing codes with `openclaw pairing approve matrix <CODE>`.
 
+## Allow room users
+
+With `groupPolicy: "allowlist"`, the bot ignores everyone in a room where no one is allowed. List the Matrix user IDs of the people who may talk to the bot in the room's `users`, and use the room ID as the key:
+
+```json5
+{
+  channels: {
+    matrix: {
+      groupPolicy: "allowlist",
+      groups: {
+        "!roomid:example.org": {
+          users: ["@alice:example.org", "@bob:example.org"],
+        },
+      },
+    },
+  },
+}
+```
+
+- `users` counts for this room only. Once it names someone, it replaces `groupAllowFrom` there; while it is empty, `groupAllowFrom` decides.
+- To allow the same people in every listed room without its own `users`, use `groupAllowFrom`.
+- By default, a plain room name as the key has no effect. Replace it with the room ID, which `openclaw channels resolve --channel matrix "Project Room"` finds.
+- If a room is listed by ID and by alias, only the entry with the ID counts.
+- `users` under `*` counts in every room that has no entry of its own.
+- To allow people for one named account only, add the room under `channels.matrix.accounts.<accountId>.groups`. If the room is already in the shared `groups`, use exactly the same key.
+
 ## Slash commands
 
 Slash commands (`/new`, `/reset`, `/model`, `/agents`, `/session`, `/acp`, `/approve`, etc.) work directly in DMs. In rooms you can put the bot's mention first: `@bot:server /new`.

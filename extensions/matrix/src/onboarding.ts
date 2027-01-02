@@ -20,7 +20,6 @@ import {
   normalizeUniqueStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { requiresExplicitMatrixDefaultAccount } from "./account-selection.js";
-import { findMatrixAccountConfig } from "./matrix/account-config.js";
 import {
   listMatrixAccountIds,
   resolveDefaultMatrixAccountId,
@@ -34,7 +33,6 @@ import {
 } from "./matrix/client/url-validation.js";
 import { updateMatrixAccountConfig } from "./matrix/config-update.js";
 import { ensureMatrixSdkInstalled, isMatrixSdkAvailable } from "./matrix/deps.js";
-import { normalizeMatrixAllowList } from "./matrix/monitor/allowlist.js";
 import {
   isMatrixInviteAutoJoinTarget,
   isMatrixRoomId,
@@ -46,16 +44,6 @@ import { createMatrixSetupDmPolicy } from "./setup-dm-policy.js";
 import type { CoreConfig, MatrixConfig } from "./types.js";
 
 const channel = "matrix" as const;
-
-function findRoomIdKey(rooms: MatrixConfig["groups"], key: string): string | undefined {
-  const id = normalizeMatrixRoomLookupEntry(key.trim());
-  return isMatrixRoomId(id)
-    ? Object.keys(rooms ?? {}).find(
-        (savedKey) => normalizeMatrixRoomLookupEntry(savedKey.trim()) === id,
-      )
-    : undefined;
-}
-
 type MatrixInviteAutoJoinPolicy = NonNullable<MatrixConfig["autoJoin"]>;
 
 const matrixInviteAutoJoinOptions: Array<{
@@ -104,12 +92,11 @@ async function promptMatrixAllowFrom(params: {
   cfg: CoreConfig;
   prompter: WizardPrompter;
   accountId?: string;
-  rooms?: { names: string; save: (users: string[]) => CoreConfig };
 }): Promise<CoreConfig> {
-  const { cfg, prompter, rooms } = params;
+  const { cfg, prompter } = params;
   const accountId = resolveMatrixOnboardingAccountId(cfg, params.accountId);
   const existingConfig = resolveMatrixAccountConfig({ cfg, accountId });
-  const existingAllowFrom = (rooms ? undefined : existingConfig.dm?.allowFrom) ?? [];
+  const existingAllowFrom = existingConfig.dm?.allowFrom ?? [];
   const account = await resolveMatrixAccountAsync({ cfg, accountId });
   const canResolve = account.configured;
 
@@ -117,12 +104,10 @@ async function promptMatrixAllowFrom(params: {
 
   while (true) {
     const entry = await prompter.text({
-      message: rooms
-        ? `Matrix users the bot answers in ${rooms.names} (full @user:server, comma-separated; blank for no one)`
-        : "Matrix allowFrom (full @user:server; display name only if unique)",
+      message: "Matrix allowFrom (full @user:server; display name only if unique)",
       placeholder: "@user:server",
       initialValue: existingAllowFrom[0] ? String(existingAllowFrom[0]) : undefined,
-      validate: (value) => (rooms || normalizeOptionalString(value) ? undefined : "Required"),
+      validate: (value) => (normalizeOptionalString(value) ? undefined : "Required"),
     });
     const parts = splitSetupEntries(entry);
     const resolvedIds: string[] = [];
@@ -174,9 +159,6 @@ async function promptMatrixAllowFrom(params: {
     }
 
     const unique = mergeAllowFromEntries(existingAllowFrom, resolvedIds);
-    if (rooms) {
-      return unique.length > 0 ? rooms.save(unique) : cfg;
-    }
     return updateMatrixAccountConfig(cfg, accountId, {
       dm: {
         ...existingConfig.dm,
@@ -273,10 +255,6 @@ async function runMatrixConfigure(params: {
       placeholder: "!roomId:server, !roomId, #alias:server, Project Room",
       updatePrompt: Boolean(existingGroups),
     });
-    const readOwnConfig = () =>
-      findMatrixAccountConfig(accessCfg, selectedAccountId) ?? accessCfg.channels?.matrix;
-    const roomNames = new Map<string, string>();
-    let listedKeys = Object.keys(existingGroups ?? {});
     if (accessConfig) {
       if (accessConfig.policy !== "allowlist") {
         accessCfg = updateMatrixAccountConfig(accessCfg, selectedAccountId, {
@@ -313,7 +291,6 @@ async function runMatrixConfigure(params: {
               const best = exact ?? matches[0];
               if (best?.id) {
                 resolvedIds.push(best.id);
-                roomNames.set(best.id, `${trimmed} (${best.id})`);
               } else {
                 unresolved.push(entry);
               }
@@ -344,60 +321,27 @@ async function runMatrixConfigure(params: {
             );
           }
         }
-        const ownGroups = existingAccountConfig.groups ? readOwnConfig()?.groups : existingGroups;
-        const keepRoom = (key: string) => {
-          const savedKey = findRoomIdKey(existingGroups, key);
-          const own = savedKey ? ownGroups?.[savedKey] : undefined;
-          return own ?? (savedKey === key ? {} : { enabled: true });
-        };
-        listedKeys = [...new Set(roomKeys)];
         accessCfg = updateMatrixAccountConfig(accessCfg, selectedAccountId, {
           groupPolicy: "allowlist",
-          groups: Object.fromEntries(listedKeys.map((key) => [key, keepRoom(key)])),
+          groups: Object.fromEntries(roomKeys.map((key) => [key, { enabled: true }])),
           rooms: null,
         });
       }
     }
 
     const saved = resolveMatrixAccountConfig({ cfg: accessCfg, accountId: selectedAccountId });
-    const groupPolicy =
-      saved.groupPolicy ?? accessCfg.channels?.defaults?.groupPolicy ?? "allowlist";
-    const usesAllowlist =
-      groupPolicy === "allowlist" || (groupPolicy === "open" && saved.allowlistOnly);
-    const isEmpty = (users?: Array<string | number>) => !normalizeMatrixAllowList(users).length;
-    if (usesAllowlist && isEmpty(saved.groupAllowFrom)) {
-      const field = saved.groups ? "groups" : "rooms";
-      const rooms = saved[field] ?? {};
-      const silentKeys = listedKeys.filter(
-        (key) => rooms[key] && rooms[key].enabled !== false && isEmpty(rooms[key].users),
+    const mode = saved.groupPolicy ?? accessCfg.channels?.defaults?.groupPolicy ?? "allowlist";
+    const rooms = Object.entries(saved.groups ?? saved.rooms ?? {});
+    const ids = rooms.map(([key]) => normalizeMatrixRoomLookupEntry(key.trim()));
+    const silent = rooms.filter(([, { enabled, users = [] }], index) => {
+      const decides = ids.indexOf(ids[index]!) === index && enabled !== false;
+      return decides && !mergeAllowFromEntries(saved.groupAllowFrom, users).length;
+    });
+    if (silent.length && (mode === "allowlist" || (mode === "open" && saved.allowlistOnly))) {
+      await prompter.note(
+        `These room entries allow no one yet: ${silent.map(([key]) => key).join(", ")}\nThe bot ignores everyone in a room where no one is allowed. How to allow people:\n${formatDocsLink("/channels/matrix/access-control#allow-room-users")}`,
+        "Matrix rooms",
       );
-      const unconfirmed = silentKeys.filter((key) => !findRoomIdKey(rooms, key)).join(", ");
-      if (unconfirmed) {
-        await prompter.note(
-          `Setup could not confirm these rooms: ${unconfirmed}. The bot may ignore everyone there. To choose who it answers, run this setup again and update the rooms list, or enter the room ID (!room:server).`,
-          "Matrix rooms",
-        );
-      }
-      const askKeys = silentKeys.filter((key) => findRoomIdKey(rooms, key) === key);
-      const names = askKeys.map((key) => roomNames.get(key) ?? key).join(", ");
-      if (names) {
-        const before = accessCfg;
-        const message = `The bot answers no one in ${names} yet. Add people it answers there?`;
-        if (await prompter.confirm({ message, initialValue: true })) {
-          const own = readOwnConfig()?.[field];
-          const save = (users: string[]) => {
-            const asked = askKeys.map((key) => [key, { ...own?.[key], users }]);
-            const patch = { [field]: { ...own, ...Object.fromEntries(asked) } };
-            return updateMatrixAccountConfig(accessCfg, selectedAccountId, patch);
-          };
-          const account = { cfg: accessCfg, accountId: selectedAccountId };
-          accessCfg = await promptMatrixAllowFrom({ ...account, prompter, rooms: { names, save } });
-        }
-        if (accessCfg === before) {
-          const note = `The bot ignores everyone in ${names}. To add people, run this setup again.`;
-          await prompter.note(note, "Matrix rooms");
-        }
-      }
     }
 
     async function configureMatrixInviteAutoJoin(inviteCfg: CoreConfig): Promise<CoreConfig> {
