@@ -339,18 +339,18 @@ export function createToolAndSystemRecorders(
         evt.durationMs !== undefined
       ) {
         const { durationMs } = evt;
+        const attrs = {
+          "openclaw.sqlite.kind": "read",
+          "openclaw.sqlite.request_class":
+            evt.name === "state.read" ? "state-read" : "history-page",
+        };
+        assignOptionalNumberAttrs(attrs, "openclaw.postgresql.", {
+          statement_ms: postgres.statementMs,
+          bridge_ms: postgres.bridgeMs,
+          round_trips: postgres.roundTrips,
+        });
         dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
-          recordDatabaseRequest(
-            runtime,
-            {
-              "openclaw.sqlite.kind": "read",
-              "openclaw.sqlite.request_class":
-                evt.name === "state.read" ? "state-read" : "history-page",
-            },
-            durationMs,
-            endTimeMs,
-            batch,
-          ),
+          recordDatabaseRequest(runtime, attrs, durationMs, endTimeMs, batch),
         );
       }
       if (traceContext && root === true) {

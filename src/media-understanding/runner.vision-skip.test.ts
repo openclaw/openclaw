@@ -217,20 +217,48 @@ describe("automatic media selection", () => {
     catalog = [];
   });
 
-  it.each(["PNG", "PDF", "oversized PDF", "denied PNG"])(
-    "classifies an extensionless %s before calling the default image model",
-    async (kind) => {
-      await withTestDir({ prefix: "openclaw-extensionless-image-" }, async (root) => {
+  it.each(
+    ["PNG", "PNG with an inferred provider", "PDF", "oversized PDF", "denied PNG"]
+      .flatMap((kind) => ["receipt", "receipt.tmp"].map((fileName) => ({ kind, fileName })))
+      .concat([
+        { kind: "BMP", fileName: "receipt.tmp" },
+        { kind: "GIF", fileName: "receipt.tmp" },
+        { kind: "BMP text", fileName: "receipt.tmp" },
+        { kind: "GIF text", fileName: "receipt.tmp" },
+      ]),
+  )(
+    "classifies $kind in $fileName before calling the default image model",
+    async ({ kind, fileName }) => {
+      await withTestDir({ prefix: "openclaw-untyped-image-" }, async (root) => {
+        const inferred = kind === "PNG with an inferred provider";
+        const accepted = ["PNG", "BMP", "GIF"].includes(kind) || inferred;
+        const buffers: Record<string, Buffer> = {
+          BMP: Buffer.from(
+            "424d3a0000000000000036000000280000000100000001000000010018000000000004000000000000000000000000000000000000001860d000",
+            "hex",
+          ),
+          GIF: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+          "BMP text": Buffer.from("BMI report: an ordinary health summary, not a bitmap image."),
+          "GIF text": Buffer.from("GIFs to send later, not an image."),
+        };
         const buffer =
-          kind === "PNG" || kind === "denied PNG"
+          buffers[kind] ??
+          (accepted || kind === "denied PNG"
             ? createSolidPngBuffer(2, 2, { r: 24, g: 96, b: 208 })
-            : Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n");
-        const filePath = path.join(root, "receipt");
+            : Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"));
+        const filePath = path.join(root, fileName);
         await fs.writeFile(filePath, buffer);
         const cfg: OpenClawConfig = {
           agents: { defaults: { imageModel: { primary: "file-vision/vision" } } },
         };
-        if (kind === "oversized PDF") {
+        if (inferred) {
+          cfg.tools = {
+            media: {
+              image: { maxBytes: 16 },
+              models: [{ provider: "file-vision", model: "vision", maxBytes: buffer.length }],
+            },
+          };
+        } else if (kind === "oversized PDF") {
           cfg.tools = { media: { image: { maxBytes: 16 } } };
         } else if (kind === "denied PNG") {
           cfg.tools = { media: { image: { scope: { default: "deny" } } } };
@@ -240,14 +268,16 @@ describe("automatic media selection", () => {
           model: "vision",
         }));
         activateProvider(cfg, imageProvider("file-vision", describeImage));
+        discover.mockClear();
 
         const getBuffer = vi.spyOn(MediaAttachmentCache.prototype, "getBuffer");
         try {
           const result = await describeImageFile({ filePath, cfg, agentDir: root });
           if (kind === "denied PNG") {
             expect(getBuffer).not.toHaveBeenCalled();
+            expect(discover).not.toHaveBeenCalled();
           }
-          if (kind !== "PNG") {
+          if (!accepted) {
             expect(result).toMatchObject({
               text: undefined,
               decision: { outcome: "no-attachment" },
@@ -261,7 +291,14 @@ describe("automatic media selection", () => {
             model: "vision",
           });
           expect(describeImage).toHaveBeenCalledWith(
-            expect.objectContaining({ buffer, fileName: "receipt", mime: "image/png" }),
+            expect.objectContaining({
+              buffer,
+              fileName,
+              mime: kind === "BMP" ? "image/bmp" : kind === "GIF" ? "image/gif" : "image/png",
+            }),
+          );
+          expect(discover).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ key: "mediaUnderstandingProviders" }),
           );
         } finally {
           getBuffer.mockRestore();
@@ -746,7 +783,7 @@ describe("image resizing", () => {
   );
 });
 
-describe("apply registry lifetime", () => {
+describe("media provider registry lifetime", () => {
   const activeModel = { provider: "usage-proxy", model: "gpt-5.4" };
   const registryBuild = vi.fn();
   const visionConfig: OpenClawConfig = {
@@ -840,6 +877,21 @@ describe("apply registry lifetime", () => {
       expect(registryBuild).toHaveBeenCalledOnce();
     },
   );
+
+  it("hands local images to native vision without discovering providers", async () => {
+    const result = await describeImageFile({
+      filePath: "/tmp/screenshot.png",
+      mime: "image/png",
+      cfg: visionConfig,
+      activeModel,
+    });
+    expect(result.decision).toMatchObject({
+      outcome: "skipped",
+      nativeVisionActive: true,
+      attachmentDispositions: { 0: { kind: "handed-to-native-vision" } },
+    });
+    expect(registryBuild).not.toHaveBeenCalled();
+  });
 
   it("rejects apply on registry failure without partially recording decisions", async () => {
     breakRegistry();

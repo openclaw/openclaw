@@ -71,17 +71,20 @@ it.each([
   }
 });
 
-it("shows the network wait again after a reload until the model starts", async () => {
+it.each([
+  ["offline", "Waiting for network"],
+  ["silent", "Waiting for the AI service. Still trying."],
+])("shows the %s wait again after a reload until the model starts", async (reason, message) => {
   const history = activeHistory("run-live");
-  const offline = { phase: "retrying", message: "Waiting for network", reason: "offline" };
-  history.inFlightRun!.events = [event(2, "run_status", offline)];
+  const wait = { phase: "retrying", message, reason };
+  history.inFlightRun!.events = [event(2, "run_status", wait)];
   const state = createState(history);
   const label = () =>
     chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null);
   await loadChatHistory(state);
-  expect(label()).toBe("Waiting for network");
+  expect(label()).toBe(message);
   handleAgentEvent(state, event(3, "run_status", { phase: "starting_model" }));
-  expect(label()).not.toBe("Waiting for network");
+  expect(label()).not.toBe(message);
 });
 
 it("keeps the current model wait when compact history omits its replay events", async () => {

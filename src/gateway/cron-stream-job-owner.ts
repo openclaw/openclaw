@@ -439,9 +439,13 @@ export class CronStreamJobOwner {
       delayMs: STABLE_RUN_MS,
       run: () => this.markStable(run),
     });
-    const { lastError, streamError } = this.params.getJob?.(this.id)?.state ?? {};
+    const { consecutiveErrors, lastError, streamError } =
+      this.params.getJob?.(this.id)?.state ?? {};
+    const waited =
+      (streamError && lastError === streamError) ||
+      (consecutiveErrors && readOperatorRefusalCause(lastError));
     const ownsRunningJob = await this.persistState({
-      ...(streamError && lastError === streamError && resolvedFailure),
+      ...(waited && resolvedFailure),
       streamStatus: "running",
       streamError: undefined,
       streamLastStartedAtMs: run.startedAtMs,

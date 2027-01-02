@@ -7,6 +7,8 @@ import {
   captureRetainedNativeWorkerSource,
   closeDefaultRetainedNativeWorkerSource,
 } from "../infra/worker-native-lifecycle.js";
+import * as captureResources from "../plugins/plugin-capture-native-resource.client.js";
+import { SpawnBrokerError } from "../process/spawn-broker/protocol.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { CatalogWorkerTaskPool } from "./prepared-model-catalog-worker.pool.js";
@@ -74,6 +76,42 @@ it.for([
         expect(await fs.readdir(path.join(state.stateDir, "tmp", "plugin-captures"))).toEqual([]);
       }
       expect(await source.retireIdleBroker()).toBe(true);
+    });
+  },
+);
+
+it.for([
+  { code: "EPERM", syscall: "listen", attempts: 2, expectedCloses: 0 },
+  { code: "EACCES", syscall: "listen", attempts: 2, expectedCloses: 0 },
+  { code: "EPERM", syscall: "connect", attempts: 1, expectedCloses: 1 },
+  { code: "ENOENT", syscall: "listen", attempts: 1, expectedCloses: 1 },
+  { code: "ENOENT", syscall: "spawn", attempts: 1, expectedCloses: 1 },
+])(
+  "handles broker $syscall $code during capture owner preparation",
+  async ({ code, syscall, attempts, expectedCloses }) => {
+    await withOpenClawTestState({ label: "catalog-broker-refusal" }, async (state) => {
+      const refusal = new SpawnBrokerError("Spawn broker failed before readiness", {
+        cause: Object.assign(new Error(`${syscall} ${code}`), { code, syscall }),
+      });
+      using capture = vi
+        .spyOn(captureResources, "createPluginCaptureOwner")
+        .mockRejectedValue(refusal);
+      const closed = vi.fn();
+      const pool = new CatalogWorkerTaskPool(state.env, () => {}, undefined, closed);
+      const input = vi.fn((): never => {
+        throw new Error("Refused catalog input executed");
+      });
+      try {
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          await expect(pool.run(input, { timeoutMs: 30_000 })).rejects.toBe(refusal);
+          expect(capture).toHaveBeenCalledTimes(attempt);
+          expect(closed).toHaveBeenCalledTimes(expectedCloses);
+          expect(pool.isClosed).toBe(expectedCloses > 0);
+          expect(input).not.toHaveBeenCalled();
+        }
+      } finally {
+        await pool.close();
+      }
     });
   },
 );

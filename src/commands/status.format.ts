@@ -1,6 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatConfigRecoveryCommand } from "../cli/config-recovery-hints.js";
 import type { BestEffortConfigSnapshot } from "../config/io.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
@@ -14,7 +14,7 @@ export const formatStatusConfigDiagnosticEntries = (
 ): string[] => [
   `- Config file is invalid: ${sanitizeTerminalText(diagnostics.path)}`,
   ...formatConfigIssueLines(diagnostics.issues, "-", { normalizeRoot: true }),
-  `- Fix: ${formatCliCommand("openclaw doctor --fix")}`,
+  `- Fix: ${formatConfigRecoveryCommand("openclaw doctor --fix")}`,
 ];
 
 export const formatTokensCompact = (

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   createSqliteLifecycleAggregateError,
@@ -21,9 +22,13 @@ import type {
   SessionTranscriptTurnMessageAppend,
   SessionTranscriptTurnWriteContext,
 } from "./session-accessor.types.js";
+import { sessionActorWriteKeys, transcriptWriteKeys } from "./session-actor-command.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import type { SessionActorMemoryTurnReads } from "./session-actor-memory-turn-contract.js";
-import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
+import {
+  runSessionEntryWorkerOperation,
+  runWithResolvedSessionWrite,
+} from "./session-entry-patch.js";
 import { getSessionInputActor, throwSessionInputActorFailure } from "./session-input-actor.js";
 import { prepareSessionInputFromReplica } from "./session-input-preparation.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
@@ -184,18 +189,16 @@ export async function appendSessionTurnInWorker(
       ? execution
       : undefined;
   let outcome = await (async () => {
+    const resolveTarget = () =>
+      resolveSessionTranscriptRuntimeTarget({ ...scope, storePath: scope.path }, options.config, {
+        keyFormat: options.keyFormat,
+      });
     const restore = async () => {
       if (memory) {
         return undefined;
       }
       if (!actor && options.resolveRuntimeTarget) {
-        selectRuntimeTarget(
-          await resolveSessionTranscriptRuntimeTarget(
-            { ...scope, storePath: scope.path },
-            options.config,
-            { keyFormat: options.keyFormat },
-          ),
-        );
+        selectRuntimeTarget(await resolveTarget());
       }
       return restoreSessionTurnColdTranscript(
         scope,
@@ -216,6 +219,13 @@ export async function appendSessionTurnInWorker(
     }
     const operation = {
       database,
+      chatKeys:
+        !actor &&
+        (custody ||
+          options.resolveRuntimeTarget ||
+          messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit))
+          ? undefined
+          : sessionActorWriteKeys(scope.sessionKey, plan),
       workspaceEvidence: ownerSource?.workspaceEvidence,
       readCustody: ownerSource?.readCustody,
       retainedExecution: execution,
@@ -519,6 +529,14 @@ export async function appendSessionTurnInWorker(
               undefined,
               undefined,
               operation.onTransactionFacts,
+              undefined,
+              undefined,
+              "write",
+              undefined,
+              undefined,
+              authority.workspaceEvidence,
+              authority.readCustody,
+              operation.chatKeys,
             );
           },
           async () => {
@@ -604,10 +622,31 @@ export async function appendSessionTurnInWorker(
           )
         : runAlone();
     };
+    const resolveAndRun = async () => {
+      if (actor || !options.resolveRuntimeTarget || !getDatabaseEngineInput("agent")) {
+        return run();
+      }
+      if (
+        custody ||
+        options.initialSessionEntry ||
+        messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit)
+      ) {
+        return run();
+      }
+      return runWithResolvedSessionWrite(
+        operation,
+        transcriptWriteKeys(scope.sessionKey, plan.options.expectedSessionId),
+        async () => {
+          selectRuntimeTarget(await resolveTarget());
+          return sessionActorWriteKeys(scope.sessionKey, plan);
+        },
+        run,
+      );
+    };
     for (let restorations = 0; ; restorations++) {
       let result: TurnResult;
       try {
-        result = await run();
+        result = await resolveAndRun();
       } catch (error) {
         if (
           !restoreOnCold ||

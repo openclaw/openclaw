@@ -38,12 +38,22 @@ export class DiscordVoiceGuildCreateListener {
 
   async handle(data: GatewayGuildCreateDispatchData, _client: Client): Promise<void> {
     if (!data.unavailable) {
+      this.manager.updateChannelNames(data.channels);
       this.manager.refreshGuildRoster(data.id);
       startAutoJoin(
         () => this.manager.reconcileAutoJoinGuild(data.id),
         ` occupancy reconciliation guild=${data.id}`,
       );
     }
+  }
+}
+
+export class DiscordVoiceRenameListener {
+  readonly type = GatewayDispatchEvents.ChannelUpdate;
+  constructor(private manager: DiscordVoiceManager) {}
+
+  async handle(data: { id: string; name?: string | null }): Promise<void> {
+    this.manager.updateChannelNames([data]);
   }
 }
 

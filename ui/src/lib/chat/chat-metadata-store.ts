@@ -131,6 +131,13 @@ function metadataEntryFor(
       (update) => {
         if (update.type === "invalidated") {
           created.catalogRevision += 1;
+          if (update.listingExpired) {
+            notifyChatMetadataListeners(created, {
+              type: "invalidated",
+              scope: "full",
+              refreshSessionFacts: false,
+            });
+          }
         }
       },
       () => catalogScope,

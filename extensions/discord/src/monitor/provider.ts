@@ -587,6 +587,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       const {
         DiscordVoiceGuildCreateListener,
         DiscordVoiceReadyListener,
+        DiscordVoiceRenameListener,
         DiscordVoiceResumedListener,
         DiscordVoiceStateUpdateListener,
       } = await import("../voice/listeners.js");
@@ -598,6 +599,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       });
       voiceManagerRef.current = voiceManager;
       registerDiscordListener(client.listeners, new DiscordVoiceGuildCreateListener(voiceManager));
+      registerDiscordListener(client.listeners, new DiscordVoiceRenameListener(voiceManager));
       registerDiscordListener(client.listeners, new DiscordVoiceReadyListener(voiceManager));
       registerDiscordListener(client.listeners, new DiscordVoiceResumedListener(voiceManager));
       registerDiscordListener(client.listeners, new DiscordVoiceStateUpdateListener(voiceManager));

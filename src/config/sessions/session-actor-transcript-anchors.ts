@@ -28,7 +28,6 @@ export function readSessionActorTranscriptAnchors(
   residentAnchors?: readonly TranscriptEntryAnchor[],
 ): SessionTranscriptAnchorFacts | undefined {
   if (
-    selection.inheritedMessage !== undefined ||
     selection.includeHeader ||
     selection.includeMetadata ||
     selection.activePathEntryId !== undefined

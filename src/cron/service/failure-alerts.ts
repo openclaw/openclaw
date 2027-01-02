@@ -33,9 +33,11 @@ import {
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
 import {
+  resolveCronDeliveryAccountRoute,
   resolveCronDeliveryPlan,
   resolveCronPlanChannel,
   resolveFailureDestination,
+  withKnownLastChannel,
 } from "../delivery-plan.js";
 import type { CronReportDestination } from "../delivery-target-validation.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
@@ -620,7 +622,31 @@ export function applyFailureReportSnapshot(
   }
 }
 
-export function retargetFailureDelivery(
+export function retargetCronDelivery(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  stored: CronStoredJob,
+  next: CronStoredJob,
+  requested: CronJobPatch,
+  lastChannel?: string,
+) {
+  const previous = withKnownLastChannel(stored, next, lastChannel);
+  let patch = requested;
+  if (
+    requested.delivery &&
+    next.delivery?.accountId &&
+    clearRetargetedCronDeliveryAccount(
+      next.delivery,
+      requested.delivery,
+      resolveCronDeliveryAccountRoute(previous),
+      resolveCronDeliveryAccountRoute(next),
+    )
+  ) {
+    patch = { ...requested, delivery: { ...requested.delivery, accountId: null } };
+  }
+  return { previous, patch: retargetFailureDelivery(state, previous, next, patch) };
+}
+
+function retargetFailureDelivery(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
@@ -774,8 +800,7 @@ export function retargetFailureDelivery(
   if (
     previous.delivery?.mode === "webhook" ||
     next.delivery?.mode === "webhook" ||
-    next.failureAlert === false ||
-    (next.failureAlert?.threadId === undefined && !nestedTopic) ||
+    ((!next.failureAlert || next.failureAlert.threadId === undefined) && !nestedTopic) ||
     (patch.failureAlert && "threadId" in patch.failureAlert) ||
     (delivery.failureDestination && "threadId" in delivery.failureDestination) ||
     (!("to" in delivery || "channel" in delivery || "mode" in delivery || "target" in delivery) &&
@@ -784,8 +809,12 @@ export function retargetFailureDelivery(
     return patch;
   }
   const announcement = asAnnouncement(next);
-  const previousAnnouncement = resolveFailureAlert(state, asAnnouncement(previous));
-  const after = resolveFailureAlert(state, announcement);
+  const resolveRoute = (job: CronStoredJob) => {
+    const route = resolveFailureAlertRoute(state, asAnnouncement(job));
+    return route ? { ...route, channel: route.channel ?? "last" } : null;
+  };
+  const previousAnnouncement = resolveRoute(previous);
+  const after = resolveRoute(next);
   if (
     after?.mode !== "announce" ||
     previousAnnouncement?.mode === "webhook" ||
@@ -804,7 +833,7 @@ export function retargetFailureDelivery(
   }
   const threadId = next.delivery?.threadId ?? null;
   let result = patch;
-  if (next.failureAlert?.threadId !== undefined) {
+  if (next.failureAlert && next.failureAlert.threadId !== undefined) {
     const failureAlert = { ...patch.failureAlert, threadId };
     next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
     result = { ...patch, failureAlert };

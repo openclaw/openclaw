@@ -12,7 +12,7 @@ import {
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
-import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
+import { handleContextMenuEvent, handleMacControlClick } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { projectOnlinePresenceViewers, presenceViewerLabel } from "../lib/presence-users.ts";
 import { useApplication } from "../lib/reactive/context.ts";
@@ -489,6 +489,11 @@ function renderRailPin(
             aria-label={label()}
             aria-current={host.routeFlags[row().key]?.active ? "page" : undefined}
             onClick={(event) =>
+              !handleMacControlClick(
+                event,
+                openMenu,
+                () => host.sidebarMenus.railPinMenuPosition?.entry === serialized,
+              ) &&
               handleNavigationClick(event, () => host.selectSession(row().key, undefined, row()))
             }
           >
