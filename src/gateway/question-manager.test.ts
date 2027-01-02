@@ -816,7 +816,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
     const id = await parent.run(async () => {
       const request = {
         questions,
-        timeoutMs: 60_000,
+        timeoutMs: 10_000,
         registerHumanInputWait: () => releaseWait,
         sessionAccess: createSessionAccess(releaseSession),
         onResolved: async (event: QuestionResolvedEvent, observation: QuestionObservation) => {
