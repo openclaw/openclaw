@@ -176,7 +176,8 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       !(
         subagentRuns.isCompletionAuthorityRetired(wait) && wait.expectsCompletionMessage === true
       ) &&
-      findLatestRequesterFollowup(wait, [entry])
+      findLatestRequesterFollowup(wait, [entry]) &&
+      !resolveSubagentYieldWaitSource(wait)
     ) {
       await settleSupersededWait({ ...params, runId: wait.runId, entry: wait });
     }

@@ -283,8 +283,8 @@ owner, so callbacks from the closed Gateway cannot settle the recovered wake.
   request doesn't change the result. Whether the resumed run succeeded or failed,
   it reports its own outcome. The older row settles as done without a result of
   its own, except for an early reply it still holds. When restart recovery ends
-  the newest paused follow-up, it closes the older waits first and reports only
-  that newest attempt as failed. Explicit plugin follow-ups
+  the newest paused follow-up, it first closes older waits with no remaining
+  continuation and reports only that newest attempt as failed. Explicit plugin follow-ups
   naming a new requester continue to create their own delivery obligation.
   A default-delivery follow-up admitted before the pause publishes receives
   the paused row's requester, completion custody, and settlement obligation
