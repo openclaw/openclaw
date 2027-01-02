@@ -68,7 +68,7 @@ import {
 } from "./request-timeouts.js";
 import type { TelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 import { createTelegramSequentializer } from "./sequentialize.js";
-import { createTelegramThreadBindingManager } from "./thread-bindings.js";
+import { acquireTelegramThreadBindingManager } from "./thread-bindings.js";
 import { prepareTelegramWidgetQueryContextAsync } from "./widgets/widget-query-context.js";
 
 export async function createTelegramBotCore(
@@ -356,8 +356,8 @@ export async function createTelegramBotCore(
   handlers.register(nativeCommandCallbackDispatcher);
 
   const originalStop = bot.stop.bind(bot);
-  const threadBindingManager = threadBindingPolicy.enabled
-    ? await createTelegramThreadBindingManager({
+  const threadBindingLease = threadBindingPolicy.enabled
+    ? await acquireTelegramThreadBindingManager({
         cfg,
         accountId: account.accountId,
         idleTimeoutMs: resolveThreadBindingIdleTimeoutMsForChannel(threadBindingScope),
@@ -365,7 +365,7 @@ export async function createTelegramBotCore(
       })
     : null;
   let bindingOwnerStopped = false;
-  const disabledBindingAdapter: SessionBindingAdapterV2 | undefined = threadBindingManager
+  const disabledBindingAdapter: SessionBindingAdapterV2 | undefined = threadBindingLease
     ? undefined
     : {
         version: 2,
@@ -404,7 +404,7 @@ export async function createTelegramBotCore(
     try {
       return await originalStop(...args);
     } finally {
-      await threadBindingManager?.stop();
+      await threadBindingLease?.stop();
     }
   }) as typeof bot.stop;
   if (disabledBindingAdapter) {

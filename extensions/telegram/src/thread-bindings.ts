@@ -33,9 +33,11 @@ import {
 import {
   captureBindingMutation,
   finishBindingMutationScope,
+  getManagerControllers,
   pendingBindingValue,
   getThreadBindingsState,
   listBindingsForAccount,
+  type TelegramThreadBindingOwnerParams,
 } from "./thread-bindings-state.js";
 import {
   normalizeMetadataForStore,
@@ -58,6 +60,11 @@ type TelegramThreadBindingManagerParams = {
   prepareAcpSession?: Parameters<typeof reconcileTelegramAcpBindingsOnStartup>[0]["prepareSession"];
 };
 
+export type TelegramThreadBindingLease = {
+  manager: TelegramThreadBindingManager;
+  stop: () => Promise<void>;
+};
+
 export async function createTelegramThreadBindingManager(
   params: TelegramThreadBindingManagerParams,
 ): Promise<TelegramThreadBindingManager> {
@@ -66,6 +73,55 @@ export async function createTelegramThreadBindingManager(
   return await queueBindingWork(accountId, () =>
     initializeThreadBindingManager(prepared, accountId),
   );
+}
+
+export async function acquireTelegramThreadBindingManager(
+  params: TelegramThreadBindingManagerParams,
+): Promise<TelegramThreadBindingLease> {
+  const accountId = normalizeAccountId(params.accountId);
+  const prepared = { ...params };
+  const owner = Symbol("telegram-thread-binding-owner");
+  const ownerParams: TelegramThreadBindingOwnerParams = {
+    cfg: prepared.cfg,
+    idleTimeoutMs: prepared.idleTimeoutMs,
+    maxAgeMs: prepared.maxAgeMs,
+  };
+  const manager = await queueBindingWork(accountId, async () => {
+    const existing = getThreadBindingsState().managersByAccountId.get(accountId);
+    const active = existing ?? (await initializeThreadBindingManager(prepared, accountId));
+    const controller = getManagerControllers().get(active);
+    controller?.owners.set(owner, ownerParams);
+    if (existing && controller) {
+      controller.updateParams(ownerParams);
+      controller.promoteAdapter();
+    }
+    return active;
+  });
+  let releasing: Promise<void> | undefined;
+  return {
+    manager,
+    stop: () => {
+      if (releasing) {
+        return releasing;
+      }
+      releasing = queueBindingWork(accountId, async () => {
+        const controller = getManagerControllers().get(manager);
+        if (!controller) {
+          return;
+        }
+        controller.owners.delete(owner);
+        if (controller.owners.size === 0) {
+          controller.retireNow();
+          return;
+        }
+        const latestOwnerParams = [...controller.owners.values()].at(-1);
+        if (latestOwnerParams) {
+          controller.updateParams(latestOwnerParams);
+        }
+      });
+      return releasing;
+    },
+  };
 }
 
 function queueBindingWork<T>(accountId: string, fn: () => Promise<T>): Promise<T> {
@@ -88,11 +144,12 @@ async function initializeThreadBindingManager(
 
   const runtime = getTelegramRuntime();
   const persist = params.persist ?? true;
-  const idleTimeoutMs = resolveNonNegativeIntegerOption(
+  let cfg = params.cfg;
+  let idleTimeoutMs = resolveNonNegativeIntegerOption(
     params.idleTimeoutMs,
     DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS,
   );
-  const maxAgeMs = resolveNonNegativeIntegerOption(
+  let maxAgeMs = resolveNonNegativeIntegerOption(
     params.maxAgeMs,
     DEFAULT_THREAD_BINDING_MAX_AGE_MS,
   );
@@ -114,13 +171,14 @@ async function initializeThreadBindingManager(
 
   let sweepTimer: NodeJS.Timeout | null = null;
   let stopping: Promise<void> | undefined;
+  let retired = false;
   const assertManagerCurrent = () => {
     if (getThreadBindingsState().managersByAccountId.get(accountId) !== manager) {
       throw new Error(`Telegram thread binding manager retired (${accountId})`);
     }
   };
   const mutate = <T>(fn: () => Promise<T>): Promise<T> => {
-    if (stopping) {
+    if (stopping || retired) {
       return Promise.reject(new Error(`Telegram thread binding manager stopping (${accountId})`));
     }
     return queueBindingWork(accountId, async () => {
@@ -228,7 +286,7 @@ async function initializeThreadBindingManager(
         method: "TelegramThreadBindingManager.updateConversationSync",
         replacement: "TelegramThreadBindingManager.touchConversation or updateBySessionKey",
       });
-      if (stopping) {
+      if (stopping || retired) {
         return null;
       }
       assertManagerCurrent();
@@ -258,26 +316,16 @@ async function initializeThreadBindingManager(
       if (stopping) {
         return stopping;
       }
+      if (retired) {
+        stopping = Promise.resolve();
+        return stopping;
+      }
       if (sweepTimer) {
         clearInterval(sweepTimer);
         sweepTimer = null;
       }
       stopping = queueBindingWork(accountId, async () => {
-        unregisterSessionBindingAdapter({
-          channel: "telegram",
-          accountId,
-          adapter: sessionBindingAdapter,
-        });
-        const state = getThreadBindingsState();
-        const existingManager = state.managersByAccountId.get(accountId);
-        if (existingManager === manager) {
-          state.managersByAccountId.delete(accountId);
-          for (const binding of listBindingsForAccount(accountId)) {
-            state.bindingsByAccountConversation.delete(
-              resolveBindingKey({ accountId, conversationId: binding.conversationId }),
-            );
-          }
-        }
+        retireNow();
       });
       return stopping;
     },
@@ -319,7 +367,7 @@ async function initializeThreadBindingManager(
             ? existingBinding
             : undefined;
         const targetKind = await resolveThreadBindingTargetKind({
-          cfg: params.cfg,
+          cfg,
           targetSessionKey,
           targetKind: prepared.targetKind,
           metadata: { ...previous?.metadata, ...metadata },
@@ -356,13 +404,13 @@ async function initializeThreadBindingManager(
             (normalizeOptionalString(metadata.label) ?? "") ||
             `Agent: ${targetSessionKey.split(":").pop()}`;
           try {
-            const tokenResolution = resolveTelegramToken(params.cfg, { accountId });
+            const tokenResolution = resolveTelegramToken(cfg, { accountId });
             if (!tokenResolution.token) {
               return null;
             }
             const { createForumTopicTelegram } = await loadTelegramSendModule();
             const result = await createForumTopicTelegram(chatId, threadName, {
-              cfg: params.cfg,
+              cfg,
               token: tokenResolution.token,
               accountId,
               ...(assertCurrent ? { assertPlatformSendAuthorized: assertCurrent } : {}),
@@ -472,6 +520,33 @@ async function initializeThreadBindingManager(
       }),
   });
 
+  const retireNow = () => {
+    if (retired) {
+      return;
+    }
+    retired = true;
+    if (sweepTimer) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+    unregisterSessionBindingAdapter({
+      channel: "telegram",
+      accountId,
+      adapter: sessionBindingAdapter,
+    });
+    const state = getThreadBindingsState();
+    const existingManager = state.managersByAccountId.get(accountId);
+    if (existingManager === manager) {
+      state.managersByAccountId.delete(accountId);
+      for (const binding of listBindingsForAccount(accountId)) {
+        state.bindingsByAccountConversation.delete(
+          resolveBindingKey({ accountId, conversationId: binding.conversationId }),
+        );
+      }
+    }
+    getManagerControllers().delete(manager);
+  };
+
   registerSessionBindingAdapterV2(sessionBindingAdapter);
 
   const sweeperEnabled = params.enableSweeper !== false;
@@ -514,6 +589,29 @@ async function initializeThreadBindingManager(
     sweepTimer.unref?.();
   }
 
+  getManagerControllers().set(manager, {
+    owners: new Map<symbol, TelegramThreadBindingOwnerParams>(),
+    promoteAdapter: () => {
+      if (retired || stopping) {
+        return;
+      }
+      unregisterSessionBindingAdapter({
+        channel: "telegram",
+        accountId,
+        adapter: sessionBindingAdapter,
+      });
+      registerSessionBindingAdapterV2(sessionBindingAdapter);
+    },
+    updateParams: (next) => {
+      cfg = next.cfg;
+      idleTimeoutMs = resolveNonNegativeIntegerOption(
+        next.idleTimeoutMs,
+        DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS,
+      );
+      maxAgeMs = resolveNonNegativeIntegerOption(next.maxAgeMs, DEFAULT_THREAD_BINDING_MAX_AGE_MS);
+    },
+    retireNow,
+  });
   getThreadBindingsState().managersByAccountId.set(accountId, manager);
   return manager;
 }
