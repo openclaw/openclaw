@@ -78,6 +78,18 @@ it.each(["missing", "delivered"] as const)(
     expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
       expect.stringContaining("call the tool natively"),
     );
+    if (replyDeliveryState === "delivered") {
+      expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
+        expect.stringContaining("as literal text or an example"),
+      );
+      expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
+        expect.stringContaining("NO_REPLY"),
+      );
+    } else {
+      expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalledWith(
+        expect.stringContaining("NO_REPLY"),
+      );
+    }
     expect(input.retryState.textToolCallAttempts).toBe(1);
 
     const repeated = await resolveEmbeddedRunTerminal(input);
@@ -141,6 +153,105 @@ it("keeps a delivered real answer on webchat without starting text-call recovery
   expect(result.result.meta.error).toBeUndefined();
   expect(result.result.payloads).toEqual([{ text }]);
   expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+});
+
+it.each(["missing", "delivered"] as const)(
+  "preserves a delivered webchat JSON-only example when the corrective turn confirms NO_REPLY with no tool calls (attempt 2 delivery: %s)",
+  async (attempt2DeliveryState) => {
+    const first = makeTextCallInput();
+    first.prepared.replyDeliveryState = "delivered";
+    await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
+    expect(first.retryState.pendingTextToolCallName).toBe("write");
+    expect(first.retryState.pendingTextToolCallDelivered).toBe(true);
+
+    const confirmed = makeTerminalInput({
+      assistant: textAssistant("NO_REPLY", { stopReason: "stop" }),
+      attemptOverrides: {
+        assistantTexts: ["NO_REPLY"],
+        textToolCallAttempt: false,
+        toolMetas: [],
+      },
+      payloadsWithToolMedia: [],
+      replyDeliveryState: attempt2DeliveryState,
+      runParams: { messageChannel: "webchat", terminalReplyExpectation: "required" },
+      retryState: { ...first.retryState },
+    });
+
+    const resolved = await resolveEmbeddedRunTerminal(confirmed);
+    expectComplete(resolved);
+    expect(resolved.result.meta.error).toBeUndefined();
+    expect(confirmed.retryState.pendingTextToolCallName).toBeUndefined();
+    expect(confirmed.retryState.pendingTextToolCallDelivered).toBeUndefined();
+  },
+);
+
+it.each([
+  {
+    name: "prose restating the printed call",
+    reply: `I couldn't save the report.\n${toolCallText}`,
+    toolMetas: [] as Array<{ toolName: string; isError: boolean; replaySafe: boolean }>,
+  },
+  {
+    name: "NO_REPLY after running an unrelated tool",
+    reply: "NO_REPLY",
+    toolMetas: [{ toolName: "read", isError: false, replaySafe: true }],
+  },
+])("still fails a delivered webchat pending write on $name", async ({ reply, toolMetas }) => {
+  const first = makeTextCallInput();
+  first.prepared.replyDeliveryState = "delivered";
+  await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
+
+  const second = makeTerminalInput({
+    assistant: textAssistant(reply, { stopReason: "stop" }),
+    attemptOverrides: {
+      assistantTexts: [reply],
+      textToolCallAttempt: false,
+      toolMetas,
+    },
+    payloadsWithToolMedia: reply === "NO_REPLY" ? [] : [{ text: reply }],
+    replyDeliveryState: "delivered",
+    runParams: { messageChannel: "webchat", terminalReplyExpectation: "required" },
+    retryState: { ...first.retryState },
+  });
+
+  const resolved = await resolveEmbeddedRunTerminal(second);
+  expectComplete(resolved);
+  expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+  expect(resolved.result.payloads?.[0]?.text).toContain("No tool ran for that call");
+});
+
+it("never lets NO_REPLY settle a scheduled cron run even when reply delivery is marked delivered", async () => {
+  const first = makeTextCallInput();
+  first.prepared.replyDeliveryState = "delivered";
+  first.runParams.trigger = "cron";
+  first.runParams.terminalReplyExpectation = "optional";
+  await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
+  expect(first.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalledWith(
+    expect.stringContaining("NO_REPLY"),
+  );
+  expect(first.retryState.pendingTextToolCallDelivered).toBeUndefined();
+
+  const second = makeTerminalInput({
+    assistant: textAssistant("NO_REPLY", { stopReason: "stop" }),
+    attemptOverrides: {
+      assistantTexts: ["NO_REPLY"],
+      textToolCallAttempt: false,
+      toolMetas: [],
+    },
+    payloadsWithToolMedia: [],
+    replyDeliveryState: "delivered",
+    runParams: {
+      messageChannel: "webchat",
+      trigger: "cron",
+      terminalReplyExpectation: "optional",
+    },
+    retryState: { ...first.retryState },
+  });
+
+  const resolved = await resolveEmbeddedRunTerminal(second);
+  expectComplete(resolved);
+  expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+  expect(resolved.result.payloads?.[0]?.text).toContain("No tool ran for that call");
 });
 
 it("preserves a structured provider refusal when the corrective attempt refuses", async () => {

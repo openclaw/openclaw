@@ -161,13 +161,33 @@ export async function resolveEmbeddedRunTerminal(input: {
   contextRecoveryState: EmbeddedRunContextRecoveryState;
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
+  const terminalAborted = isEmbeddedRunTerminalAbort(input.terminalState.outcome);
+  const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
   const pendingToolName = retryState.pendingTextToolCallName;
+  const confirmedDeliveredLiteralTextToolCall =
+    Boolean(pendingToolName) &&
+    retryState.pendingTextToolCallDelivered === true &&
+    runParams.trigger !== "cron" &&
+    isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider) &&
+    !terminalAborted &&
+    !terminalTimedOut &&
+    !attempt.textToolCallAttempt &&
+    attempt.terminal.kind === "ok" &&
+    !attempt.lastToolError &&
+    attempt.toolMetas.length === 0 &&
+    !attempt.clientToolCalls?.length &&
+    classifyAssistantTurn({
+      payloadCount: input.prepared.payloadsForVisibleCompletion?.length ?? 0,
+      attempt,
+    }).silent;
   if (
     pendingToolName &&
     (resolveSuccessfulToolNames(attempt).includes(pendingToolName) ||
-      attempt.clientToolCalls?.some((call) => call.name === pendingToolName))
+      attempt.clientToolCalls?.some((call) => call.name === pendingToolName) ||
+      confirmedDeliveredLiteralTextToolCall)
   ) {
     retryState.pendingTextToolCallName = undefined;
+    retryState.pendingTextToolCallDelivered = undefined;
   }
   const textToolCallAttempt =
     attempt.textToolCallAttempt || Boolean(retryState.pendingTextToolCallName);
@@ -179,8 +199,6 @@ export async function resolveEmbeddedRunTerminal(input: {
   const runLogContext = `runId=${runParams.runId} sessionId=${runParams.sessionId}`;
   const modelLogContext = `${runLogContext} provider=${input.activeErrorContext.provider}/${input.activeErrorContext.model}`;
   const { externalAbort, promptError } = projectAgentRunAttemptTerminal(attempt.terminal);
-  const terminalAborted = isEmbeddedRunTerminalAbort(input.terminalState.outcome);
-  const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(input.terminalState.outcome);
   const { signalOwnedInterruption } = input.terminalState;
   const payloadsForTerminalPath =
@@ -223,7 +241,9 @@ export async function resolveEmbeddedRunTerminal(input: {
     textToolCallAttempt &&
     input.prepared.replyDeliveryState === "delivered" &&
     isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider);
+  const allowDeliveredLiteralTextToolCall = deliveredTextToolCall && runParams.trigger !== "cron";
   const replyRecoverySuppressed =
+    confirmedDeliveredLiteralTextToolCall ||
     continuationPending ||
     (input.prepared.replyDeliveryState !== "missing" && !deliveredTextToolCall) ||
     collectorResultRecorded ||
@@ -244,6 +264,7 @@ export async function resolveEmbeddedRunTerminal(input: {
           executionContract: input.executionContract,
           terminalReplyExpectation: replyExpectation,
           replyDeliveryState: input.prepared.replyDeliveryState,
+          allowDeliveredLiteralTextToolCall,
           ...terminalFacts,
           settledToolPayloadCount: countSettledTurnDeliveryPayloads({
             payloads: input.prepared.payloadsForVisibleCompletion,
@@ -296,6 +317,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     retryState[emptyResponseRetryCounter] += 1;
     if (attempt.textToolCallName) {
       retryState.pendingTextToolCallName = attempt.textToolCallName;
+      retryState.pendingTextToolCallDelivered = allowDeliveredLiteralTextToolCall || undefined;
     }
     sessionPromptState.activateInternalPrompt(nextEmptyResponseRetryInstruction);
     log.warn(

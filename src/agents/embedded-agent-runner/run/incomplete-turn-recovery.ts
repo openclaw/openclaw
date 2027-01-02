@@ -81,6 +81,8 @@ const REQUIRED_RESULT_RETRY_INSTRUCTION =
   "Your turn ended without a final result. Continue from the current state and produce the required result now. NO_REPLY is not allowed. Do not restart from scratch.";
 const TEXT_TOOL_CALL_RETRY_INSTRUCTION =
   "You wrote a tool call as text, so nothing ran for that call. Continue from the current state and call the tool natively through the tool interface. Do not print tool-call JSON or markup as your answer.";
+const DELIVERED_TEXT_TOOL_CALL_RETRY_INSTRUCTION =
+  "You wrote a tool call as text, so nothing ran for that call. If the user explicitly asked for that call as literal text or an example rather than execution, do not invoke any tool and reply with exactly NO_REPLY so your previous message stays as the final answer. Otherwise, continue from the current state and call the tool natively through the tool interface. Do not print tool-call JSON or markup as your answer.";
 const TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran. Continue from the current state: call the tool you need through the tool interface instead of writing the call as text, or produce the visible answer now. Do not restart from scratch.";
 const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =
@@ -733,6 +735,7 @@ function resolveEmptyResponseRetryInstruction(
   params: IncompleteTurnRecoveryParams & {
     payloadCount: number;
     replyDeliveryState: ReplyDeliveryState;
+    allowDeliveredLiteralTextToolCall?: boolean;
   },
 ): string | null {
   const assistantState = classifyAssistantTurn(params);
@@ -776,7 +779,12 @@ function resolveEmptyResponseRetryInstruction(
   }
 
   if (params.attempt.textToolCallAttempt) {
-    return params.attempt.textToolCallName ? TEXT_TOOL_CALL_RETRY_INSTRUCTION : null;
+    if (!params.attempt.textToolCallName) {
+      return null;
+    }
+    return params.allowDeliveredLiteralTextToolCall
+      ? DELIVERED_TEXT_TOOL_CALL_RETRY_INSTRUCTION
+      : TEXT_TOOL_CALL_RETRY_INSTRUCTION;
   }
 
   const toolUseWithoutCall =
@@ -816,6 +824,7 @@ export function resolveNonVisibleTurnRetryInstructions(
   params: IncompleteTurnRecoveryParams & {
     payloadCount: number;
     replyDeliveryState: ReplyDeliveryState;
+    allowDeliveredLiteralTextToolCall?: boolean;
     settledToolPayloadCount: number;
     hasTerminalToolPresentation?: boolean;
     currentUserIdempotencyKey?: string;
