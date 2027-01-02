@@ -486,7 +486,10 @@ function mergeToolMediaBatches(
     target.audioAsVoice =
       kind === "host"
         ? undefined
-        : (authoredUrls.length > 0 && sourceVoiceFor(index, authoredUrls)) || voice || undefined;
+        : (authoredUrls.length > 0 && sourceVoiceFor(index, authoredUrls)) ||
+          (merge && batch === params && sourceVoiceFor(index, urls)) ||
+          voice ||
+          undefined;
     target.trustedLocalMedia =
       kind === "auto"
         ? true

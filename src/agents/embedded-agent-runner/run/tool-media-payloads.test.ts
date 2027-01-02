@@ -1673,3 +1673,35 @@ describe("authored voice notes in the media merge", () => {
     },
   );
 });
+
+describe("completed reply voice directive on tool audio", () => {
+  it("keeps a completed reply's voice directive on the current tool audio it takes", () => {
+    const recording = "/tmp/recording.opus";
+    const reply: Payload = { text: "Here is the recording.", audioAsVoice: true };
+    const output =
+      mergeAttemptToolMediaPayloads({
+        payloads: [reply],
+        toolMediaUrls: [recording],
+        toolTrustedLocalMedia: true,
+      }) ?? [];
+    const delivered = output.filter((payload) => payload.mediaUrls?.includes(recording));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({
+      text: "Here is the recording.",
+      mediaUrls: [recording],
+      audioAsVoice: true,
+    });
+  });
+
+  it("keeps a carried recording on its own batch's voice setting beside a voice directive", () => {
+    const recording = "/tmp/recording.opus";
+    const reply: Payload = { text: "Here is the recording.", audioAsVoice: true };
+    const output =
+      pending({ toolMediaUrls: [recording], toolTrustedLocalMedia: true }).merge({
+        payloads: [reply],
+      }) ?? [];
+    const delivered = output.find((payload) => payload.mediaUrls?.includes(recording));
+    expect(delivered?.mediaUrls).toEqual([recording]);
+    expect(delivered?.audioAsVoice).toBeFalsy();
+  });
+});
