@@ -11,6 +11,45 @@ export function sameEntries<T>(previous?: readonly T[], next?: readonly T[]): bo
   );
 }
 
+export function sameFields<T extends object>(
+  previous: T | null | undefined,
+  next: T | null | undefined,
+  fields: readonly (keyof T)[],
+): boolean {
+  return fields.every((field) => previous?.[field] === next?.[field]);
+}
+
+const structuralFields = [
+  "sessionKey",
+  "runId",
+  "soleActiveRunId",
+  "compactionStatus",
+  "locale",
+  "projectAutomations",
+  "messages",
+  "toolMessages",
+  "guardianNotices",
+  "liveContextHandoff",
+  "liveContinuation",
+  "fallbackRunError",
+  "streamSegments",
+  "streamStartedAt",
+  "showReasoning",
+  "queue",
+  "initialTurnId",
+  "canResend",
+  "workspaceSyncPendingRunIds",
+  "workerSetupPending",
+  "showToolCalls",
+  "persistCommentary",
+  "revealedMessageKeys",
+  "runActive",
+  "questionPrompts",
+  "replyLocalPerson",
+  "searchOpen",
+  "skillCommands",
+] as const;
+
 export function sameChatItemsStructuralInput(
   previous: BuildChatItemsProps,
   next: BuildChatItemsProps,
@@ -22,24 +61,9 @@ export function sameChatItemsStructuralInput(
   const previousActive = activeChatReasoning(previous.reasoning);
   const nextActive = activeChatReasoning(next.reasoning);
   return (
-    previous.sessionKey === next.sessionKey &&
-    previous.archiveNotice?.key === next.archiveNotice?.key &&
-    previous.archiveNotice?.label === next.archiveNotice?.label &&
-    previous.runId === next.runId &&
-    previous.soleActiveRunId === next.soleActiveRunId &&
-    previous.compactionStatus === next.compactionStatus &&
-    previous.locale === next.locale &&
-    previous.projectAutomations === next.projectAutomations &&
-    previous.messages === next.messages &&
-    previous.toolMessages === next.toolMessages &&
-    previous.guardianNotices === next.guardianNotices &&
-    previous.liveContextHandoff === next.liveContextHandoff &&
-    previous.liveContinuation === next.liveContinuation &&
-    previous.fallbackRunError === next.fallbackRunError &&
-    previous.streamSegments === next.streamSegments &&
-    previous.streamStartedAt === next.streamStartedAt &&
+    sameFields(previous, next, structuralFields) &&
+    sameFields(previous.archiveNotice, next.archiveNotice, ["key", "label"]) &&
     previous.reasoning?.runId === next.reasoning?.runId &&
-    previous.showReasoning === next.showReasoning &&
     previousReasoning?.length === nextReasoning?.length &&
     (previousReasoning?.every(
       (item, index) =>
@@ -50,34 +74,21 @@ export function sameChatItemsStructuralInput(
           previousActive?.startedAt === nextActive?.startedAt),
     ) ??
       true) &&
-    previous.queue === next.queue &&
-    previous.initialTurnId === next.initialTurnId &&
     sameEntries(previous.pendingInputs, next.pendingInputs) &&
-    previous.canResend === next.canResend &&
-    previous.workspaceSyncPendingRunIds === next.workspaceSyncPendingRunIds &&
-    previous.workerSetupPending === next.workerSetupPending &&
-    previous.showToolCalls === next.showToolCalls &&
-    previous.persistCommentary === next.persistCommentary &&
-    previous.revealedMessageKeys === next.revealedMessageKeys &&
-    (ignoreWorkingPhase ||
-      (previous.runWorking === next.runWorking && previous.runFinalizing === next.runFinalizing)) &&
-    previous.runActive === next.runActive &&
-    previous.subagentWait?.startedAt === next.subagentWait?.startedAt &&
-    previous.subagentWait?.runId === next.subagentWait?.runId &&
+    (ignoreWorkingPhase || sameFields(previous, next, ["runWorking", "runFinalizing"])) &&
+    sameFields(previous.subagentWait, next.subagentWait, ["startedAt", "runId"]) &&
     (previous.subagentWait === undefined) === (next.subagentWait === undefined) &&
-    previous.questionPrompts === next.questionPrompts &&
     (previous.loading === next.loading ||
       hasContentBeforeProgress ||
       (!next.runWorking && !next.subagentWait)) &&
     sameEntries(previous.replyPeople, next.replyPeople) &&
-    previous.replyLocalPerson === next.replyLocalPerson &&
-    previous.searchOpen === next.searchOpen &&
     previous.searchQuery?.query === next.searchQuery?.query &&
-    previous.skillCommands === next.skillCommands &&
-    previous.messageRecovery?.messages === next.messageRecovery?.messages &&
-    previous.messageRecovery?.revision === next.messageRecovery?.revision &&
-    previous.messageRecovery?.displayFacts === next.messageRecovery?.displayFacts &&
-    previous.messageRecovery?.canFetchFullMessage === next.messageRecovery?.canFetchFullMessage &&
-    previous.messageRecovery?.agentId === next.messageRecovery?.agentId
+    sameFields(previous.messageRecovery, next.messageRecovery, [
+      "messages",
+      "revision",
+      "displayFacts",
+      "canFetchFullMessage",
+      "agentId",
+    ])
   );
 }

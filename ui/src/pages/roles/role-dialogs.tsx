@@ -547,14 +547,20 @@ function AssignPeopleDialog(props: DialogProps) {
   const [query, setQuery] = createSignal("");
   const picked = selection();
   const people = createMemo(() => {
-    const needle = query().trim().toLowerCase();
+    const trimmed = query().trim();
+    if (!trimmed) {
+      return props.roles.profiles();
+    }
+    const raw = trimmed.toLowerCase();
+    const normalized = trimmed.normalize("NFC").toLowerCase();
+    const matches = (value: string | undefined) =>
+      value !== undefined &&
+      (value.toLowerCase().includes(raw) ||
+        value.normalize("NFC").toLowerCase().includes(normalized));
     return props.roles
       .profiles()
       .filter(
-        (profile) =>
-          !needle ||
-          profileLabel(profile).toLowerCase().includes(needle) ||
-          Boolean(profile.githubIdentity?.login.toLowerCase().includes(needle)),
+        (profile) => matches(profileLabel(profile)) || matches(profile.githubIdentity?.login),
       );
   });
   const chosen = () =>

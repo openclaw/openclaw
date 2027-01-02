@@ -914,7 +914,15 @@ describe("personal navigation rail", () => {
     await sidebar.updateComplete;
     const navigate = vi.fn();
     sidebar.onNavigate = navigate;
-    link(sidebar, "session-rail:agent:main:mine").click();
+    const shortcut = link(sidebar, "session-rail:agent:main:mine");
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const init = { bubbles: true, cancelable: true };
+    expect(shortcut.dispatchEvent(new MouseEvent("click", { ...init, metaKey: true }))).toBe(true);
+    expect(shortcut.dispatchEvent(new MouseEvent("click", { ...init, ctrlKey: true }))).toBe(false);
+    await sidebar.updateComplete;
+    expect(sidebar.querySelector(".sidebar-rail-pin-menu")).not.toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+    shortcut.click();
     expect(navigate).toHaveBeenCalledWith(
       "dashboard",
       expect.objectContaining({ pathname: expect.stringContaining("dashboard") }),

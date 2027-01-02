@@ -44,7 +44,7 @@ import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiti
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import {
   waitForChatAbortAcknowledgment,
-  waitForChatAbortTerminalPersistence,
+  waitForUserStopPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { createChatAbortSignalReason } from "../chat-abort.js";
@@ -730,7 +730,7 @@ export async function handleChatAbortRequestWithLifecycle(
     lifecycle.markPhase?.("terminalPersistence");
     try {
       await waitForChatAbortAcknowledgment(
-        waitForChatAbortTerminalPersistence(active).catch((error: unknown) => {
+        waitForUserStopPersistence(active).catch((error: unknown) => {
           errors.push(error);
         }),
       );
