@@ -274,15 +274,14 @@ export async function initiateCall(
 
     return { callId, success: true };
   } catch (err) {
-    const held = await ctx.mutationQueue.enqueue("state", async () => {
+    const outcome = await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord)) {
-        return false;
+        return "failed";
       }
-      if (
-        opts.requesterConsult &&
-        submitted &&
-        (acceptedId || callRecord.providerCallId || !isRejectedCarrierRequest(err))
-      ) {
+      if (opts.requesterConsult && submitted && callRecord.providerCallId?.trim()) {
+        return "accepted";
+      }
+      if (opts.requesterConsult && submitted && (acceptedId || !isRejectedCarrierRequest(err))) {
         detachCall(ctx, callRecord, "Carrier submission uncertain");
         ctx.pendingCallAdmissions.set(callId, callRecord);
         if (acceptedId && !callRecord.providerCallId) {
@@ -298,12 +297,15 @@ export async function initiateCall(
         if (callRecord.providerCallId) {
           ctx.reconcileInterrupted?.(callRecord);
         }
-        return true;
+        return "held";
       }
       await finalizeCall({ ctx, call: callRecord, endReason: "failed" });
-      return false;
+      return "failed";
     });
-    if (held) {
+    if (outcome === "accepted") {
+      return { callId, success: true };
+    }
+    if (outcome === "held") {
       return {
         callId,
         success: false,

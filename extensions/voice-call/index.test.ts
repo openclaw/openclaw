@@ -315,13 +315,13 @@ it("requires carrier confirmation to release an interrupted call", async () => {
     carrierChecked: true,
   });
   expect(ok && payload?.settled).toBe(true);
-  expect(confirm).toHaveBeenCalledWith("lost", undefined);
+  expect(confirm).toHaveBeenCalledWith("lost", undefined, expect.any(Function));
   await gateway("voicecall.confirmEnded", {
     ...params,
     carrierChecked: true,
     providerCallId: "leg",
   });
-  expect(confirm).toHaveBeenLastCalledWith("lost", "leg");
+  expect(confirm).toHaveBeenLastCalledWith("lost", "leg", expect.any(Function));
 });
 
 it("preserves legacy start options and accepts agent routing from plugin runtime", async () => {

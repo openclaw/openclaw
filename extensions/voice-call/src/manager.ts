@@ -385,12 +385,20 @@ export class CallManager {
     }
   }
 
-  confirmEnded(callId: CallId, providerCallId?: string) {
-    return this.runOperation(() => this.finishInterrupted(callId, providerCallId, "failed"));
+  confirmEnded(callId: CallId, providerCallId?: string, assertCurrent?: () => void) {
+    return this.runOperation(() =>
+      this.finishInterrupted(callId, providerCallId, "failed", assertCurrent),
+    );
   }
 
-  private finishInterrupted(callId: CallId, providerCallId: string | undefined, reason: EndReason) {
+  private finishInterrupted(
+    callId: CallId,
+    providerCallId: string | undefined,
+    reason: EndReason,
+    assertCurrent?: () => void,
+  ) {
     return this.mutationQueue.enqueue("state", async () => {
+      assertCurrent?.();
       const held = this.pendingCallAdmissions.get(callId);
       if (!held || held.providerCallId !== providerCallId) {
         return false;
@@ -407,7 +415,13 @@ export class CallManager {
       }
       call.providerCallId = providerCallId;
       markRestoredCallSkipped(call, reason);
-      await persistCallRecord(this.storePath, call, this.stateRuntime);
+      assertCurrent?.();
+      await persistCallRecord(
+        this.storePath,
+        call,
+        this.stateRuntime,
+        assertCurrent ? { assertCurrent } : undefined,
+      );
       this.pendingCallAdmissions.delete(callId);
       this.retrySettlement.delete(callId);
       this.publishCallUpdate(call);

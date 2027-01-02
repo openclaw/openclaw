@@ -226,7 +226,16 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         };
       }
       const call = await rt.manager.getCallFromMemoryOrStore(callId);
-      return call ? { found: true, call: toVoiceCallStatus(call) } : { found: false };
+      if (!call) {
+        return { found: false };
+      }
+      const held = rt.manager.getPendingRecoveries().find((leg) => leg.callId === call.callId);
+      return {
+        found: true,
+        call: held
+          ? { ...toVoiceCallStatus(call), ...held, pendingRecovery: true }
+          : toVoiceCallStatus(call),
+      };
     },
   };
 }

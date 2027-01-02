@@ -417,6 +417,12 @@ it("keeps committed requester snapshots usable when pruning fails before and aft
   expect(store.manager.getPendingRecoveries()).toEqual([
     { provider: store.provider.name, callId: "pending", providerCallId: "late-leg" },
   ]);
+  await expect(
+    store.manager.confirmEnded("pending", "late-leg", () => {
+      throw new Error("expired");
+    }),
+  ).rejects.toThrow("expired");
+  expect((await store.read("pending"))?.endedAt).toBeUndefined();
   expect(await store.manager.confirmEnded("pending")).toBe(false);
   expect(await store.manager.confirmEnded("pending", "late-leg")).toBe(true);
   expect(store.manager.getPendingRecoveries()).toEqual([]);
