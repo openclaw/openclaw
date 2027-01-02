@@ -9,6 +9,7 @@ import {
   testing as bindingTesting,
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type {
   PluginHookInboundClaimContext,
   PluginHookInboundClaimEvent,
@@ -410,7 +411,17 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
-  it.each(["implicit", "missing", "renamed", "explicit", "media", "marker", "first task"] as const)(
+  const topicNamingScenarios = [
+    "implicit",
+    "missing",
+    "renamed",
+    "explicit",
+    "media",
+    "marker",
+    "voice",
+    "first task",
+  ] as const;
+  it.each(topicNamingScenarios)(
     "respects Telegram DM topic naming through native ingress: %s",
     async (scenario) => {
       cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
@@ -464,7 +475,33 @@ describe("Telegram recorded session destinations", () => {
           await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name: "Manual" } }));
         }
       }
-      if (media) {
+      if (scenario === "voice") {
+        harness.saveRemoteMedia.mockResolvedValueOnce({
+          id: "voice.ogg",
+          path: "/tmp/voice.ogg",
+          size: 4096,
+          contentType: "audio/ogg",
+        });
+        harness.replySpy.mockImplementationOnce(async (ctx, options) => {
+          expect(ctx.RawBody).toBe("");
+          expect(ctx.media?.[0]?.contentType).toBe("audio/ogg");
+          expect(label).not.toHaveBeenCalled();
+          expect(options).not.toHaveProperty("onMediaTitleSource");
+          const titles = resolveGlobalSingleton(
+            Symbol.for("openclaw.inboundMediaTitles"),
+            () => new WeakMap<object, (source: string) => void>(),
+          );
+          titles.get(ctx)?.("Review an invoice");
+          return { text: "Done" };
+        });
+        await receive(
+          bot,
+          serviceMessage({
+            ...topic,
+            voice: { file_id: "voice", file_unique_id: "voice-u", duration: 1 },
+          }),
+        );
+      } else if (media) {
         await receive(bot, serviceMessage({ ...topic, photo, caption: "hey" }));
       } else {
         await text("Review an invoice");
