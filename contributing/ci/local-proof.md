@@ -507,9 +507,9 @@ the checker tries a verified Cargo build from the cache, then an installed
 existing Python installation use a compatible wheel even if Node targets a
 different architecture. If no runner is installed, the checker tries to
 build the missing tool with Cargo using the exact published crate version
-and its lockfile. If Cargo is missing or the checker cannot stage a build,
-it tries the temporary pre-commit environment described above. An interrupted
-or failed build, failed verification or failed scan stops the check. Go and Cargo run a fresh build
+and its lockfile. If Cargo is missing, the checker tries the temporary
+pre-commit environment described above. A broken launcher, failed staging,
+interrupted or failed build, failed verification or failed scan stops the check. Go and Cargo run a fresh build
 from its private directory before removing it. If the cache refuses to launch
 a copy, the verified build is still usable.
 

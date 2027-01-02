@@ -2187,6 +2187,7 @@ describe("check-workflows", () => {
     { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
     { phase: "stock-build-error", status: 1, calls: [] },
     { phase: "stock-broken-launcher", status: 1, calls: [] },
+    { phase: "stock-verify-denied", status: 1, calls: [] },
     { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
   ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
     const { temp, config, configPath } = workflowFixture();
@@ -2204,6 +2205,8 @@ describe("check-workflows", () => {
       writeCommand(temp, "cargo", ["exit 101"]);
     } else if (phase === "stock-broken-launcher") {
       writeFileSync(path.join(temp, "cargo"), "#!/missing-interpreter\n", { mode: 0o755 });
+    } else if (phase === "stock-verify-denied") {
+      writeCommand(temp, "cargo", ['echo "#!/dev/null" > "$6/bin/$7"']);
     }
     writeCommand(temp, "node", ["echo post >> post"]);
     writeCommand(temp, "python3", [
