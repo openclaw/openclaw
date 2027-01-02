@@ -85,7 +85,12 @@ async function withTurn<T>(
   }) => Promise<T>,
   turnKind: "visible" | "queued_followup" = "visible",
   stampRequester = true,
-  overrides: Partial<Parameters<typeof withPreparedEmbeddedRunToolAuthority>[1]> = {},
+  overrides: Partial<
+    Pick<
+      Parameters<typeof withPreparedEmbeddedRunToolAuthority>[1],
+      "gatewayUiCommandTarget" | "inputProvenance" | "spawnedBy" | "scheduledToolPolicy"
+    >
+  > = {},
 ) {
   const stop = new AbortController();
   const authority = createTestOperatorAuthority({

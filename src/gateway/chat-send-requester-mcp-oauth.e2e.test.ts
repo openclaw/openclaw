@@ -1013,7 +1013,9 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
       {},
     );
     await release("bob");
-    expect(await replyAfter("bob")).toContain("sign-in button");
+    const reply = (await replyAfter("bob")) ?? "";
+    expect(reply).toContain("sign-in button");
+    await vi.waitFor(() => signInLink(bob, sessionKey, reply), { timeout: 15_000, interval: 500 });
     expect(accounts.toolCallAccounts).toEqual([]);
   });
 
