@@ -10,6 +10,7 @@ import {
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
+import { endsResultRetries } from "./result-retry-policy.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -178,7 +179,9 @@ export function createSessionEventReplyDelivery(params: {
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
-        (params.options.suppressErrorDelivery && payload.isError === true) ||
+        (params.options.suppressErrorDelivery &&
+          payload.isError === true &&
+          !endsResultRetries(payload.failure?.failoverReason)) ||
         (kind === "final" && params.shouldSuppressFinal(payload))
       ) {
         return;

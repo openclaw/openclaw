@@ -8,6 +8,7 @@
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
+import { endsResultRetries } from "../auto-reply/reply/result-retry-policy.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -31,6 +32,7 @@ import {
   withExecRequestOwners,
   type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
+import { isPermanentDeliveryError } from "../infra/outbound/delivery-queue-recovery-policy.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import {
@@ -259,6 +261,9 @@ async function oweAgain(item: Waiting): Promise<boolean> {
   return true;
 }
 
+const isAnswered = (outcome?: SessionEventOutcome) =>
+  outcome?.status === "completed" || outcome?.answered === true;
+
 const failedTurnsOf = (owed: Owed) => Number(FAILED_TURN_RETRY_ID.exec(owed.id)?.[1] ?? 0);
 
 function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undefined {
@@ -268,8 +273,9 @@ function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undef
     outcome.retryable === false ||
     outcome.answered ||
     outcome.interruptedByRestart === true ||
-    outcome.errorReason === "auth_permanent" ||
-    outcome.errorReason === "billing" ||
+    endsResultRetries(outcome.errorReason) ||
+    (outcome.deliveryAttempted &&
+      isPermanentDeliveryError(outcome.deliveryError ?? outcome.error ?? "")) ||
     retry > MAX_FAILED_TURN_RETRIES
   ) {
     return undefined;
@@ -320,7 +326,7 @@ async function wakeOnce(
     }
     head.outcome = undefined;
     if (!unread || stopping) {
-      return finish(waiting, head, outcome.status === "completed" || outcome.answered === true);
+      return finish(waiting, head, isAnswered(outcome));
     }
     if (isStopped(head)) {
       return await end(waiting, head, stopCause(ownersOf(head)));
@@ -361,8 +367,9 @@ async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
     await saveOwed(item);
   }
   const stored = await readPendingOwed(item.owed);
+  const answered = isAnswered(item.outcome);
   if (!stored && !(await oweAgain(item))) {
-    finish(waiting, item, false);
+    finish(waiting, item, answered);
     return false;
   }
   item.owed = stored ?? item.owed;
