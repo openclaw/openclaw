@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -21,7 +21,9 @@ import {
 import { constants as osConstants, machine, tmpdir } from "node:os";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const runtimePath = "usr/lib/OpenClaw/desktop-runtime";
 const envelope = Buffer.from("OPENCLAW-BUN-RUNTIME-V1\n");
@@ -106,26 +108,39 @@ function exitStatus(child) {
   return child.status;
 }
 
-function inspect(file, source, readelf, option) {
-  const child = spawnSync(readelf, [option, "--wide", file], {
+async function inspect(file, source, readelf, option, signal) {
+  signal?.throwIfAborted();
+  const pending = execFileAsync(readelf, [option, "--wide", file], {
     env: { ...process.env, LC_ALL: "C" },
-    stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
-  if (child.error?.code === "ENOENT") {
-    throw new Error("readelf is required for AppImage ABI inspection");
+  // Wait for readelf to close the decoded file before removing the ABI workspace.
+  const interrupt = () => pending.child.kill("SIGKILL");
+  signal?.addEventListener("abort", interrupt, { once: true });
+  try {
+    return (await pending).stdout;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error.code === "ENOENT") {
+      throw new Error("readelf is required for AppImage ABI inspection", { cause: error });
+    }
+    const code = error.signal ? -osConstants.signals[error.signal] : error.code;
+    if (typeof code !== "number") {
+      throw error;
+    }
+    const detail = (error.stdout + error.stderr).trim().replaceAll(file, () => source);
+    throw new Error(
+      `readelf failed for ${source} with exit ${code}${detail ? ": " + detail : ""}`,
+      { cause: error },
+    );
+  } finally {
+    signal?.removeEventListener("abort", interrupt);
   }
-  const code = exitStatus(child);
-  if (code) {
-    const detail = (child.stdout + child.stderr).trim().replaceAll(file, () => source);
-    throw new Error(`readelf failed for ${source} with exit ${code}${detail ? ": " + detail : ""}`);
-  }
-  return child.stdout;
 }
 
-function elfArchitecture(file, source, readelf) {
-  const header = inspect(file, source, readelf, "--file-header");
+async function elfArchitecture(file, source, readelf, signal) {
+  const header = await inspect(file, source, readelf, "--file-header", signal);
   const name = /^[ \t]*Machine:[ \t]*(.+)$/mu.exec(header)?.[1].trim();
   if (!name) {
     throw new Error(`readelf did not report an ELF machine for ${source}`);
@@ -277,10 +292,10 @@ function runtimeManifest(dir) {
   throw new Error("Bundled runtime has an invalid runtime manifest");
 }
 
-function inspectRuntime(dir, architecture, readelf, record) {
+async function inspectRuntime(dir, architecture, readelf, record, signal) {
   const { files, flavor, executable } = runtimeManifest(dir);
   const foreign = [];
-  const temp = mkdtempSync(join(tmpdir(), "openclaw-runtime-abi-"));
+  const temp = mkdtempSync(resolve(tmpdir(), "openclaw-runtime-abi-"));
   try {
     const decoded = join(temp, "resource");
     const buffer = Buffer.allocUnsafe(1024 * 1024);
@@ -311,9 +326,9 @@ function inspectRuntime(dir, architecture, readelf, record) {
         }
         continue;
       }
-      const target = elfArchitecture(decoded, source, readelf);
+      const target = await elfArchitecture(decoded, source, readelf, signal);
       if (target === architecture) {
-        record(decoded, source, "appdir");
+        await record(decoded, source, "appdir");
       } else if (name === executable) {
         throw new Error(`${source} architecture does not match the AppImage`);
       } else {
@@ -326,15 +341,15 @@ function inspectRuntime(dir, architecture, readelf, record) {
   return { flavor, executable, ...(foreign.length ? { nonTargetResources: foreign } : {}) };
 }
 
-export function collectAbiReport(
+export async function collectAbiReport(
   appimage,
   appdir,
-  { readelf = "readelf", host = machine(), allowLegacyRuntime = false } = {},
+  { readelf = "readelf", host = machine(), allowLegacyRuntime = false, signal } = {},
 ) {
   if (!isElf(appimage)) {
     throw new Error(`${basename(appimage)} is not a regular ELF AppImage runtime`);
   }
-  const architecture = elfArchitecture(appimage, "appimage-runtime", readelf);
+  const architecture = await elfArchitecture(appimage, "appimage-runtime", readelf, signal);
   const expected = hostArchitecture(host);
   if (architecture !== expected) {
     throw new Error(
@@ -343,9 +358,9 @@ export function collectAbiReport(
   }
   const files = [];
   const maximumRequired = Object.fromEntries(families.map((k) => [k, null]));
-  function record(file, path, source) {
+  async function record(file, path, source) {
     const requires = parseVersionNeeds(
-      inspect(file, path, readelf, "--version-info"),
+      await inspect(file, path, readelf, "--version-info", signal),
       path,
       architecture,
     );
@@ -364,11 +379,13 @@ export function collectAbiReport(
   if (!pathInfo(dir) && !allowLegacyRuntime) {
     throw new Error(`Missing required bundled runtime: ${runtimePath}`);
   }
-  const runtime = pathInfo(dir) ? inspectRuntime(dir, architecture, readelf, record) : null;
-  record(appimage, basename(appimage), "appimage-runtime");
+  const runtime = pathInfo(dir)
+    ? await inspectRuntime(dir, architecture, readelf, record, signal)
+    : null;
+  await record(appimage, basename(appimage), "appimage-runtime");
   for (const path of walk(appdir, dir)) {
     if (isElf(path)) {
-      record(path, relative(appdir, path), "appdir");
+      await record(path, relative(appdir, path), "appdir");
     }
   }
   files.sort((a, b) => lexical(a.path, b.path) || lexical(a.source, b.source));
@@ -400,21 +417,21 @@ export function checkAbi(output, report) {
   }
 }
 
-function run(output, filename, command, options = {}) {
-  const [exe, ...argv] = command;
+export async function run(output, filename, command, options = {}) {
   const path = join(output, filename);
-  const child = withFile(path, "w", (fd) =>
-    spawnSync(exe, argv, { ...options, stdio: ["ignore", fd, fd] }),
-  );
-  if (child.error?.code === "ENOENT") {
-    writeFileSync(path, exe + ": not installed\n");
+  try {
+    return await supervise(command, path, options);
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+    writeFileSync(path, command[0] + ": not installed\n");
     return 127;
   }
-  return exitStatus(child);
 }
 
-function result(output, file, command, options) {
-  const exitCode = run(output, file, command, options);
+async function result(output, file, command, options) {
+  const exitCode = await run(output, file, command, options);
   return { exitCode, output: text(join(output, file)).trim() };
 }
 
@@ -446,10 +463,10 @@ export function isolatedEnvironment(home) {
   return env;
 }
 
-export function withUiEnvironment(env, runUi) {
+export async function withUiEnvironment(env, runUi) {
   const dir = mkdtempSync("/tmp/openclaw-ui-");
   try {
-    return runUi({ ...env, TMPDIR: dir });
+    return await runUi({ ...env, TMPDIR: dir });
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }
@@ -520,18 +537,16 @@ async function stopGroup(pid) {
   throw new Error("AppImage process group did not terminate");
 }
 
-function captureProbe(leader, output, label) {
+async function captureProbe(leader, output, label, signal) {
   const pids = childPids(leader);
-  run(output, label + ".processes.txt", [
-    "ps",
-    "-ww",
-    "-o",
-    "pid,ppid,stat,comm,args",
-    "-p",
-    pids.join(","),
-  ]);
-  run(output, label + ".tree.txt", ["pstree", "-ap", String(leader)]);
-  run(output, label + ".windows.txt", ["wmctrl", "-lpGx"]);
+  await run(
+    output,
+    label + ".processes.txt",
+    ["ps", "-ww", "-o", "pid,ppid,stat,comm,args", "-p", pids.join(",")],
+    { signal },
+  );
+  await run(output, label + ".tree.txt", ["pstree", "-ap", String(leader)], { signal });
+  await run(output, label + ".windows.txt", ["wmctrl", "-lpGx"], { signal });
   withFile(join(output, label + ".maps.txt"), "w", (fd) => {
     for (const pid of pids) {
       try {
@@ -547,9 +562,16 @@ function captureProbe(leader, output, label) {
   return { alive: true, exitCode: null, pids };
 }
 
-export async function launchProbe(command, output, label, { cwd, env, duration = 5000, signal }) {
+export async function launchProbe(command, output, label, options) {
+  const outcome = await supervise(command, join(output, label + ".log"), options, (pid) =>
+    captureProbe(pid, output, label, options.signal),
+  );
+  return typeof outcome === "number" ? { alive: false, exitCode: outcome, pids: [] } : outcome;
+}
+
+async function supervise(command, log, { cwd, env, duration = 5000, signal }, capture) {
   signal?.throwIfAborted();
-  const app = withFile(join(output, label + ".log"), "w", (fd) =>
+  const app = withFile(log, "w", (fd) =>
     spawn(command[0], command.slice(1), {
       cwd,
       env,
@@ -560,20 +582,17 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
   const { promise, resolve: finish, reject } = Promise.withResolvers();
   app.once("error", reject);
   app.once("exit", (code, cause) => finish(cause ? -osConstants.signals[cause] : code));
-  const timer = setTimeout(() => finish(null), duration);
+  const timer = capture ? setTimeout(() => finish(null), duration) : undefined;
   const interrupt = () => reject(signal.reason);
   signal?.addEventListener("abort", interrupt, { once: true });
   let status;
   try {
     const exitCode = await promise;
-    status =
-      exitCode === null
-        ? captureProbe(app.pid, output, label)
-        : { alive: false, exitCode, pids: [] };
+    status = exitCode === null ? await capture(app.pid) : exitCode;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", interrupt);
-    if (app.pid) {
+    if (app.pid && (capture || signal?.aborted)) {
       await stopGroup(app.pid);
     }
   }
@@ -582,7 +601,7 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
   return status;
 }
 
-function probeShells(output, appdir, env, image) {
+async function probeShells(output, appdir, env, signal, image) {
   const results = {};
   const failed = [];
   for (const shell of ["sh", "bash"]) {
@@ -606,7 +625,12 @@ function probeShells(output, appdir, env, image) {
       : [bin];
     command.push("-lc", `printf '${shell}-ok\\n'`);
     const name = image ? "container-" + shell + ".txt" : shell + "-probe.txt";
-    const probe = result(output, name, command, image ? {} : { cwd: appdir, env });
+    const probe = await result(
+      output,
+      name,
+      command,
+      image ? { signal } : { cwd: appdir, env, signal },
+    );
     results[image ? shell : bin] = probe;
     if (probe.exitCode) {
       failed.push(shell);
@@ -621,7 +645,7 @@ function probeShells(output, appdir, env, image) {
   return results;
 }
 
-function generateMedia(root, output) {
+async function generateMedia(root, output, signal) {
   const media = join(root, "media");
   mkdirSync(media);
   const sound = ["-f", "lavfi", "-i", "sine=frequency=440:duration=0.25"];
@@ -633,23 +657,22 @@ function generateMedia(root, output) {
     webm: [...video, "-c:v", "libvpx-vp9", "-c:a", "libopus", "-shortest"],
     mp4: [...video, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"],
   };
-  return Object.entries(samples).map(([extension, args]) => {
+  const paths = [];
+  for (const [extension, args] of Object.entries(samples)) {
     const path = join(media, "sample." + extension);
     if (
-      run(output, "generate-" + extension + ".txt", [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        ...args,
-        path,
-      ])
+      await run(
+        output,
+        "generate-" + extension + ".txt",
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", ...args, path],
+        { signal },
+      )
     ) {
       throw new Error(`Failed to generate ${extension} media sample`);
     }
-    return path;
-  });
+    paths.push(path);
+  }
+  return paths;
 }
 
 export function resolveGStreamerTools(directory) {
@@ -677,7 +700,14 @@ export function resolveGStreamerTools(directory) {
   });
 }
 
-export function probeGStreamer(appdir, output, env, samples, [inspectTool, launchTool]) {
+export async function probeGStreamer(
+  appdir,
+  output,
+  env,
+  samples,
+  [inspectTool, launchTool],
+  signal,
+) {
   const hook = "apprun-hooks/linuxdeploy-plugin-gstreamer.sh";
   if (!isFile(join(appdir, hook))) {
     throw new Error("Missing packaged GStreamer AppRun hook");
@@ -688,8 +718,8 @@ source "$APPDIR/${hook}"
 export GST_PLUGIN_PATH_1_0=
 export GST_PLUGIN_SYSTEM_PATH_1_0="$APPDIR/usr/lib/gstreamer-1.0"
 `;
-  const options = { cwd: appdir, env };
-  const listing = result(
+  const options = { cwd: appdir, env, signal };
+  const listing = await result(
     output,
     "bundled-gstreamer-elements.txt",
     [
@@ -715,7 +745,7 @@ done`,
   const playback = {};
   for (const path of samples) {
     const extension = extname(path).slice(1);
-    playback[extension] = result(
+    playback[extension] = await result(
       output,
       "playback-" + extension + ".txt",
       [
@@ -739,8 +769,8 @@ exec timeout 30s "$4" -q playbin "uri=file://$3" audio-sink=fakesink video-sink=
   return { elements: listing.output.split(/\r?\n/u), playback };
 }
 
-function collectHost(output, appimage) {
-  run(output, "uname.txt", ["uname", "-a"]);
+async function collectHost(output, appimage, signal) {
+  await run(output, "uname.txt", ["uname", "-a"], { signal });
   if (isFile("/etc/os-release")) {
     copyFileSync("/etc/os-release", join(output, "os-release.txt"));
   }
@@ -757,11 +787,11 @@ function collectHost(output, appimage) {
     ["pci", "lspci", "-nnk"],
     ["gstreamer", "gst-inspect-1.0", "--version"],
   ]) {
-    run(output, name + ".txt", command);
+    await run(output, name + ".txt", command, { signal });
   }
 }
 
-function inspectLibraries(output, appdir, apprun, binary) {
+async function inspectLibraries(output, appdir, apprun, binary, signal) {
   const dir = join(appdir, "usr/lib");
   const libraries = [];
   const forbidden = [];
@@ -787,8 +817,8 @@ function inspectLibraries(output, appdir, apprun, binary) {
       }
     }
   }
-  run(output, "binary-dynamic.txt", ["readelf", "-dW", binary]);
-  const ldd = result(output, "binary-ldd.txt", ["ldd", binary]);
+  await run(output, "binary-dynamic.txt", ["readelf", "-dW", binary], { signal });
+  const ldd = await result(output, "binary-ldd.txt", ["ldd", binary], { signal });
   if (ldd.exitCode || ldd.output.includes("not found")) {
     throw new Error("Packaged desktop binary has unresolved dynamic libraries");
   }
@@ -796,12 +826,6 @@ function inspectLibraries(output, appdir, apprun, binary) {
   return [dir, join(dir, "x86_64-linux-gnu"), join(dir, "aarch64-linux-gnu")]
     .filter((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory())
     .join(":");
-}
-
-async function checkInterruption(signal) {
-  // Synchronous probes defer signal delivery until the event loop resumes.
-  await setImmediate();
-  signal.throwIfAborted();
 }
 
 export async function withSmokeWorkspace(probe) {
@@ -819,7 +843,8 @@ export async function withSmokeWorkspace(probe) {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-    await checkInterruption(controller.signal);
+    await setImmediate();
+    controller.signal.throwIfAborted();
     return report;
   } finally {
     for (const name of signals) {
@@ -829,13 +854,16 @@ export async function withSmokeWorkspace(probe) {
 }
 
 async function qualify(appimage, output, root, options, signal) {
+  await collectHost(output, appimage, signal);
   const env = isolatedEnvironment(join(root, "home"));
   const fuse = await launchProbe([appimage], output, "fuse-launch", { cwd: root, env, signal });
   if (options["require-fuse"] && !fuse.alive) {
     throw new Error(`FUSE launch exited with ${fuse.exitCode}`);
   }
-  const extraction = run(output, "extract.log", [appimage, "--appimage-extract"], { cwd: root });
-  await checkInterruption(signal);
+  const extraction = await run(output, "extract.log", [appimage, "--appimage-extract"], {
+    cwd: root,
+    signal,
+  });
   if (extraction) {
     throw new Error(`AppImage extraction exited with ${extraction}`);
   }
@@ -848,22 +876,30 @@ async function qualify(appimage, output, root, options, signal) {
     }
   }
   const legacyRuntimeAllowed = Boolean(options["allow-legacy-runtime"]);
-  const abi = collectAbiReport(appimage, appdir, { allowLegacyRuntime: legacyRuntimeAllowed });
+  const abi = await collectAbiReport(appimage, appdir, {
+    allowLegacyRuntime: legacyRuntimeAllowed,
+    signal,
+  });
   checkAbi(output, abi);
-  await checkInterruption(signal);
-  const shell = { ...env, LD_LIBRARY_PATH: inspectLibraries(output, appdir, apprun, binary) };
+  const shell = {
+    ...env,
+    LD_LIBRARY_PATH: await inspectLibraries(output, appdir, apprun, binary, signal),
+  };
   const tools = resolveGStreamerTools(options["gstreamer-tools-dir"]);
   if (
-    run(output, "gstreamer-selected-tool.txt", [tools[0], "--version"], { cwd: appdir, env: shell })
+    await run(output, "gstreamer-selected-tool.txt", [tools[0], "--version"], {
+      cwd: appdir,
+      env: shell,
+      signal,
+    })
   ) {
     throw new Error("Selected gst-inspect-1.0 failed under the packaged library path");
   }
-  const shells = probeShells(output, appdir, shell);
+  const shells = await probeShells(output, appdir, shell, signal);
   const image = options["shell-container"];
-  const containerShells = image ? probeShells(output, appdir, shell, image) : null;
-  await checkInterruption(signal);
-  const gstreamer = probeGStreamer(appdir, output, shell, generateMedia(root, output), tools);
-  await checkInterruption(signal);
+  const containerShells = image ? await probeShells(output, appdir, shell, signal, image) : null;
+  const samples = await generateMedia(root, output, signal);
+  const gstreamer = await probeGStreamer(appdir, output, shell, samples, tools, signal);
   const extracted = await launchProbe([apprun], output, "extract-launch", {
     cwd: appdir,
     env,
@@ -874,12 +910,12 @@ async function qualify(appimage, output, root, options, signal) {
   }
   let uiExitCode = null;
   if (!options["skip-ui"]) {
-    uiExitCode = withUiEnvironment(env, (uiEnv) =>
+    uiExitCode = await withUiEnvironment(env, (uiEnv) =>
       run(
         output,
         "atspi-first-run.txt",
         ["/usr/bin/python3", join(import.meta.dirname, "first_run.py"), "--remote-only", apprun],
-        { cwd: appdir, env: uiEnv },
+        { cwd: appdir, env: uiEnv, signal },
       ),
     );
     if (uiExitCode) {
@@ -927,7 +963,6 @@ async function main() {
   if (values["expected-sha256"] && sha256 !== values["expected-sha256"].toLowerCase()) {
     throw new Error(`SHA-256 mismatch: got ${sha256}`);
   }
-  collectHost(output, appimage);
   const report = await withSmokeWorkspace((root, signal) =>
     qualify(appimage, output, root, values, signal),
   );

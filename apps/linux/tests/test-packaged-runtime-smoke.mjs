@@ -92,20 +92,20 @@ esac`,
 
 const historical = { allowLegacyRuntime: true };
 
-await test("only an entirely absent runtime can use the historical opt-in", (t) => {
+await test("only an entirely absent runtime can use the historical opt-in", async (t) => {
   const { dir, collect } = fixture(t);
-  assert.throws(() => collect(), /Missing required bundled runtime/);
-  const report = collect(historical);
+  await assert.rejects(() => collect(), /Missing required bundled runtime/);
+  const report = await collect(historical);
   assert.equal(report.runtime, null);
   assert.deepEqual(
     report.files.map((f) => f.path),
     ["OpenClaw.AppImage"],
   );
   mkdirSync(join(dir, "bin"), { recursive: true });
-  assert.throws(() => collect(historical), /invalid runtime manifest/);
+  await assert.rejects(() => collect(historical), /invalid runtime manifest/);
 });
 
-await test("GCC 12.1 ceilings include numeric requirements but exclude definitions", (t) => {
+await test("GCC 12.1 ceilings include numeric requirements but exclude definitions", async (t) => {
   const names = [
     "GLIBC_2.9",
     "GLIBC_2.35",
@@ -118,7 +118,7 @@ await test("GCC 12.1 ceilings include numeric requirements but exclude definitio
   const definitions =
     "Version definition section '.gnu.version_d' contains 1 entry:\n  Name: GLIBC_9.99\n";
   const { root, collect } = fixture(t, elf(names) + definitions);
-  const report = collect(historical);
+  const report = await collect(historical);
   checkAbi(root, report);
   assert.deepEqual(report.maximumRequired, {
     GLIBC: "2.35",
@@ -134,9 +134,9 @@ await test("GCC 12.1 ceilings include numeric requirements but exclude definitio
 });
 
 for (const name of ["GLIBC_2.36", "GLIBCXX_3.4.31", "CXXABI_1.3.14", "GCC_13.0.0"]) {
-  await test(`refuses ${name} above the ABI ceiling`, (t) => {
+  await test(`refuses ${name} above the ABI ceiling`, async (t) => {
     const { root, collect } = fixture(t, elf([name]));
-    const report = collect(historical);
+    const report = await collect(historical);
     assert.throws(
       () => checkAbi(root, report),
       (err) => err.message.includes(name + " (limit "),
@@ -144,10 +144,10 @@ for (const name of ["GLIBC_2.36", "GLIBCXX_3.4.31", "CXXABI_1.3.14", "GCC_13.0.0
   });
 }
 
-await test("CXXABI target variants are sorted and count only on x86_64", (t) => {
+await test("CXXABI target variants are sorted and count only on x86_64", async (t) => {
   const names = ["CXXABI_TM_1", "CXXABI_FLOAT128", "CXXABI_1.3.13"];
   const { root, collect } = fixture(t, elf(names));
-  const report = collect(historical);
+  const report = await collect(historical);
   checkAbi(root, report);
   assert.deepEqual(report.files[0].requires.CXXABI, ["1.3.13", "FLOAT128", "TM_1"]);
   assert.equal(report.maximumRequired.CXXABI, "1.3.13");
@@ -174,7 +174,7 @@ await test("rejects unrecognized versions in every ABI family", () => {
   }
 });
 
-await test("matches architecture aliases and rejects mismatched or unknown hosts and ELF machines", (t) => {
+await test("matches architecture aliases and rejects mismatched or unknown hosts and ELF machines", async (t) => {
   const { image, collect } = fixture(t);
   for (const [host, expected, machine] of [
     ["AMD64", "x86_64", amd64],
@@ -183,26 +183,29 @@ await test("matches architecture aliases and rejects mismatched or unknown hosts
     ["aarch64", "aarch64", "AArch64"],
   ]) {
     write(image, elf([], machine));
-    assert.equal(collect({ ...historical, host }).architecture, expected);
+    assert.equal((await collect({ ...historical, host })).architecture, expected);
   }
-  assert.throws(
+  await assert.rejects(
     () => collect(historical),
     /architecture mismatch: artifact is aarch64, host is x86_64/,
   );
-  assert.throws(() => collect({ ...historical, host: "mips" }), /unsupported host architecture/);
+  await assert.rejects(
+    () => collect({ ...historical, host: "mips" }),
+    /unsupported host architecture/,
+  );
   write(image, elf([], "PowerPC"));
-  assert.throws(() => collect(historical), /unsupported ELF machine/);
+  await assert.rejects(() => collect(historical), /unsupported ELF machine/);
   write(image, "plain text");
-  assert.throws(() => collect(historical), /not a regular ELF/);
+  await assert.rejects(() => collect(historical), /not a regular ELF/);
 });
 
-await test("writes deterministic relative-path ABI evidence before rejection, including the outer ELF", (t) => {
+await test("writes deterministic relative-path ABI evidence before rejection, including the outer ELF", async (t) => {
   const { root, appdir, collect } = fixture(t, elf(["GLIBC_2.36"]));
   write(join(appdir, "usr/lib/libz.so"), elf(["GLIBC_2.17", "GLIBC_2.35"]));
   write(join(appdir, "bin/app"), elf(["GLIBCXX_3.4.29"]));
   write(join(appdir, "README"), "plain text");
   symlinkSync("bin/app", join(appdir, "launcher"));
-  const report = collect(historical);
+  const report = await collect(historical);
   assert.deepEqual(
     report.files.map(({ path, source }) => [path, source]),
     [
@@ -216,25 +219,52 @@ await test("writes deterministic relative-path ABI evidence before rejection, in
   const first = read(file);
   assert.deepEqual(JSON.parse(first), report);
   assert.ok(!first.includes(root));
-  assert.throws(() => checkAbi(root, collect(historical)), /GLIBC_2\.36/);
+  const second = await collect(historical);
+  assert.throws(() => checkAbi(root, second), /GLIBC_2\.36/);
   assert.equal(read(file), first);
 });
 
-await test("readelf errors identify the manifest resource instead of the temporary decoded name", (t) => {
+await test("readelf receives absolute paths under a relative temp directory starting with a dash", (t) => {
+  const { root, image, appdir, readelf, bundle } = fixture(t);
+  bundle();
+  mkdirSync(join(root, "-scratch"));
+  writeFileSync(
+    readelf,
+    read(readelf).replace('test "$2"', 'case "$3" in /*) ;; *) exit 8 ;; esac\ntest "$2"'),
+  );
+  const script = `
+    import { collectAbiReport } from ${JSON.stringify(new URL("./packaged-runtime-smoke.mjs", import.meta.url).href)};
+    const [image, appdir, readelf] = process.argv.slice(1);
+    await collectAbiReport(image, appdir, { host: "x86_64", readelf });
+  `;
+  const outcome = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", script, image, appdir, readelf],
+    {
+      cwd: root,
+      env: { ...process.env, TMPDIR: "-scratch" },
+      encoding: "utf8",
+      timeout: 15000,
+    },
+  );
+  assert.equal(outcome.status, 0, outcome.stderr);
+});
+
+await test("readelf errors identify the manifest resource instead of the temporary decoded name", async (t) => {
   const { readelf, collect, bundle } = fixture(t);
   bundle();
   tool(
     readelf,
     `if [ "$1" = --file-header ]; then sed -n '2p' "$3"; else echo "$3: synthetic failure" >&2; exit 1; fi`,
   );
-  assert.throws(() => collect(), {
+  await assert.rejects(() => collect(), {
     message: `readelf failed for ${runtime}/bin/bun with exit 1: ${runtime}/bin/bun: synthetic failure`,
   });
-  assert.throws(() => collect({ readelf: readelf + ".absent" }), /readelf is required/);
+  await assert.rejects(() => collect({ readelf: readelf + ".absent" }), /readelf is required/);
 });
 
 for (const version of ["current", "historical"]) {
-  await test(`checks ${version} JIT bundles at their original path, including the prefix and decoded digest`, (t) => {
+  await test(`checks ${version} JIT bundles at their original path, including the prefix and decoded digest`, async (t) => {
     const { root, dir, bundle, collect } = fixture(t, elf(["GLIBC_2.17"]));
     const path = bundle({ "bin/bun": elf(["GLIBC_2.36", "GLIBCXX_3.4.30"]) });
     if (version === "historical") {
@@ -242,7 +272,7 @@ for (const version of ["current", "historical"]) {
       delete manifest.runtime;
       write(path, JSON.stringify(manifest));
     }
-    const report = collect();
+    const report = await collect();
     assert.deepEqual(report.runtime, { flavor: "jit", executable: "bin/bun" });
     assert.deepEqual(report.files.at(-1), {
       path: runtime + "/bin/bun",
@@ -252,25 +282,25 @@ for (const version of ["current", "historical"]) {
     assert.throws(() => checkAbi(root, report), /bin\/bun requires GLIBC_2\.36/);
     const bin = join(dir, "bin/bun");
     write(bin, "BROKEN\n" + elf());
-    assert.throws(() => collect(historical), /invalid runtime envelope/);
+    await assert.rejects(() => collect(historical), /invalid runtime envelope/);
     write(bin, prefix + elf());
-    assert.throws(() => collect(historical), /runtime checksum mismatch/);
+    await assert.rejects(() => collect(historical), /runtime checksum mismatch/);
   });
 }
 
-await test("requires an explicitly declared ELF executable for the host architecture", (t) => {
+await test("requires an explicitly declared ELF executable for the host architecture", async (t) => {
   const { bundle, collect } = fixture(t);
   bundle(undefined, null);
-  assert.throws(() => collect(historical), /invalid runtime manifest/);
+  await assert.rejects(() => collect(historical), /invalid runtime manifest/);
   bundle(undefined, { flavor: "aot", executable: "standalone/openclaw" });
-  assert.throws(() => collect(historical), /invalid runtime manifest/);
+  await assert.rejects(() => collect(historical), /invalid runtime manifest/);
   bundle({ "bin/bun": "text" });
-  assert.throws(() => collect(), /does not contain an ELF/);
+  await assert.rejects(() => collect(), /does not contain an ELF/);
   bundle({ "bin/bun": elf([], "AArch64") });
-  assert.throws(() => collect(), /architecture does not match/);
+  await assert.rejects(() => collect(), /architecture does not match/);
 });
 
-await test("includes AOT binaries and native sidecars, verifies non-ELF resources without scanning them", (t) => {
+await test("includes AOT binaries and native sidecars, verifies non-ELF resources without scanning them", async (t) => {
   const { root, dir, bundle, collect } = fixture(t);
   const description = { flavor: "aot", executable: "standalone/openclaw" };
   const contents = "x".repeat(1024 * 1024 + 17);
@@ -282,7 +312,7 @@ await test("includes AOT binaries and native sidecars, verifies non-ELF resource
     },
     description,
   );
-  const report = collect();
+  const report = await collect();
   assert.deepEqual(report.runtime, description);
   assert.deepEqual(
     report.files.map((f) => f.path),
@@ -294,37 +324,37 @@ await test("includes AOT binaries and native sidecars, verifies non-ELF resource
   );
   assert.throws(() => checkAbi(root, report), /addon\.node requires GLIBC_2\.36/);
   write(join(dir, "standalone/manifest.json"), prefix + "{}");
-  assert.throws(() => collect(), /runtime checksum mismatch/);
+  await assert.rejects(() => collect(), /runtime checksum mismatch/);
 });
 
-await test("reports foreign npm prebuilds and verifies their digest without enforcing their ABI", (t) => {
+await test("reports foreign npm prebuilds and verifies their digest without enforcing their ABI", async (t) => {
   const { root, dir, bundle, collect } = fixture(t);
   const name = "package/node_modules/example/prebuilds/linux-arm64/addon.node";
   bundle({ "bin/bun": elf(), [name]: elf(["GLIBC_99.0"], "AArch64") });
-  const report = collect();
+  const report = await collect();
   assert.deepEqual(report.runtime.nonTargetResources, [
     { path: runtime + "/" + name, architecture: "aarch64" },
   ]);
   checkAbi(root, report);
   write(join(dir, name), prefix + "tampered");
-  assert.throws(() => collect(), /runtime checksum mismatch/);
+  await assert.rejects(() => collect(), /runtime checksum mismatch/);
 });
 
-await test("rejects absent and redirected resources, including redirected parents", (t) => {
+await test("rejects absent and redirected resources, including redirected parents", async (t) => {
   const { root, dir, bundle, collect } = fixture(t);
   bundle();
   const bin = join(dir, "bin/bun");
   const target = join(root, "external");
   renameSync(bin, target);
-  assert.throws(() => collect(), /runtime resource is missing/);
+  await assert.rejects(() => collect(), /runtime resource is missing/);
   symlinkSync(target, bin);
-  assert.throws(() => collect(), /redirected runtime resource/);
+  await assert.rejects(() => collect(), /redirected runtime resource/);
   renameSync(join(dir, "bin"), join(dir, "outside"));
   symlinkSync("outside", join(dir, "bin"));
-  assert.throws(() => collect(), /redirected runtime resource/);
+  await assert.rejects(() => collect(), /redirected runtime resource/);
 });
 
-await test("manifest identities cannot escape the bundle or alias an existing file", (t) => {
+await test("manifest identities cannot escape the bundle or alias an existing file", async (t) => {
   const { bundle, collect } = fixture(t);
   const path = bundle();
   const manifest = json(path);
@@ -340,7 +370,7 @@ await test("manifest identities cannot escape the bundle or alias an existing fi
       path,
       JSON.stringify({ ...manifest, files: { ...manifest.files, [name]: "0".repeat(64) } }),
     );
-    assert.throws(() => collect(), /invalid resource identity/);
+    await assert.rejects(() => collect(), /invalid resource identity/);
   }
 });
 
@@ -353,7 +383,7 @@ await test("the Linux launcher passes a single URI to the desktop companion", ()
   assert.deepEqual(entry?.match(/^MimeType=.*$/gmu), ["MimeType={{mime_type}};"]);
 });
 
-await test("AT-SPI sockets get a short temporary path that is cleaned on success and failure", (t) => {
+await test("AT-SPI sockets get a short temporary path that is cleaned on success and failure", async (t) => {
   const home = join(scratch(t), "deep-ci-workspace-".repeat(8));
   const env = isolatedEnvironment(home);
   assert.equal(env.HOME, home);
@@ -365,9 +395,9 @@ await test("AT-SPI sockets get a short temporary path that is cleaned on success
     write(join(ui.TMPDIR, "ready"), "");
     return ui.TMPDIR;
   };
-  assert.equal(existsSync(withUiEnvironment(env, probe)), false);
+  assert.equal(existsSync(await withUiEnvironment(env, probe)), false);
   let dir;
-  assert.throws(
+  await assert.rejects(
     () =>
       withUiEnvironment(env, (ui) => {
         dir = probe(ui);
@@ -379,7 +409,7 @@ await test("AT-SPI sockets get a short temporary path that is cleaned on success
   assert.equal(env.TMPDIR, join(home, "tmp"));
 });
 
-await test("selects explicit GStreamer tools over an incompatible PATH and uses packaged plugins", (t) => {
+await test("selects explicit GStreamer tools over an incompatible PATH and uses packaged plugins", async (t) => {
   const root = scratch(t);
   const appdir = join(root, "AppDir");
   const host = join(root, "host tools");
@@ -408,7 +438,7 @@ echo "playback" >> "$LOG"`,
   );
   const tools = resolveGStreamerTools(matching);
   const env = { PATH: host, LOG: log, SAMPLE: sample };
-  const { elements, playback } = probeGStreamer(appdir, root, env, [sample], tools);
+  const { elements, playback } = await probeGStreamer(appdir, root, env, [sample], tools);
   assert.equal(playback.wav.exitCode, 0);
   assert.equal(elements.length, 34);
   assert.equal(elements.at(-1), "avdec_mp3\tok");
@@ -417,7 +447,7 @@ echo "playback" >> "$LOG"`,
     "playback",
   ]);
   tool(launch, "exit 42");
-  assert.throws(
+  await assert.rejects(
     () => probeGStreamer(appdir, root, env, [sample], tools),
     /Packaged playback failed/,
   );
@@ -483,17 +513,15 @@ await test(
   },
 );
 
-await test("Ctrl-C cleans the workspace and socket directory after a synchronous probe", (t) => {
+await test("Ctrl-C reaps a stuck probe before removing its workspace and socket directory", (t) => {
   const cwd = scratch(t);
   mkdirSync(join(cwd, "relative"));
   const script = `
-    import { spawnSync } from "node:child_process";
     import { writeFileSync } from "node:fs";
-    import { withSmokeWorkspace, withUiEnvironment } from ${JSON.stringify(new URL("./packaged-runtime-smoke.mjs", import.meta.url).href)};
-    await withSmokeWorkspace((root) => withUiEnvironment({}, ({TMPDIR}) => {
+    import { run, withSmokeWorkspace, withUiEnvironment } from ${JSON.stringify(new URL("./packaged-runtime-smoke.mjs", import.meta.url).href)};
+    await withSmokeWorkspace((root, signal) => withUiEnvironment({}, ({TMPDIR}) => {
       writeFileSync("created.json", JSON.stringify([root, TMPDIR]));
-      const child = spawnSync("/bin/sh", ["-c", 'kill -INT "$PPID"']);
-      if (child.status !== 0) throw new Error("could not interrupt probe");
+      return run(root, "blocked.log", ["/bin/sh", "-c", 'echo $$ > stuck; kill -INT "$PPID"; exec sleep 30'], { signal });
     }));
   `;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
@@ -504,6 +532,9 @@ await test("Ctrl-C cleans the workspace and socket directory after a synchronous
   });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /interrupted by SIGINT/u);
+  const pid = Number(read(join(cwd, "stuck")));
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   const [root, sockets] = json(join(cwd, "created.json"));
   assert.ok(isAbsolute(root));
   assert.equal(basename(dirname(root)), "relative");
