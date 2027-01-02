@@ -633,13 +633,11 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
     expect(finals).toHaveLength(1);
     expect(JSON.stringify(history.messages)).toContain("A2A_FOREGROUND_DONE");
     expect(provider.errors).toEqual([]);
-    if (mode === "a2a") {
-      expect(await get(first.id)).toMatchObject(completed);
-    }
+    const tasks = mode === "a2a" ? [first, ...joins] : joins;
     await expect
-      .poll(() => Promise.all(joins.map((task) => get(task.id))), { timeout: 3000 })
+      .poll(() => Promise.all(tasks.map((task) => get(task.id))), { timeout: 3000 })
       .toMatchObject(
-        joins.map((task) =>
+        tasks.map((task) =>
           Object.assign({ id: task.id }, mode === "command-exit-yield" ? failed : completed),
         ),
       );
