@@ -99,7 +99,6 @@ import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
 } from "../internal-runtime-context.js";
-import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { findModelByNativeAlias } from "../model-catalog-lookup.js";
@@ -160,7 +159,7 @@ import { readNativeReplyPrompt, resolveCliModelSelection } from "./native-sessio
 import { detectNodeClaudePlacement } from "./prepare-claude.js";
 import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
 import * as mcp from "./prepare-mcp.js";
-import { runWithCliPreparationSource } from "./prepare-source.js";
+import { type CreateConversationScribe, runWithCliPreparationSource } from "./prepare-source.js";
 import {
   capCliToolAvailability,
   retainPolicyAllowedManagedNativeTools,
@@ -220,13 +219,14 @@ type RunCliAgentPrepareParams = RunCliAgentParams & {
 export async function prepareCliRunContext(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
-  return runWithCliPreparationSource(inputParams, () =>
-    prepareCliRunContextWithinReadFence(inputParams),
+  return runWithCliPreparationSource(inputParams, (createScribe) =>
+    prepareCliRunContextWithinReadFence(inputParams, createScribe),
   );
 }
 
 async function prepareCliRunContextWithinReadFence(
   inputParams: RunCliAgentParams,
+  createScribe?: CreateConversationScribe,
 ): Promise<PreparedCliRunContext> {
   const runConfig = inputParams.config ?? getRuntimeConfig();
   let params: RunCliAgentParams = {
@@ -817,18 +817,7 @@ async function prepareCliRunContextWithinReadFence(
   params.assertCurrent?.();
   const scopedMcpTools = {
     observeMemoryImport: memoryScribe?.observe,
-    conversationScribe:
-      params.toolBindings?.knowledge_scribe === "conversations"
-        ? ConversationScribeWork.fromPrompt(
-            sessionLabel,
-            params.prompt,
-            runConfig.agents?.defaults?.userTimezone,
-            undefined,
-            typeof params.toolBindings.knowledge_scribe_started_at === "number"
-              ? params.toolBindings.knowledge_scribe_started_at
-              : undefined,
-          )
-        : undefined,
+    conversationScribe: createScribe?.(sessionLabel, runConfig.agents?.defaults?.userTimezone),
     ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
     ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
   };

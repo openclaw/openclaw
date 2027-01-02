@@ -1,9 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { type FenceScanState, scanFenceSpans } from "../../packages/markdown-core/src/fences.js";
+import MarkdownIt from "markdown-it";
 import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
-import { findCodeRegions } from "../shared/text/code-ranges.js";
 
 export class ConversationScribeScopeError extends Error {
   constructor() {
@@ -16,53 +15,41 @@ export class ConversationScribeScopeError extends Error {
 }
 
 export function readConversationScribeScope(prompt: string) {
-  const text: string[] = [];
-  const indented: string[] = [];
-  let cursor = 0;
-  for (const region of findCodeRegions(prompt, { includeFenceBounds: true })) {
-    if (region.block && (!region.fence || region.fence.closeStart !== undefined)) {
-      if (!region.fence) {
-        indented.push(prompt.slice(region.start, region.end));
+  const lines = prompt.split(/\r\n?|\n/);
+  const standalone: string[] = [];
+  const section: string[] = [];
+  const legacy: string[] = [];
+  let inSettings = false;
+  for (const token of new MarkdownIt().parse(prompt, {})) {
+    if (!token.map) {
+      continue;
+    }
+    const [start, end] = token.map;
+    if (token.type === "list_item_open" && token.level === 1) {
+      (inSettings ? section : standalone).push(lines[start].trim());
+    } else if (token.type === "paragraph_open" && token.level === 0) {
+      for (const line of lines.slice(start, end)) {
+        if (line.trim() === "Settings:") {
+          inSettings = true;
+        } else if (line.trim() === "Steps:") {
+          inSettings = false;
+        }
       }
-      text.push(prompt.slice(cursor, region.start));
-      cursor = region.end;
+    } else if (token.type === "code_block" && token.level === 0) {
+      const block = token.content.trimEnd().split("\n");
+      if (block.every((line) => /^- (Conversations|Each run):/.test(line) || !line.trim())) {
+        legacy.push(...block.map((line) => line.trim()));
+      }
     }
   }
-  text.push(prompt.slice(cursor));
-  function outsideFences(input: string) {
-    const lines: string[] = [];
-    let fence: FenceScanState = {};
-    let base = "";
-    for (const line of input.split(/\r?\n/)) {
-      if (!fence.open) {
-        const indent = line.slice(0, line.length - line.trimStart().length);
-        base = indent.length > 3 || indent.includes("\t") ? indent : "";
-      }
-      const relative = line.startsWith(base) ? line.slice(base.length) : line;
-      const scan = scanFenceSpans(relative + "\n", fence);
-      if (!fence.open && !scan.state.open) {
-        lines.push(line);
-      }
-      fence = scan.state;
-    }
-    return lines;
-  }
-  const lines = outsideFences(text.join("\n"));
-  const fallback = indented.flatMap(outsideFences);
-  // A list item can contain its own Settings and Steps example. Prefer the
-  // outer block and only let Steps at its level close it.
-  const outer = lines.findIndex((line) => /^Settings:\s*$/.test(line));
-  const start = outer >= 0 ? outer : lines.findIndex((line) => /^ {1,3}Settings:\s*$/.test(line));
-  const steps = outer >= 0 ? /^Steps:\s*$/ : /^ {0,3}Steps:\s*$/;
-  const end = lines.findIndex((line, i) => i > start && steps.test(line));
-  const section = start < 0 ? lines : lines.slice(start + 1, end < 0 ? undefined : end);
   function entries(pattern: RegExp) {
-    const matches = (line: string) => pattern.test(line.trimStart());
-    const local = section.filter(matches);
-    const candidates = local.length ? local : lines.filter(matches);
-    const topLevel = candidates.filter((line) => pattern.test(line));
-    const selected = topLevel.length ? topLevel : candidates;
-    return (selected.length ? selected : fallback.filter(matches)).map((line) => line.trim());
+    for (const group of [section, standalone, legacy]) {
+      const matches = group.filter((line) => pattern.test(line));
+      if (matches.length) {
+        return matches;
+      }
+    }
+    return [];
   }
   const scopes = [...new Set(entries(/^- Conversations:/))];
   const settings =

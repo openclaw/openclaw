@@ -148,8 +148,8 @@ export class ConversationScribeWork {
     timezone?: string,
     now = Date.now(),
     startedAtMs?: number,
+    settings = readConversationScribeScope(prompt),
   ): ConversationScribeWork {
-    const settings = readConversationScribeScope(prompt);
     const { activeOnly } = settings;
     const earliest = settings.days ? now - Number(settings.days) * 86_400_000 : undefined;
     const day = settings.range?.startsWith("from today")

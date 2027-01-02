@@ -477,7 +477,7 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
 });
 
 it.each([
-  "Steps:",
+  "- Conversations: active only, from the last 30 days.\n\nSettings:\n- Example:\n  - Conversations: active and archived, from any time.\n  - Each run: learn up to 4 pending conversations.\nSteps:",
   "Settings:",
   "    - Conversations: active only, from any time.\n    - Each run: learn up to 2 pending conversations.",
   "~~~md\n    ~~~\n~~~\nSettings:",
