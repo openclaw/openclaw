@@ -42,12 +42,14 @@ function FleetCaption(props: { controller: Systems }) {
   );
 }
 
+const peakWidth = "min(132px, 100%)";
+
 function PeakSlot(props: { loading: boolean }) {
   return (
     <span
       aria-hidden="true"
       class={["systems-num", { "skeleton skeleton-line": props.loading }]}
-      style={fleetSkeletonBar("132px")}
+      style={fleetSkeletonBar(peakWidth)}
     />
   );
 }
@@ -217,7 +219,7 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
               }
             >
               {(point) => (
-                <span class="systems-num">
+                <span class="systems-num" style={{ "min-width": peakWidth, "text-align": "end" }}>
                   {t("systems.peak", {
                     value: point().value!.toFixed(1),
                     time: formatTimeAgo(props.now - point().at),

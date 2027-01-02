@@ -105,7 +105,7 @@ export function createSystems(context: ApplicationContext) {
   type TelemetrySource = "systemInfo" | "nodes";
   const telemetryRequests = new Map<
     TelemetrySource,
-    { controller: AbortController; selection: string | null | undefined }
+    { controller: AbortController; selection: string | null | undefined; initial: boolean }
   >();
   let active = false;
   let refreshQueued: "automatic" | "manual" | undefined;
@@ -468,6 +468,7 @@ export function createSystems(context: ApplicationContext) {
       const request = {
         controller: new AbortController(),
         selection: options.inventory ? undefined : state.selectedId,
+        initial: !inventory,
       };
       telemetryRequests.set(source, request);
       const isCurrent = () =>
@@ -541,8 +542,8 @@ export function createSystems(context: ApplicationContext) {
     loading,
     telemetryLoading: (row: SystemsInventoryRow) =>
       row.environment.id === "gateway"
-        ? telemetryRequests.has("systemInfo")
-        : row.environment.type === "node" && telemetryRequests.has("nodes"),
+        ? telemetryRequests.get("systemInfo")?.initial === true
+        : row.environment.type === "node" && telemetryRequests.get("nodes")?.initial === true,
     get inventoryRead() {
       return inventoryRequest.read;
     },
