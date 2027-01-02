@@ -115,13 +115,11 @@ describe("ModelProvidersPage agent scope", () => {
     page.loaderPending = true;
     mountPage(page);
     await page.updateComplete;
-    expect(page.querySelector("[data-models-login-discover]")).toBeNull();
+    expect(page.querySelector("[data-models-catalog]")).toBeNull();
 
     page.loaderPending = false;
 
-    await waitForSolid(() =>
-      expect(page.querySelector("[data-models-login-discover]")).not.toBeNull(),
-    );
+    await waitForSolid(() => expect(page.querySelector("[data-models-catalog]")).not.toBeNull());
   });
 
   it("does not readopt an old route snapshot when only loader pending changes", async () => {
@@ -193,7 +191,7 @@ describe("ModelProvidersPage agent scope", () => {
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await page.updateComplete;
     const provider = page.querySelector<HTMLButtonElement>(
-      '[data-models-catalog-provider="anthropic"] button',
+      '[data-models-catalog-provider="account:anthropic"] button',
     )!;
     expect(provider.disabled).toBe(true);
     const reads = request.mock.calls.length;
@@ -731,6 +729,7 @@ describe("ModelProvidersPage agent scope", () => {
     const button = () =>
       page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary");
     await waitForSolid(() => expect(button()?.textContent).toContain("Start a new chat"));
+    await waitForSolid(() => expect(document.activeElement === button()).toBe(true));
     button()!.click();
     await waitForSolid(() =>
       expect(context.navigate).toHaveBeenCalledWith("chat", {
@@ -746,6 +745,51 @@ describe("ModelProvidersPage agent scope", () => {
       expect.objectContaining({ agentId: "main" }),
     );
   });
+
+  it.each([false, true])(
+    "keeps a saved-key retry diagnostic after the primary model is removed: %s",
+    async (removePrimary) => {
+      const { context, request, runtimeConfig } = createProviderAddHarness();
+      const original = request.getMockImplementation()!;
+      let primaryRemoved = false;
+      let probes = 0;
+      request.mockImplementation(async (method, ...args) => {
+        if (primaryRemoved && method === "config.get") {
+          return { config: {}, valid: true, hash: "no-primary" };
+        }
+        if (method === "models.probe") {
+          return { provider: "anthropic", status: ++probes === 1 ? "unknown" : "ok", results: [] };
+        }
+        return original(method, ...args);
+      });
+      const page = appendPage(context);
+      await waitForProviders(page);
+      await openApiKeyProvider(page, "anthropic");
+      const submit = () =>
+        page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary");
+      page.view.props.onAddProviderKeyChange("synthetic-retry");
+      await waitForSolid(() => expect(submit()?.disabled).toBe(false));
+      submit()!.click();
+      await waitForSolid(() => expect(submit()?.textContent?.trim()).toBe("Test access"));
+      if (removePrimary) {
+        primaryRemoved = true;
+        await runtimeConfig.refresh();
+        await waitForSolid(() => expect(page.view.props.modelRequired).toBe(true));
+        expect(submit()?.textContent?.trim()).toBe("Test access");
+      }
+      submit()!.click();
+      await waitForSolid(() =>
+        expect(page.view.props.messages.anthropic?.text).toBe("Added anthropic. Access verified."),
+      );
+      expect(requestCount(request, "models.authSetApiKey")).toBe(1);
+      expect(probes).toBe(2);
+      expect(runtimeConfig.patch).not.toHaveBeenCalled();
+      expect(requestCount(request, "openclaw.setup.activate.start")).toBe(0);
+      expect(requestCount(request, "openclaw.setup.activate")).toBe(0);
+      expect(page.querySelector("[data-models-key-dialog]")).toBeNull();
+      expect(page.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(false);
+    },
+  );
 
   it("keeps committed provider-add feedback visible when its refresh fails", async () => {
     const { context, runtimeConfig, request } = createProviderAddHarness();
@@ -1313,6 +1357,8 @@ it("applies provider navigation without replacing an edited search during revali
   const page = appendPage(context);
   const routeData = { ...createEmptyModelProvidersRouteData(context), provider: "openai" };
   page.routeData = routeData;
+  await waitForProviders(page);
+  page.view.props.onDiscover();
   const search = () => page.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
   await waitForSolid(() => expect(search()?.value).toBe("openai"));
 

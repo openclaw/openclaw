@@ -159,6 +159,8 @@ struct ChatReadingWrite: Equatable {
 /// position alone, which would count List's compensation twice.
 struct ChatReadingPolicy {
     static let turnAnchor: CGFloat = 0.18
+    /// Space between the top inset and a row brought into view.
+    static let revealGap: CGFloat = 8
     /// Layout passes a prepend may wait for its rows before it is abandoned.
     static let prependPassLimit = 30
     /// Passes after the rows land that still hold the position while List settles their sizes.
@@ -272,6 +274,17 @@ struct ChatReadingPolicy {
     private(set) var jump: Jump?
     private(set) var sentTurn: SentTurn?
     private(set) var glide: Glide?
+    /// A row the reader asked for that the list has not laid out yet. Nothing is held meanwhile:
+    /// holding the row they left would undo the scroll there.
+    private(set) var sought: ChatReadingRowKey?
+
+    mutating func seek(_ key: ChatReadingRowKey) {
+        self.setMode(nil)
+        self.anchor = nil
+        self.disclosure = nil
+        self.prepend = nil
+        self.sought = key
+    }
 
     /// Send, session open, a turn leaving the transcript, the reader's scroll starting.
     mutating func setMode(_ mode: ScrollFollowTarget?) {
@@ -283,6 +296,7 @@ struct ChatReadingPolicy {
         self.prepend = nil
         self.jump = nil
         self.glide = nil
+        self.sought = nil
     }
 
     /// A send: the turn rests at once (`glides` false) or glides there, and keeps the reply's room
@@ -306,23 +320,6 @@ struct ChatReadingPolicy {
         sent.floor = max(0, (rest - end).rounded(.up))
         self.sentTurn = sent
         return sent.floor
-    }
-
-    /// A working row still under the sent turn's finished reply, in the passes before the run clears:
-    /// its height, which the transcript does not count, so it neither rises for the row nor falls
-    /// back when it goes. Only the reply row (whose marker can register a pass late) and the
-    /// working row may sit under the turn, and the working row no longer directly under it.
-    static func settlingTail(turn: ChatReadingRow, rows: [ChatReadingRow], workingRowOnly: Bool) -> CGFloat {
-        guard workingRowOnly else { return 0 }
-        let below = rows.filter { $0.key != turn.key && $0.frame.minY >= turn.frame.maxY - 0.5 }
-            .sorted { $0.frame.minY < $1.frame.minY }
-        guard let live = below.last, below.count <= 2,
-              live.key.canShowWorking,
-              live.frame.minY > turn.frame.maxY + 1 else { return 0 }
-        for row in below.dropLast() {
-            guard case .cell(.row) = row.key else { return 0 }
-        }
-        return live.frame.height
     }
 
     /// The offset that puts a sent turn at its rest. Rows already below it count toward the reserve.
@@ -359,6 +356,7 @@ struct ChatReadingPolicy {
         } else {
             self.mode = nil
             self.disclosure = nil
+            self.sought = nil
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
         }
     }
@@ -540,7 +538,10 @@ struct ChatReadingPolicy {
             let desired = Self.restOffset(.anchor, turn: turn.frame, geometry: geometry)
             return self.glided(geometry.clamped(desired), .turn, from: geometry)
         case nil:
-            if interacting { self.disclosure = nil }
+            if interacting {
+                self.disclosure = nil
+                self.sought = nil
+            }
             if let prepend = self.prepend {
                 // The insert can block the main thread for a few hundred ms; a finger that comes down
                 // meanwhile was aimed at the rows the reader saw. Until the first corrected frame is
@@ -678,6 +679,14 @@ struct ChatReadingPolicy {
         topRow: () -> ChatReadingRow?) -> ChatReadingWrite?
     {
         guard var anchor else {
+            if let sought {
+                guard let target = row(sought) else { return nil }
+                self.sought = nil
+                let y = geometry.clamped(target.frame.minY - geometry.insetTop - Self.revealGap)
+                let write = Self.write(y, .jump, from: geometry)
+                self.anchor = Anchor(target, offsetY: write?.y ?? geometry.offsetY)
+                return write
+            }
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
             return nil
         }
@@ -1069,14 +1078,19 @@ final class ChatReadingPosition {
     /// Shows a loaded message just under the top inset, for a reply line's original. False when
     /// its cell is not realized; the list then scrolls to it by identity.
     func reveal(_ id: UUID) -> Bool {
-        guard let collection = self.scroller, let geometry = self.geometry(collection),
-              let row = self.row(.cell(.row(id)), in: collection) else { return false }
         self.jumpClock?.stop()
         self.jumpClock = nil
+        let key = self.rowKey(id)
+        guard let collection = self.scroller, let geometry = self.geometry(collection),
+              let row = self.row(key, in: collection)
+        else {
+            self.policy.seek(key)
+            return false
+        }
         self.policy.setMode(nil)
         let top = -geometry.insetTop
         let bottom = max(top, geometry.contentHeight + geometry.insetBottom - geometry.viewportHeight)
-        let y = min(max(row.frame.minY - geometry.insetTop - 8, top), bottom)
+        let y = min(max(row.frame.minY - geometry.insetTop - ChatReadingPolicy.revealGap, top), bottom)
         collection.setContentOffset(
             CGPoint(x: collection.contentOffset.x, y: y),
             animated: !UIAccessibility.isReduceMotionEnabled)
@@ -1116,6 +1130,8 @@ final class ChatReadingPosition {
         self.jumpClock = nil
         self.prependClock?.stop()
         self.prependClock = nil
+        self.sendClock?.stop()
+        self.sendClock = nil
         self.finishEntrance()
         self.policy = ChatReadingPolicy()
         self.lastLayoutInput = nil
@@ -1150,6 +1166,8 @@ final class ChatReadingPosition {
     func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, travels: Bool) {
         self.jumpClock?.stop()
         self.jumpClock = nil
+        self.sendClock?.stop()
+        self.sendClock = nil
         self.finishEntrance()
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         self.policy.turnSent(id, rest: rest, follows: follows, glides: !reduceMotion)
@@ -1194,6 +1212,7 @@ final class ChatReadingPosition {
     /// One display frame of the send: the glide's offset, then the cell's remaining travel.
     private func sendFrame(_ elapsed: TimeInterval) -> Bool {
         guard let collection = self.scroller, let geometry = self.geometry(collection) else {
+            self.sendClock = nil
             self.finishEntrance()
             return false
         }
@@ -1230,8 +1249,6 @@ final class ChatReadingPosition {
     }
 
     private func finishEntrance() {
-        self.sendClock?.stop()
-        self.sendClock = nil
         if let layer = self.entrance?.layer { Self.translate(layer, by: .zero) }
         if let working = self.entrance?.working {
             CATransaction.begin()
@@ -1346,15 +1363,6 @@ final class ChatReadingPosition {
         return nil
     }
 
-    private func settlingTail(in collection: UICollectionView) -> CGFloat {
-        guard self.workingRowOnly, let key = self.policy.sentTurn?.key,
-              let turn = self.row(key, in: collection) else { return 0 }
-        let rows = self.rows.compactMap { key, entry in
-            entry.marker.flatMap { Self.row(of: $0, key: key, in: collection) }
-        }
-        return ChatReadingPolicy.settlingTail(turn: turn, rows: rows, workingRowOnly: true)
-    }
-
     /// A laid-out row under this one (the reply's first row).
     private func hasRow(below key: ChatReadingRowKey, in collection: UICollectionView) -> Bool {
         guard let turn = self.row(key, in: collection) else { return false }
@@ -1410,6 +1418,7 @@ final class ChatReadingPosition {
             awaited = true
         }
         if case let .turn(id) = self.policy.mode, key == .cell(.row(id)) { awaited = true }
+        if key == self.policy.sought { awaited = true }
         if awaited { self.sentinel?.setNeedsLayout() }
     }
 
@@ -1423,7 +1432,12 @@ final class ChatReadingPosition {
 
     func isTurnRealized(_ id: UUID) -> Bool {
         guard let collection = self.scroller else { return false }
-        return self.row(.cell(.row(id)), in: collection) != nil
+        return self.row(self.rowKey(id), in: collection) != nil
+    }
+
+    /// A run's answer is laid out under the run's key, not its own.
+    private func rowKey(_ id: UUID) -> ChatReadingRowKey {
+        self.listHistory?.cells.first { $0.id == .row(id) }.map(ChatReadingRowKey.init) ?? .cell(.row(id))
     }
 
     private func row(_ key: ChatReadingRowKey, in collection: UICollectionView) -> ChatReadingRow? {
@@ -1585,10 +1599,8 @@ final class ChatReadingPosition {
     /// repeat notification when neither the viewport nor the rows the policy reads moved.
     private func reconcileIfNeeded(observedPrependFrame: Bool = false) {
         guard !self.reconciling, let collection = self.scroller,
-              var geometry = self.geometry(collection) else { return }
+              let geometry = self.geometry(collection) else { return }
         self.observe(collection)
-        let tail = self.settlingTail(in: collection)
-        geometry.contentHeight -= tail
         let interacting = self.readerOwnsScroll(collection)
         let sentKey = self.policy.sentTurn?.key
         let sentRow = sentKey.flatMap { self.row($0, in: collection) }
@@ -1633,7 +1645,6 @@ final class ChatReadingPosition {
         self.reconcile(
             collection,
             geometry: geometry,
-            tail: tail,
             sentRow: sentRow,
             interacting: interacting,
             observedPrependFrame: observedPrependFrame)
@@ -1644,7 +1655,6 @@ final class ChatReadingPosition {
     private func reconcile(
         _ collection: UICollectionView,
         geometry: ChatReadingGeometry,
-        tail: CGFloat,
         sentRow: ChatReadingRow?,
         interacting: Bool,
         observedPrependFrame: Bool)
@@ -1670,7 +1680,6 @@ final class ChatReadingPosition {
             // lay out any newly visible cells on the next natural pass.
             guard let adjusted = self.geometry(collection) else { return }
             geometry = adjusted
-            geometry.contentHeight -= tail
         }
         self.renameReidentifiedAnchors()
         // Read before the call: layout holds mutable access to policy through its row closure.
@@ -1778,7 +1787,7 @@ final class ChatReadingPosition {
         /// only by this identity, not by a reading key or an `.id` inside the row.
         fileprivate var listID: ChatAssistantListCell.ID?
 
-        /// Ungrouped text and Working share a List ID but occupy different native rows.
+        /// Ungrouped live rows share a List ID.
         fileprivate func readingKey(for key: ChatReadingRowKey) -> ChatReadingRowKey {
             key == .cell(.live) ? .livePart(ObjectIdentifier(self)) : key
         }

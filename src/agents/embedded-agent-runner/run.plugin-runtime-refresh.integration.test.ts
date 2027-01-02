@@ -340,6 +340,11 @@ it("retains settled native work from an overloaded attempt through a later plugi
     model: "gpt-5.6-luna",
   });
   expect(result.meta.error).toBeUndefined();
+  expect(result.meta.toolSummary).toStrictEqual({
+    calls: 2,
+    tools: ["write", "plugins"],
+    failures: 0,
+  });
   expect(attempt).toHaveBeenCalledTimes(3);
 });
 
@@ -1304,6 +1309,42 @@ it.each([
   },
 );
 
+it("delivers the completed answer once when a follow-up is silent after compaction", async () => {
+  const { buildEmbeddedRunPayloads } =
+    await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+  buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+  const first = assistant("Ready.");
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      promptError: new Error("Context maintenance"),
+      promptErrorSource: "precheck",
+      requestBoundaryCompacted: true,
+      messagesSnapshot: [first, userMessage("No update needed.")],
+      assistantTexts: ["Ready."],
+      answerSegments: [{ textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: first }],
+    }),
+  );
+  const last = assistant("NO_REPLY");
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["NO_REPLY"],
+      lastAssistantTextMessageIndex: 1,
+      lastAssistant: last,
+      currentAttemptAssistant: last,
+      messagesSnapshot: [first, userMessage("No update needed."), last],
+    }),
+  );
+  const result = await run({
+    sessionKey: "agent:main:telegram:123",
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    sourceReplyDeliveryMode: "automatic",
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(result.meta.terminalReply?.disposition).toBe("silent");
+  expect((await unstreamedReplies(result)).map((reply) => reply.text)).toEqual(["Ready."]);
+});
+
 it.each(["repeat", "file", "reasoning", "disabled"] as const)(
   "delivers a new input accepted during account recovery (%s)",
   async (scenario) => {
@@ -1833,6 +1874,67 @@ it.each([
   }
   expect(attempt).toHaveBeenCalledTimes(2);
   expect(result.meta.error).toBeUndefined();
+});
+
+it("preserves pre-refresh toolSummary across a tool-free continuation", async () => {
+  queueRefresh({ toolMetas: succeeded("read", "plugins") });
+  finalAttempt("Continuation complete.");
+
+  const result = await run();
+
+  expect(result.meta.error).toBeUndefined();
+  expect(result.meta.toolSummary).toStrictEqual({
+    calls: 2,
+    tools: ["read", "plugins"],
+    failures: 0,
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it("merges toolSummary across plugin refresh generations and keeps only terminal unresolvedError", async () => {
+  queueRefresh({
+    toolMetas: [
+      { toolName: "read", isError: true },
+      { toolName: "plugins", isError: false },
+    ],
+    lastToolError: { toolName: "read", error: "pre-refresh ENOENT" },
+  });
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["Checked write target."],
+      toolMetas: [{ toolName: "write", isError: true }],
+      lastToolError: { toolName: "write", error: "post-refresh EACCES" },
+    }),
+  );
+
+  const result = await run();
+
+  expect(result.meta.error).toBeUndefined();
+  expect(result.meta.toolSummary).toStrictEqual({
+    calls: 3,
+    tools: ["read", "plugins", "write"],
+    failures: 2,
+    unresolvedError: { toolName: "write" },
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it("drops pre-refresh unresolvedError when a tool-free continuation succeeds", async () => {
+  queueRefresh({
+    toolMetas: [{ toolName: "read", isError: true }],
+    lastToolError: { toolName: "read", error: "pre-refresh ENOENT" },
+  });
+  finalAttempt("Recovered without more tools.");
+
+  const result = await run();
+
+  expect(result.meta.error).toBeUndefined();
+  expect(result.meta.toolSummary).toStrictEqual({
+    calls: 1,
+    tools: ["read"],
+    failures: 1,
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
 });
 
 it("refreshes the prepared model runtime generation and continues a settled mid-turn failure", async () => {

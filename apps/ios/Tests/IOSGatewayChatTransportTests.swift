@@ -1,10 +1,8 @@
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
-import SwiftUI
 import Synchronization
 import Testing
-import UIKit
 @testable import OpenClaw
 @testable import OpenClawChatUI
 
@@ -141,6 +139,116 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `seqGap recovery and Add sheet share one capability refresh`(sheetStartsFirst: Bool) async throws {
+        let recorder = RequestRecorder()
+        let historyGate = ComposerResponseGate()
+        let catalogGate = ComposerResponseGate()
+        let catalogMethods = ["config.get", "skills.status", "tools.effective", "mcp.authStatus"]
+        let payloads = [
+            "chat.history": #"""
+            {"sessionKey":"agent:main:main","sessionId":"catalog-session","messages":[],
+             "sessionInfo":{"key":"agent:main:main","agentId":"main","hasActiveRun":false}}
+            """#,
+            "config.get": #"{"runtimeConfig":{"mcp":{"servers":{"fixture":{"auth":"oauth","enabled":true}}}}}"#,
+            "skills.status": #"{"workspaceDir":"/fixture","managedSkillsDir":"/fixture/skills","skills":[]}"#,
+            "tools.effective": #"{"agentId":"main","profile":"full","groups":[]}"#,
+            "mcp.authStatus": #"{"servers":[]}"#,
+            "health": #"{"ok":true}"#,
+            "models.list": #"{"models":[]}"#,
+            "chat.metadata": #"{"swarmEnabled":false,"commands":[]}"#,
+            "question.list": #"{"questions":[]}"#,
+            "sessions.list": #"{"sessions":[]}"#,
+        ]
+        let socketSession = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard sendIndex > 0 else { return }
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: throw URLError(.cannotParseResponse)
+                }
+                let request = try await recorder.record(data)
+                let count = await recorder.all().filter { $0.method == request.method }.count
+                let payload = payloads[request.method] ?? "{}"
+                let response = Data(
+                    #"{"type":"res","id":"\#(request.id)","ok":true,"payload":\#(payload)}"#.utf8)
+                if sheetStartsFirst, request.method == "chat.history", count == 2 {
+                    await historyGate.hold(socket: socket, data: response)
+                } else if request.method == "config.get", count == 2 {
+                    await catalogGate.hold(socket: socket, data: response)
+                } else {
+                    socket.emitReceiveSuccess(.data(response))
+                }
+            }, receiveHook: { socket, receiveIndex in
+                if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect",
+                    methods: catalogMethods + ["chat.history", "sessions.patch"],
+                    scopes: ["operator.admin"]))
+            })
+        })
+        let gateway = GatewayNodeSession()
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://composer-seqgap-test.invalid")),
+                credentials: .init(),
+                connectOptions: options,
+                sessionBox: WebSocketSessionBox(session: socketSession),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:main:main",
+                transport: IOSGatewayChatTransport(gateway: gateway, globalAgentId: "main"))
+            defer { model.detachTransport() }
+            #expect(await model.refreshHistoryAfterRun().applied)
+            await model.loadComposerCapabilities()
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+
+            let recovery = try #require(model.handleTransportEvent(.seqGap))
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(model.composerCapabilityState.missedChanges)
+            if sheetStartsFirst {
+                await historyGate.waitUntilHeld()
+                let sheetLoad = Task { await model.loadComposerCapabilitiesForAdd() }
+                await catalogGate.waitUntilHeld()
+                await historyGate.release()
+                await recovery.value
+                sheetLoad.cancel()
+                await catalogGate.release()
+                await sheetLoad.value
+            } else {
+                await catalogGate.waitUntilHeld()
+                await model.loadComposerCapabilitiesForAdd()
+                await catalogGate.release()
+                await recovery.value
+            }
+
+            #expect(!model.composerCapabilityState.missedChanges)
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(model.composerCapabilityCatalog.connectors.map(\.name) == ["fixture"])
+            let requests = await recorder.all()
+            for method in catalogMethods {
+                #expect(requests.filter { $0.method == method }.count == 2)
+            }
+
+            await model.handleTransportEvent(.seqGap)?.value
+            let refreshed = await recorder.all()
+            for method in catalogMethods {
+                #expect(refreshed.filter { $0.method == method }.count == 3)
+            }
+            await gateway.disconnect()
+        } catch {
+            await historyGate.release()
+            await catalogGate.release()
+            await gateway.disconnect()
+            throw error
+        }
+    }
+
     private actor ProgressRequestRecorder {
         var params: [Data] = []
 
@@ -247,6 +355,16 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `chat list requests rows with shared facts`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            _ = try await transport.listSessions(limit: 50, search: nil, archived: false, agentID: "main")
+            _ = try await transport.listSessions(limit: 5, search: "agent:main:main", archived: false, agentID: "main")
+            let revisions = await recorder.all().filter { $0.method == "sessions.list" }
+                .map { $0.params["ifRowsRevision"]?.value as? String }
+            #expect(revisions == ["", nil])
+        }
+    }
+
     @Test func `child roster keeps titles separate from routes`() throws {
         let parent = "agent:main:main"
         let id = "fdda0e66-2b8a-41a1-999f-c3ef22888baf"
@@ -334,12 +452,10 @@ struct IOSGatewayChatTransportTests {
 
     private actor RequestRecorder {
         private var requests: [RecordedRequest] = []
-        let chatSent = AsyncTestGate()
 
         func record(_ data: Data) throws -> RecordedRequest {
             let request = try JSONDecoder().decode(RecordedRequest.self, from: data)
             self.requests.append(request)
-            if request.method == "chat.send" { self.chatSent.open() }
             return request
         }
 
@@ -350,18 +466,9 @@ struct IOSGatewayChatTransportTests {
 
     private func withSessionTransport(
         gateway: GatewayNodeSession = GatewayNodeSession(),
-        gatewayID: String? = nil,
-        maxAttachmentBytes: Int? = nil,
-        advertiseRoutingContract: Bool = false,
         unreadAckAdvertisement: Bool? = true,
         streamDeltas: Bool = false,
         swarmError: GatewayResponseError? = nil,
-        healthOK: Bool = false,
-        rejectFirstProjectCreate: Bool = false,
-        emptyHistory: Bool = false,
-        historyUnavailable: Bool = false,
-        descriptorUnavailable: Bool = false,
-        settingsOnly: Bool = false,
         modelCatalog: (@Sendable () async -> String)? = nil,
         scopes: [String] = ["operator.write"],
         extraMethods: [String] = [],
@@ -382,27 +489,6 @@ struct IOSGatewayChatTransportTests {
                 }
                 let request = try await recorder.record(data)
                 await beforeReply(request)
-                if historyUnavailable && request.method == "chat.history" ||
-                    descriptorUnavailable && request.method == "sessions.describe"
-                {
-                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
-                        "type": "res", "id": request.id, "ok": false,
-                        "error": ["code": "UNAVAILABLE", "message": "History unavailable"],
-                    ])))
-                    return
-                }
-                if rejectFirstProjectCreate, request.method == "sessions.create", request.params["projectId"] != nil,
-                   await recorder.all().first(where: { $0.method == "sessions.create" })?.id == request.id
-                {
-                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
-                        "type": "res", "id": request.id, "ok": false,
-                        "error": [
-                            "code": "INTERNAL",
-                            "message": "project creation failed",
-                        ],
-                    ])))
-                    return
-                }
                 if refuses(request) {
                     try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
                         "type": "res", "id": request.id, "ok": false,
@@ -444,19 +530,12 @@ struct IOSGatewayChatTransportTests {
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
                         agentid: #require(request.params["agentId"]?.value as? String),
                         name: "Assistant", namesource: "default", avatar: "A")), as: UTF8.self)
-                case "sessions.describe" where !emptyHistory:
+                case "sessions.create" where request.params["projectId"] != nil:
                     try String(decoding: JSONSerialization.data(withJSONObject: [
-                        "session": [
-                            "key": #require(request.params["key"]?.value as? String),
-                            "sessionId": "bound",
-                        ].merging(settingsOnly ? [:] : ["projectId": "sample-studio"]) { _, value in value },
-                    ]), as: UTF8.self)
-                case "sessions.describe": #"{"session":null}"#
-                case "chat.history" where emptyHistory:
-                    try String(decoding: JSONSerialization.data(withJSONObject: [
-                        "sessionKey": #require(request.params["sessionKey"]?.value as? String),
-                        "messages": [],
-                    ]), as: UTF8.self)
+                        "key": #require(request.params["key"]?.value as? String),
+                        "entry": ["projectId": "atlas"],
+                        "worktree": ["branch": "openclaw/plan"],
+                    ] as [String: Any]), as: UTF8.self)
                 case "sessions.create": #"{"key":"forked"}"#
                 case "talk.config": #"{"config":{"talk":{"resolved":{"provider":"elevenlabs","config":{}}}}}"#
                 case "chat.send":
@@ -470,7 +549,7 @@ struct IOSGatewayChatTransportTests {
                 case "session.reactions.set": #"{"messageId":"saved-1","reactions":[]}"#
                 default:
                     [
-                        "health": healthOK ? #"{"ok":true}"# : #"{"ok":false}"#,
+                        "health": #"{"ok":false}"#,
                         "sessions.list": #"{"sessions":[]}"#,
                         "skills.status":
                             #"{"workspaceDir":"/fixture","managedSkillsDir":"/fixture/skills","skills":[]}"#,
@@ -503,18 +582,11 @@ struct IOSGatewayChatTransportTests {
                         "session.reactions.set",
                     ] + extraMethods + (config == nil ? [] : ["config.get"]),
                     capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
-                        (advertiseRoutingContract ? [GatewayServerCapability.chatSendRoutingContract.rawValue] : []) +
                         (streamDeltas ? ["session-scoped-stream-deltas"] : []) +
                         (modelCatalog != nil ? ["published-model-catalog"] : []),
                     scopes: scopes)
                 var frame = try #require(JSONSerialization.jsonObject(with: hello) as? [String: Any])
                 var payload = try #require(frame["payload"] as? [String: Any])
-                if let maxAttachmentBytes {
-                    var policy = try #require(payload["policy"] as? [String: Any])
-                    policy["maxPayload"] = 1024 * 1024
-                    policy["attachments"] = ["maxBytes": maxAttachmentBytes, "maxImageBytes": maxAttachmentBytes]
-                    payload["policy"] = policy
-                }
                 var auth = try #require(payload["auth"] as? [String: Any])
                 auth["sessionCap"] = "view"
                 payload["auth"] = auth
@@ -529,7 +601,6 @@ struct IOSGatewayChatTransportTests {
         })
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
-        options.deviceAuthGatewayID = gatewayID
         do {
             try await gateway.connect(
                 url: #require(URL(string: "ws://session-transport-test.invalid")),
@@ -579,7 +650,8 @@ struct IOSGatewayChatTransportTests {
         })
     }
 
-    @Test @MainActor func `draft loads skills without reading session tools`() async throws {
+    @Test(arguments: [false, true])
+    @MainActor func `new chat reads session tools only once the gateway knows it`(idFirst: Bool) async throws {
         try await self.withSessionTransport { transport, recorder in
             let saved = "agent:reviewer:saved"
             let model = OpenClawChatViewModel(sessionKey: saved, transport: transport)
@@ -587,11 +659,44 @@ struct IOSGatewayChatTransportTests {
             await model.loadComposerCapabilities()
             try #require(model.startNewChatDraft(agentID: "reviewer"))
             await model.bootstrapTask?.value
+            model.sessionId = nil
             await model.loadComposerCapabilities()
 
             #expect(model.composerCapabilityCatalog.skillsAvailable)
             let reads = await recorder.all().filter { $0.method == "tools.effective" }
             #expect(reads.compactMap { $0.params["sessionKey"]?.value as? String } == [saved])
+
+            let skillReads = await recorder.all().count { $0.method == "skills.status" }
+            if idFirst { model.sessionId = "created" } else { model.newChatDraft = nil }
+            await model.loadComposerCapabilities()
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(await recorder.all().count { $0.method == "skills.status" } == skillReads)
+            #expect(await recorder.all().count { $0.method == "tools.effective" } == 1)
+
+            if idFirst { model.newChatDraft = nil } else { model.sessionId = "created" }
+            await model.loadComposerCapabilitiesForAdd()
+            #expect(await recorder.all().filter { $0.method == "tools.effective" }
+                .compactMap { $0.params["sessionKey"]?.value as? String } == [saved, model.sessionKey])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func `a draft's read without session tools is not kept for the sent chat`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:saved", transport: transport)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft(agentID: "reviewer"))
+            await model.bootstrapTask?.value
+            model.sessionId = nil
+            await model.loadComposerCapabilities()
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(await recorder.all().count { $0.method == "tools.effective" } == 0)
+
+            model.newChatDraft = nil
+            model.sessionId = "created"
+            await model.loadComposerCapabilities()
+            #expect(await recorder.all().filter { $0.method == "tools.effective" }
+                .compactMap { $0.params["sessionKey"]?.value as? String } == [model.sessionKey])
         }
     }
 
@@ -1007,6 +1112,48 @@ struct IOSGatewayChatTransportTests {
             ])]))
     }
 
+    @Test @MainActor func `a queued chat retains the chosen project and worktree base`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "project-test")
+        try await self.withSessionTransport { transport, recorder in
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:reviewer:main", transport: transport,
+                sessionRoutingContract: "per-sender|main|system", outbox: store)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft())
+            await model.bootstrapTask?.value
+            await model.composerDraftSync.load?.value
+            let options = ChatProject(
+                id: "atlas", name: "Atlas", repository: nil, current: false, worktree: true,
+                head: "feature", defaultBranch: "main", branches: ["main", "develop"], isFolder: false)
+            model.chooseProject(.init(id: "atlas", name: "Atlas", worktree: false, branch: "feature"))
+            model.chooseProject(options.refreshedDestination(model.selectedProject))
+            #expect(model.selectedProject?.worktree == true)
+            #expect(model.selectedProject?.branch == "main")
+            model.chooseProject(.init(id: "atlas", name: "Atlas", worktree: true, branch: "develop"))
+            model.chooseProject(options.refreshedDestination(model.selectedProject))
+            model.input = "Plan the release"
+            model.applyTransportHealth(false)
+            await model.send()?.value
+            let queued = try #require(await store.loadCommands().first)
+            let settings = try #require(queued.newChatSettings)
+            #expect(settings.project?.id == "atlas")
+            #expect(queued.text == "Plan the release")
+            try await model.applyInitialSettings(settings, key: queued.deliverySessionKey, agentID: queued.agentID)
+            let requests = await recorder.all().filter { $0.method == "sessions.create" }
+            let params = try #require(requests.first?.params)
+            #expect(requests.count == 1)
+            #expect(params["key"]?.value as? String == queued.deliverySessionKey)
+            #expect(params["projectId"]?.value as? String == "atlas")
+            #expect(params["worktreeBaseRef"]?.value as? String == "develop")
+            #expect(params["worktree"]?.value as? Bool == true)
+            #expect(!model.canPickProject)
+        }
+    }
+
     @Test func `new session roster preserves selectable choices on its captured connection`() async throws {
         try await self.withSessionTransport { transport, recorder in
             let lease = try #require(await transport.acquireNewSessionRouteLease())
@@ -1061,6 +1208,30 @@ struct IOSGatewayChatTransportTests {
             throw error
         }
         await gateway.disconnect()
+    }
+
+    @Test func `only a confirmed complete run avoids the second history read`() throws {
+        func needsRead(_ fields: [String: Any]) throws -> Bool {
+            var page = fields
+            page["sessionKey"] = "main"
+            page["inFlightRun"] = ["runId": "run", "text": "Working"]
+            let payload = try JSONDecoder().decode(
+                OpenClawChatHistoryPayload.self,
+                from: JSONSerialization.data(withJSONObject: page))
+            return IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(payload)
+        }
+        let complete: [String: Any] = ["hasMore": false, "deltaCursor": "tip", "inFlightRunUnclipped": true]
+        #expect(try !needsRead(complete))
+        #expect(try needsRead(["hasMore": false, "deltaCursor": "tip"]))
+        #expect(try needsRead(["hasMore": false, "inFlightRunUnclipped": true]))
+        let partial: [String: Any] = [
+            "hasMore": true, "olderCursor": "older", "windowReset": true, "inFlightRunUnclipped": false,
+        ]
+        for (key, value) in partial {
+            var page = complete
+            page[key] = value
+            #expect(try needsRead(page))
+        }
     }
 
     @Test func `history compatibility rejects only the old unsupported input run field`() {
@@ -1445,772 +1616,6 @@ struct IOSGatewayChatTransportTests {
             #expect(request.params["parentSessionKey"]?.value as? String == "agent:builder:main")
             #expect(request.params["worktree"]?.value as? Bool == true)
             #expect(request.params["worktreeBaseRef"]?.value as? String == "origin/release")
-        }
-    }
-
-    @Test func `draft project creation sends the selected project and checkout without a group or path`() async throws {
-        try await self.withSessionTransport { transport, recorder in
-            try await transport.createDraftProjectSession(
-                key: "agent:reviewer:ios-draft",
-                agentID: "reviewer",
-                projectID: "sample-studio",
-                worktree: true)
-
-            let requests = await recorder.all()
-            let request = try #require(requests.first)
-            #expect(requests.count == 1)
-            #expect(request.method == "sessions.create")
-            #expect(request.params["key"]?.value as? String == "agent:reviewer:ios-draft")
-            #expect(request.params["agentId"]?.value as? String == "reviewer")
-            #expect(request.params["projectId"]?.value as? String == "sample-studio")
-            #expect(request.params["worktree"]?.value as? Bool == true)
-            #expect(request.params["category"] == nil)
-            #expect(request.params["cwd"] == nil)
-        }
-    }
-
-    @Test @MainActor
-    func `unavailable project creation never sends the draft in the agent workspace`() async throws {
-        let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
-        try #require(model.startNewChatDraft())
-        await model.bootstrapTask?.value
-        model.selectNewChatDraftProject(
-            OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
-            for: model.sessionKey)
-        model.input = "Keep this in the selected project"
-
-        let send = try #require(model.send())
-        await send.value
-
-        #expect(model.isNewChatDraft)
-        #expect(model.input == "Keep this in the selected project")
-        #expect(model.errorText?.contains("Couldn’t start a chat in this project.") == true)
-        #expect(model.errorText?.contains("Choose another project, or try again.") == true)
-        #expect(model.messages.allSatisfy { $0.role != "user" })
-    }
-
-    @Test(arguments: [true, false]) @MainActor
-    func `typed first send creates the selected project before chat send`(worktree: Bool) async throws {
-        try await self.withSessionTransport(healthOK: true) { transport, recorder in
-            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
-            defer { model.detachTransport() }
-            try #require(model.startNewChatDraft())
-            await model.bootstrapTask?.value
-            model.selectNewChatDraftProject(
-                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: worktree),
-                for: model.sessionKey)
-            let draftKey = model.sessionKey
-            #expect(OpenClawChatViewModel.isProjectDraftKey(draftKey))
-            model.input = "Start in the selected project"
-
-            let send = try #require(model.send())
-            await send.value
-
-            let requests = await recorder.all()
-            let create = try #require(requests.first { $0.method == "sessions.create" })
-            let sent = try #require(requests.first { $0.method == "chat.send" })
-            #expect(create.params["key"]?.value as? String == draftKey)
-            #expect(create.params["projectId"]?.value as? String == "sample-studio")
-            #expect(create.params["worktree"]?.value as? Bool == worktree)
-            #expect(sent.params["sessionKey"]?.value as? String == draftKey)
-            let createIndex = try #require(requests.firstIndex { $0.method == "sessions.create" })
-            let sendIndex = try #require(requests.firstIndex { $0.method == "chat.send" })
-            #expect(createIndex < sendIndex)
-        }
-    }
-
-    @Test @MainActor
-    func `changing the selection after a failed creation attempt moves the draft to a fresh unbound key`() async throws {
-        try await self.withSessionTransport(healthOK: true, rejectFirstProjectCreate: true) { transport, recorder in
-            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
-            defer { model.detachTransport() }
-            try #require(model.startNewChatDraft())
-            await model.bootstrapTask?.value
-            model.selectNewChatDraftProject(
-                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
-                for: model.sessionKey)
-            let draftKey = model.sessionKey
-            #expect(OpenClawChatViewModel.isProjectDraftKey(draftKey))
-            model.input = "Keep this in the selected project"
-
-            let send = try #require(model.send())
-            await send.value
-
-            #expect(model.isNewChatDraft)
-            #expect(model.input == "Keep this in the selected project")
-            #expect(model.errorText?.contains("Choose another project, or try again.") == true)
-
-            model.selectNewChatDraftProject(nil, for: model.sessionKey)
-            #expect(model.sessionKey != draftKey)
-            #expect(model.newChatDraftProject == nil)
-            #expect(model.input == "Keep this in the selected project")
-            #expect(model.isNewChatDraft)
-
-            let retry = try #require(model.send())
-            await retry.value
-
-            let requests = await recorder.all()
-            let sends = requests.filter { $0.method == "chat.send" }
-            #expect(sends.count == 1)
-            #expect(sends.first?.params["sessionKey"]?.value as? String == model.sessionKey)
-            #expect(requests.allSatisfy {
-                $0.method != "sessions.create" || $0.params["key"]?.value as? String != model.sessionKey
-            })
-            model.switchSession(to: draftKey)
-            #expect(model.input.isEmpty)
-        }
-    }
-
-    @Test @MainActor
-    func `an ordinary iOS draft reopens offline and queues on its original key`() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let databases = try OpenClawClientDatabases(directoryURL: directory)
-        defer { try? databases.close() }
-        let store = databases.store(gatewayID: "ordinary-ios-draft")
-        let key = "agent:reviewer:ios-\(UUID().uuidString.lowercased())"
-        let text = "Reply offline"
-        let data = Data("saved attachment".utf8)
-        try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
-        try #require(await store.insertComposerDraftAttachment(
-            key: key,
-            attachment: .init(type: "file", mimeType: "application/pdf", fileName: "notes.pdf", data: data),
-            revision: 1) == .inserted(position: 0))
-        try await self.withSessionTransport { transport, _ in
-            await transport.gateway.disconnect()
-            let model = OpenClawChatViewModel(
-                sessionKey: key,
-                transport: transport,
-                sessionRoutingContract: "per-sender|main|system",
-                outbox: store)
-            defer { model.detachTransport() }
-            model.load()
-            await model.bootstrapTask?.value
-            await model.composerDraftSync.load?.value
-            try #require(model.input == text)
-            try #require(model.attachments.map(\.data) == [data])
-            #expect(!model.requiresNewChatDestination)
-            let send = try #require(model.send())
-            await send.value
-            let commands = await store.loadCommands()
-            try #require(commands.count == 1)
-            #expect(commands[0].status == .queued)
-            #expect(commands[0].deliverySessionKey == key)
-            #expect(commands[0].text == text)
-            #expect(commands[0].attachments.map(\.data) == [data])
-        }
-    }
-
-    @Test @MainActor
-    func `clearing an unapplied project offline queues the first message with its attachment`() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let databases = try OpenClawClientDatabases(directoryURL: directory)
-        defer { try? databases.close() }
-        let store = databases.store(gatewayID: "draft-project-offline")
-        let contract = "per-sender|main|system"
-        try await self.withSessionTransport(healthOK: true) { transport, recorder in
-            let model = OpenClawChatViewModel(
-                sessionKey: "agent:reviewer:sample",
-                transport: transport,
-                sessionRoutingContract: contract,
-                outbox: store)
-            defer { model.detachTransport() }
-            try #require(model.startNewChatDraft())
-            await model.bootstrapTask?.value
-            await model.composerDraftSync.load?.value
-            let key = model.sessionKey
-            let text = "Save this for later"
-            let data = Data("offline notes".utf8)
-            model.input = text
-            model.attachments = [OpenClawPendingAttachment(
-                url: nil, data: data, fileName: "notes.pdf", mimeType: "application/pdf", preview: nil)]
-            await model.persistComposerDraft()
-            model.selectNewChatDraftProject(
-                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
-                for: key)
-            await model.composerDraftWrites?.value
-            await model.bootstrapTask?.value
-            let projectKey = model.sessionKey
-            try #require(projectKey.hasPrefix("agent:reviewer:ios-project-"))
-            try #require(model.newChatDraftProject?.id == "sample-studio")
-            await transport.gateway.disconnect()
-            try #require(model.healthOK)
-            try self.expectOfflineWorkspaceAction(for: model)
-            model.selectNewChatDraftProject(nil, for: projectKey)
-            await model.composerDraftWrites?.value
-            await model.bootstrapTask?.value
-            let workspaceKey = model.sessionKey
-            try #require(workspaceKey != projectKey)
-            #expect(!workspaceKey.contains("ios-project-"))
-            #expect(model.newChatDraftProject == nil)
-            let send = try #require(model.send())
-            await send.value
-            let commands = await store.loadCommands()
-            try #require(commands.count == 1)
-            #expect(commands[0].status == .queued)
-            #expect(commands[0].deliverySessionKey == workspaceKey)
-            #expect(commands[0].routingContract == contract)
-            #expect(commands[0].text == text)
-            #expect(commands[0].attachments.map(\.data) == [data])
-            #expect(await recorder.all().allSatisfy { $0.method != "sessions.create" && $0.method != "chat.send" })
-        }
-    }
-
-    @MainActor
-    private func expectOfflineWorkspaceAction(for model: OpenClawChatViewModel) throws {
-        let appModel = NodeAppModel()
-        try #require(!appModel.isOperatorGatewayConnected)
-        let picker = ChatDraftProjectPicker(viewModel: model, agentID: "reviewer")
-            .environment(appModel)
-        let host = UIHostingController(rootView: picker)
-        #expect(host.sizeThatFits(in: CGSize(width: 402, height: 400)).height >= 44)
-    }
-
-    @Test(.testWaitLimit, arguments: [false, true]) @MainActor
-    func `a restored PNG must fit before worktree creation`(fits: Bool) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let databases = try OpenClawClientDatabases(directoryURL: directory)
-        defer { try? databases.close() }
-        let gatewayID = "project-budget"
-        let store = databases.store(gatewayID: gatewayID)
-        let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
-        let text = "Keep the PNG"
-        let data = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { context in
-            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-        }
-        try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
-        try #require(await store.insertComposerDraftAttachment(
-            key: key,
-            attachment: .init(type: "image", mimeType: "image/png", fileName: "draft.png", data: data),
-            revision: 1) == .inserted(position: 0))
-        let limit = fits ? data.count : data.count - 1
-        try await self.withSessionTransport(
-            gatewayID: gatewayID, maxAttachmentBytes: limit, healthOK: true, emptyHistory: true)
-        { session, recorder in
-            let transport = IOSGatewayChatTransport(
-                gateway: session.gateway, globalAgentId: "reviewer", outboxGatewayID: gatewayID)
-            try #require(await transport.attachmentLimits()?.maxBytes == limit)
-            let model = OpenClawChatViewModel(sessionKey: key, transport: transport, outbox: store)
-            defer { model.detachTransport() }
-            model.load()
-            await model.bootstrapTask?.value
-            await model.composerDraftSync.load?.value
-            let project = OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true)
-            model.selectNewChatDraftProject(project, for: key)
-            await model.composerDraftWrites?.value
-            await model.bootstrapTask?.value
-            try #require(model.newChatDraftProject == project && model.attachments.map(\.data) == [data])
-            let send = try #require(model.send())
-            await send.value
-            let calls = await recorder.all().filter { $0.method == "sessions.create" || $0.method == "chat.send" }
-            if fits {
-                #expect(calls.map(\.method) == ["sessions.create", "chat.send"])
-                #expect(calls.first?.params["worktree"]?.value as? Bool == true)
-            } else {
-                #expect(calls.isEmpty)
-                #expect(model.errorText?.contains("draft.png") == true)
-                #expect(model.canSelectNewChatDraftProject)
-                #expect(model.input == text)
-                #expect(model.attachments.map(\.data) == [data])
-            }
-        }
-    }
-
-    @Test(.testWaitLimit) @MainActor
-    func `destination changes wait for saved text and attachments after bootstrap`() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let databases = try OpenClawClientDatabases(directoryURL: directory)
-        defer { try? databases.close() }
-        let store = databases.store(gatewayID: "project-draft-read")
-        let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
-        let text = "Save both"
-        let data = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { context in
-            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-        }
-        try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
-        try #require(await store.insertComposerDraftAttachment(
-            key: key,
-            attachment: .init(type: "image", mimeType: "image/png", fileName: "draft.png", data: data),
-            revision: 1) == .inserted(position: 0))
-        let release = AsyncTestGate()
-        defer { release.open() }
-        databases.composerDraftWrites.append { await release.wait() }
-        try await self.withSessionTransport { transport, _ in
-            await transport.gateway.disconnect()
-            let model = OpenClawChatViewModel(sessionKey: key, transport: transport, outbox: store)
-            defer { model.detachTransport() }
-            model.load()
-            await model.bootstrapTask?.value
-            try #require(!model.isLoading && model.composerDraftKey == nil)
-            #expect(!model.canSelectNewChatDraftProject)
-            model.selectNewChatDraftProject(nil, for: key)
-            release.open()
-            try #require(model.sessionKey == key)
-            await model.composerDraftSync.load?.value
-            try #require(model.canSelectNewChatDraftProject)
-            model.selectNewChatDraftProject(nil, for: key)
-            await model.composerDraftWrites?.value
-            try #require(model.sessionKey != key)
-            let moved = try #require(await store.loadComposerDraft(key: model.sessionKey))
-            #expect(moved.text == text)
-            #expect(moved.attachments.map(\.attachment.data) == [data])
-            #expect(await store.loadComposerDraft(key: key)?.attachments.isEmpty == true)
-        }
-    }
-
-    enum WatchDestination: CaseIterable {
-        case ordinary, pending, settingsOnly, unavailable, bound, offline, changedKey
-    }
-
-    @Test(.testWaitLimit, arguments: WatchDestination.allCases) @MainActor
-    func `Watch refresh only issues a project target after binding`(destination: WatchDestination) async throws {
-        let watch = MockWatchMessagingService()
-        let app = NodeAppModel(watchMessagingService: watch)
-        let id = "watch-project-\(UUID().uuidString)"
-        let prefix = destination == .ordinary ? "ios" : "ios-project"
-        let key = "agent:reviewer:\(prefix)-\(UUID().uuidString.lowercased())"
-        let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
-        defer {
-            app.focusChatSession(nil)
-            app.disconnectGateway()
-            try? databases.removeGatewayData(gatewayID: id)
-            try? databases.close()
-        }
-        let identity = try #require(OpenClawChatSessionRoutingIdentity(
-            scope: "per-sender", mainSessionKey: "main", defaultAgentID: "system"))
-        let cache = databases.store(gatewayID: id)
-        await cache.storeSessionRoutingIdentity(identity)
-        await cache.retire()
-        configureMockApprovalRoute(app, stableID: id)
-        app.focusChatSession(key)
-        try await self.withSessionTransport(
-            gateway: app.operatorSession,
-            gatewayID: id,
-            advertiseRoutingContract: true,
-            emptyHistory: destination == .pending,
-            descriptorUnavailable: destination == .unavailable,
-            settingsOnly: destination == .settingsOnly)
-        { _, recorder in
-            let disconnect = destination == .offline || destination == .changedKey
-            if disconnect {
-                app.apply(.connected(GatewaySessionInfo()), to: .node, route: nil)
-                app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
-            } else {
-                watch.emitAppSnapshotRequest(WatchAppSnapshotRequestEvent(
-                    requestId: "refresh", sentAtMs: 123, transport: "sendMessage"))
-            }
-            try await TestWait.observed("focused Watch chat") { watch.lastSentAppSnapshot?.sessionKey == key }
-            var snapshot = try #require(watch.lastSentAppSnapshot)
-            if disconnect {
-                let confirmed = try #require(snapshot.chatDeliveryContext)
-                try #require(snapshot.gatewayConnected)
-                await app.operatorSession.disconnect()
-                if destination == .changedKey {
-                    app.focusChatSession("agent:reviewer:ios-project-\(UUID().uuidString.lowercased())")
-                }
-                app.invalidateOperatorTalkRoute()
-                try await TestWait.observed("Watch offline snapshot") {
-                    watch.lastSentAppSnapshot?.gatewayConnected == false
-                }
-                snapshot = try #require(watch.lastSentAppSnapshot)
-                if destination == .offline {
-                    try #require(snapshot.chatDeliveryContext == confirmed)
-                } else {
-                    #expect(snapshot.sessionKey != key)
-                }
-            }
-            let requests = await recorder.all()
-            #expect(!requests.contains { $0.method == "sessions.create" || $0.method == "chat.send" })
-            guard destination == .ordinary || destination == .bound || destination == .offline else {
-                #expect(snapshot.chatDeliveryContext == nil)
-                return
-            }
-            if destination == .ordinary {
-                #expect(!requests.contains { $0.method == "sessions.describe" })
-            }
-            let context = try #require(snapshot.chatDeliveryContext)
-            let command = OpenClawWatchChatDeliveryCommand(
-                context: context, commandId: UUID().uuidString, submittedAtMs: WatchMessagingPayloadCodec.nowMs(),
-                body: .chat(text: "From Watch"))
-            let coordinator = try await WatchReplyCoordinator(
-                journal: app.watchMessageJournal(), gateway: app.operatorSession, messaging: watch,
-                reportStorageWarning: { message in #expect(message == nil) })
-            let entry = try await coordinator.admit(command)
-            var delivery = recorder
-            if disconnect {
-                #expect(entry.phase == .queued)
-                #expect(await recorder.all().allSatisfy { $0.method != "chat.send" })
-                try await self.withSessionTransport(
-                    gateway: app.operatorSession, gatewayID: id, advertiseRoutingContract: true)
-                { _, restored in
-                    delivery = restored
-                    await coordinator.resume(gatewayStableID: id)
-                    await restored.chatSent.wait()
-                }
-            } else {
-                await recorder.chatSent.wait()
-            }
-            await coordinator.stopAndWait()
-            let sends = await delivery.all().filter { $0.method == "chat.send" }
-            #expect(sends.count == 1)
-            #expect(sends.first?.params["sessionKey"]?.value as? String == key)
-            #expect(sends.first?.params["idempotencyKey"]?.value as? String == command.commandId)
-        }
-    }
-
-    @Test(.testWaitLimit, arguments: [false, true]) @MainActor
-    func `restored settings and offscreen Talk require a real project binding`(bound: Bool) async throws {
-        let manager = TalkModeManager(allowSimulatorCapture: true)
-        let app = NodeAppModel(talkMode: manager)
-        defer { manager.stop() }
-        let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
-        try await self.withSessionTransport(
-            gateway: app.operatorSession,
-            healthOK: true,
-            settingsOnly: !bound,
-            modelCatalog: {
-                #"{"models":[{"id":"other","name":"Other","provider":"fixture"}]}"#
-            }) { transport, recorder in
-                let model = OpenClawChatViewModel(sessionKey: key, transport: transport)
-                defer { model.detachTransport() }
-                model.load()
-                await model.bootstrapTask?.value
-                await model.loadComposerCapabilities(force: true)
-                #expect(model.requiresNewChatDestination == !bound)
-                #expect(model.composerModelMutationAvailable == bound)
-                if bound {
-                    #expect(model.composerDraftSettingsLockReason == nil)
-                } else {
-                    let reason = String(localized: "Choose a destination to change chat settings.")
-                    #expect(model.composerDraftSettingsLockReason == reason)
-                    #expect(model.composerPhoneEffortLockReason == reason)
-                }
-                model.selectModel("fixture/other")
-                await model.waitForPendingSessionSettings(for: model.currentModelPatchTarget())
-                let patches = await recorder.all().filter { $0.method == "sessions.patch" }
-                #expect(patches.count == (bound ? 1 : 0))
-                try #require(app.chatPresentation.viewModel?.sessionKey != key)
-                let prepare = try #require(manager.newChatDraftProjectPreparation)
-                app.synchronizeTalkSessionKey(key)
-                #expect(await prepare(key) == bound)
-                #expect(app.chatPresentation.viewModel?.sessionKey != key)
-                #expect(await recorder.all().allSatisfy { $0.method != "sessions.create" && $0.method != "chat.send" })
-            }
-    }
-
-    enum RestoredDestination: CaseIterable {
-        case project, emptyProject, workspace, existingChat, emptyExistingChat, boundWithoutHistory,
-             missingWithoutHistory, unresolved
-    }
-
-    @Test(arguments: RestoredDestination.allCases) @MainActor
-    func `restored local prompts need a destination only before the first binding`(
-        destination: RestoredDestination) async throws
-    {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let databases = try OpenClawClientDatabases(directoryURL: directory)
-        defer { try? databases.close() }
-        let store = databases.store(gatewayID: "draft-reopen")
-        let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
-        let text = "Unsent project draft"
-        let startsEmpty = [.emptyProject, .emptyExistingChat].contains(destination)
-        if !startsEmpty {
-            try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
-        }
-        try await self.withSessionTransport(
-            healthOK: true,
-            emptyHistory: [.workspace, .project, .emptyProject, .missingWithoutHistory].contains(destination),
-            historyUnavailable: [.boundWithoutHistory, .missingWithoutHistory, .unresolved].contains(destination),
-            descriptorUnavailable: destination == .unresolved)
-        { transport, recorder in
-            let model = OpenClawChatViewModel(sessionKey: key, transport: transport, outbox: store)
-            defer { model.detachTransport() }
-            model.load()
-            await model.bootstrapTask?.value
-            await model.composerDraftSync.load?.value
-            if startsEmpty {
-                #expect(model.input.isEmpty)
-                #expect(model.requiresNewChatDestination == (destination == .emptyProject))
-                if destination == .emptyProject {
-                    #expect(await !model.prepareNewChatDraftProjectForTurn(focusedSessionKey: key))
-                }
-                model.input = text
-                await model.persistComposerDraft()
-            }
-            try #require(model.input == text)
-            let choosesProject = [.project, .emptyProject].contains(destination)
-            if [.existingChat, .emptyExistingChat, .boundWithoutHistory].contains(destination) {
-                #expect(!model.isNewChatDraft)
-                model.selectNewChatDraftProject(nil, for: key)
-                await model.composerDraftWrites?.value
-                #expect(model.sessionKey == key)
-                #expect(model.input == text)
-            } else {
-                if destination == .unresolved {
-                    model.load()
-                    await model.bootstrapTask?.value
-                    #expect(model.sessionKey == key)
-                    #expect(model.input == text)
-                }
-                #expect(model.canSelectNewChatDraftProject)
-                #expect(model.restoredDraftBindingUnknown == (destination == .unresolved))
-                if destination == .workspace {
-                    try self.expectOfflineWorkspaceAction(for: model)
-                }
-                #expect(!model.canChangeNewChatDraftAgent)
-                try #require(!model.startNewChatDraft(agentID: "other"))
-                #expect(model.sessionKey == key)
-                #expect(!model.canSend)
-                #expect(await !model.prepareNewChatDraftProjectForTurn(focusedSessionKey: key))
-                await model.send()?.value
-                #expect(model.input == text)
-                let blocked = await recorder.all()
-                try #require(!blocked.contains { $0.method == "chat.send" || $0.method == "sessions.create" })
-                let project = OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true)
-                model.selectNewChatDraftProject(choosesProject ? project : nil, for: key)
-                await model.composerDraftWrites?.value
-                await model.bootstrapTask?.value
-                #expect(model.canChangeNewChatDraftAgent == !choosesProject)
-                #expect(model.sessionKey != key)
-                #expect(model.input == text)
-            }
-            let send = try #require(model.send())
-            await send.value
-            await model.outboxFlushTask?.value
-            let calls = await recorder.all().filter { $0.method == "sessions.create" || $0.method == "chat.send" }
-            #expect(calls.map(\.method) == (choosesProject ? ["sessions.create", "chat.send"] : ["chat.send"]))
-            #expect(calls.last?.params["sessionKey"]?.value as? String == model.sessionKey)
-            if choosesProject {
-                #expect(calls.first?.params["worktree"]?.value as? Bool == true)
-                #expect(calls.first?.params["projectId"]?.value as? String == "sample-studio")
-            }
-        }
-    }
-
-    enum ProjectDraftMove: CaseIterable {
-        case direct, retry, editDuringMove
-    }
-
-    @Test(arguments: ProjectDraftMove.allCases) @MainActor
-    func `moving a failed project draft preserves one attachment owner`(scenario: ProjectDraftMove) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let databases = try OpenClawClientDatabases(directoryURL: directory)
-        defer { try? databases.close() }
-        let store = databases.store(gatewayID: "draft-move-attachment")
-        try await self.withSessionTransport(healthOK: true, rejectFirstProjectCreate: true) { transport, _ in
-            let model = OpenClawChatViewModel(
-                sessionKey: "agent:reviewer:sample", transport: transport, outbox: store)
-            defer { model.detachTransport() }
-            try #require(model.startNewChatDraft())
-            await model.bootstrapTask?.value
-            await model.composerDraftSync.load?.value
-            let workspace = try #require(model.composerDraftKey)
-            let data = Data("notes".utf8)
-            let appendix = Data("appendix".utf8)
-            let ordered = [data, appendix]
-            model.attachments = [
-                OpenClawPendingAttachment(
-                    url: nil, data: data, fileName: "notes.pdf", mimeType: "application/pdf", preview: nil),
-                OpenClawPendingAttachment(
-                    url: nil, data: appendix, fileName: "appendix.pdf", mimeType: "application/pdf", preview: nil),
-            ]
-            model.input = "Keep this with its attachment"
-            await model.persistComposerDraft()
-            let original = try #require(await store.loadComposerDraft(key: workspace))
-            try #require(original.attachments.map(\.attachment.data) == ordered)
-            let unrelatedKey = "agent:reviewer:unrelated"
-            try #require(await store.saveComposerDraftText(key: unrelatedKey, text: "Other draft", revision: 1))
-            let unrelated = try #require(await store.loadComposerDraft(key: unrelatedKey))
-            model.selectNewChatDraftProject(
-                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
-                for: model.sessionKey)
-            await model.composerDraftWrites?.value
-            await model.bootstrapTask?.value
-            let source = try #require(model.composerDraftKey)
-            try #require(source != workspace)
-            #expect(await store.loadComposerDraft(key: workspace)?.attachments.isEmpty == true)
-            #expect(await store.loadComposerDraft(key: source) == original)
-            #expect(model.composerDraftStorage.key == source)
-
-            let send = try #require(model.send())
-            await send.value
-            try #require(model.errorText?.contains("Choose another project, or try again.") == true)
-            if scenario == .retry {
-                let key = model.sessionKey
-                try await databases.stateQueue.write { db in
-                    try db.execute(sql: """
-                    CREATE TEMP TRIGGER block_draft_move BEFORE DELETE ON main.composer_drafts
-                    BEGIN SELECT RAISE(ABORT, 'draft move failed'); END
-                    """)
-                }
-                model.selectNewChatDraftProject(nil, for: key)
-                await model.composerDraftWrites?.value
-                try await databases.stateQueue.write { db in
-                    try db.execute(sql: "DROP TRIGGER temp.block_draft_move")
-                }
-                #expect(model.sessionKey == key)
-                #expect(model.errorText?.contains("Choose the project again") == true)
-                #expect(model.newChatDraftProject?.id == "sample-studio")
-                #expect(model.canSelectNewChatDraftProject)
-                #expect(model.input == "Keep this with its attachment")
-                #expect(model.attachments.map(\.data) == ordered)
-                let retained = try #require(await store.loadComposerDraft(key: source))
-                #expect(retained.text == model.input)
-                #expect(retained.attachments.map(\.attachment.data) == ordered)
-                let count = try await databases.stateQueue.read { db in
-                    try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM composer_drafts")
-                }
-                try #require(count == 2)
-            }
-            model.selectNewChatDraftProject(nil, for: model.sessionKey)
-            #expect(model.sessionKey == source)
-            #expect(model.attachments.map(\.data) == ordered)
-            let replacement = Data("replacement".utf8)
-            let expected = scenario == .editDuringMove ? [data, replacement] : ordered
-            if scenario == .editDuringMove {
-                try model.removeAttachment(#require(model.attachments.last?.id))
-                model.attachments.append(OpenClawPendingAttachment(
-                    url: nil, data: replacement, fileName: "edited.pdf", mimeType: "application/pdf", preview: nil))
-            }
-            await model.composerDraftWrites?.value
-            await store.flushComposerDraftWrites()
-
-            let destination = try #require(model.composerDraftKey)
-            #expect(destination != source)
-            #expect(model.sessionKey == destination)
-            #expect(model.composerDraftStorage.key == destination)
-            #expect(model.newChatDraftProject == nil)
-            #expect(model.attachments.map(\.data) == expected)
-            #expect(model.input == "Keep this with its attachment")
-            let freshDraft = try #require(await store.loadComposerDraft(key: destination))
-            #expect(freshDraft.text == model.input)
-            #expect(freshDraft.attachments.map(\.attachment.data) == expected)
-            let previous = try #require(await store.loadComposerDraft(key: source))
-            #expect(previous.attachments.isEmpty)
-            #expect(previous.text.isEmpty)
-            #expect(await store.loadComposerDraft(key: unrelatedKey) == unrelated)
-        }
-    }
-
-    @Test @MainActor
-    func `retrying the same selection after a failed creation attempt keeps the draft key`() async throws {
-        try await self.withSessionTransport(healthOK: true, rejectFirstProjectCreate: true) {
-            transport, recorder in
-            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
-            defer { model.detachTransport() }
-            try #require(model.startNewChatDraft())
-            await model.bootstrapTask?.value
-            let project = OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true)
-            model.selectNewChatDraftProject(project, for: model.sessionKey)
-            let draftKey = model.sessionKey
-            model.input = "Retry in the selected project"
-
-            let first = try #require(model.send())
-            await first.value
-            #expect(model.errorText?.contains("Choose another project, or try again.") == true)
-
-            model.selectNewChatDraftProject(project, for: model.sessionKey)
-            #expect(model.sessionKey == draftKey)
-            #expect(model.input == "Retry in the selected project")
-
-            let retry = try #require(model.send())
-            await retry.value
-
-            #expect(model.sessionKey == draftKey)
-            let requests = await recorder.all()
-            let creates = requests.filter { $0.method == "sessions.create" }
-            #expect(creates.count == 2)
-            #expect(creates.allSatisfy { $0.params["key"]?.value as? String == draftKey })
-            let sent = try #require(requests.last { $0.method == "chat.send" })
-            #expect(sent.params["sessionKey"]?.value as? String == draftKey)
-        }
-    }
-
-    enum ProjectCarryStorage: CaseIterable { case storedDraft, memoryOnly }
-
-    @Test(arguments: ProjectCarryStorage.allCases) @MainActor
-    func `changing the project carries the excerpt and picked mentions`(storage: ProjectCarryStorage) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let databases = try OpenClawClientDatabases(directoryURL: directory)
-        defer { try? databases.close() }
-        let gatewayID = "draft-project-carry"
-        let store = databases.store(gatewayID: gatewayID)
-        try await self.withSessionTransport(gatewayID: gatewayID, healthOK: true) { session, recorder in
-            // Production pairs the view model's outbox with a transport carrying the
-            // same gateway ID (IOSChatViewModelOwner.sync); mirror that wiring here.
-            let transport = IOSGatewayChatTransport(
-                gateway: session.gateway, globalAgentId: "reviewer", outboxGatewayID: gatewayID)
-            let model = OpenClawChatViewModel(
-                sessionKey: "agent:reviewer:sample",
-                transport: transport,
-                outbox: storage == .storedDraft ? store : nil)
-            defer { model.detachTransport() }
-            try #require(model.startNewChatDraft())
-            await model.bootstrapTask?.value
-            if storage == .storedDraft { await model.composerDraftSync.load?.value }
-            let first = Data("first notes".utf8)
-            let second = Data("second notes".utf8)
-            model.sessionPresence.routeID = UUID()
-            model.sessionPresence.hasMultiplePeople = true
-            model.input = "Follow-up @Sam"
-            if storage == .storedDraft {
-                model.attachments = [
-                    OpenClawPendingAttachment(
-                        url: nil, data: first, fileName: "one.pdf", mimeType: "application/pdf", preview: nil),
-                    OpenClawPendingAttachment(
-                        url: nil, data: second, fileName: "two.pdf", mimeType: "application/pdf", preview: nil),
-                ]
-            }
-            model.pickMention(OpenClawChatMentionCandidate(profileId: "sam-profile", displayName: "Sam"))
-            await model.persistComposerDraft()
-            let excerpt = OpenClawChatReplyTarget(
-                messageID: UUID(), excerpt: "quoted line", senderLabel: "Sam")
-            model.replyTarget = excerpt
-            let picks = model.composerMentionPicks
-            #expect(picks == [ChatMentionPick(profileID: "sam-profile", name: "Sam", start: 10)])
-            let source = model.sessionKey
-            model.selectNewChatDraftProject(
-                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
-                for: source)
-            await model.composerDraftWrites?.value
-            await model.bootstrapTask?.value
-            let projectKey = model.sessionKey
-            try #require(OpenClawChatViewModel.isProjectDraftKey(projectKey))
-            #expect(model.input == "Follow-up @Sam ")
-            #expect(model.replyTarget == excerpt)
-            #expect(model.composerMentionPicks == picks)
-            if storage == .storedDraft {
-                #expect(model.attachments.map(\.data) == [first, second])
-                let moved = try #require(await store.loadComposerDraft(key: projectKey))
-                #expect(moved.text == model.input)
-                #expect(moved.attachments.map(\.attachment.data) == [first, second])
-                let previous = try #require(await store.loadComposerDraft(key: source))
-                #expect(previous.text.isEmpty)
-                #expect(previous.attachments.isEmpty)
-            }
-            let send = try #require(model.send())
-            await send.value
-            await model.outboxFlushTask?.value
-            let calls = await recorder
-                .all()
-                .filter { $0.method == "sessions.create" || $0.method == "chat.send" }
-            #expect(calls.map(\.method) == ["sessions.create", "chat.send"])
-            let sent = try #require(calls.last)
-            #expect(sent.params["sessionKey"]?.value as? String == projectKey)
-            let message = try #require(sent.params["message"]?.value as? String)
-            #expect(message.contains("quoted line"))
-            let mentions = sent.params["mentions"]?.value as? [AnyCodable]
-            #expect(mentions?.count == 1)
-            let mentionFields = mentions?.first?.value as? [String: AnyCodable]
-            let mention = try #require(mentionFields)
-            #expect(mention["profileId"]?.value as? String == "sam-profile")
         }
     }
 
@@ -2604,6 +2009,54 @@ struct IOSGatewayChatTransportTests {
             stateversion: nil)
         let mapped = OpenClawChatGatewayPayloadCodec.event(from: frame)
         #expect(mapped == nil)
+    }
+
+    @Test(arguments: [(rows: 5, hasMore: true, reads: 1), (2, true, 2), (2, false, 1)])
+    func `the Watch preview loads the whole page only when the latest messages have too few rows`(
+        rows: Int, hasMore: Bool, reads: Int) async throws
+    {
+        let limits = Mutex([Int?]())
+        let gateway = GatewayNodeSession()
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: Data()
+                }
+                let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                guard frame["method"] as? String == "chat.history" else { return }
+                let limit = (frame["params"] as? [String: Any])?["limit"] as? Int
+                limits.withLock { $0.append(limit) }
+                let messages = (0..<(limit == nil ? 5 : rows)).map { index in
+                    ["role": "assistant", "timestamp": index, "content": [["type": "text", "text": "Row \(index)"]]]
+                        as [String: Any]
+                }
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "res", "id": #require(frame["id"] as? String), "ok": true,
+                    "payload": ["sessionKey": "agent:main:main", "messages": messages, "hasMore": hasMore],
+                ])))
+            }, receiveHook: { socket, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect"))
+            })
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        try await gateway.connect(
+            url: #require(URL(string: "ws://watch-preview-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: session),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        let items = try await IOSGatewayChatTransport(gateway: gateway, globalAgentId: "main")
+            .watchPreview(sessionKey: "agent:main:main")
+        await gateway.disconnect()
+        #expect(items.count == (reads == 2 ? 5 : rows))
+        #expect(limits.withLock { $0 } == Array([40, nil].prefix(reads)))
     }
 }
 

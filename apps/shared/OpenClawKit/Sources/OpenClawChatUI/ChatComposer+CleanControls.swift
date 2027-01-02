@@ -220,8 +220,7 @@ extension OpenClawChatComposer {
 
     @ViewBuilder
     private var cleanPhoneModelControls: some View {
-        // The cold catalog reveals the name and its options together; a cached choice is ready now.
-        if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
+        if self.viewModel.showsPhoneModelChip {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -490,7 +489,6 @@ extension OpenClawChatComposer {
     }
 
     private var cleanInlineModelDisabledHint: String? {
-        if let reason = self.viewModel.composerDraftSettingsLockReason { return reason }
         if self.viewModel.composerAccessRefreshing {
             return String(localized: "Loading chat settings…")
         }

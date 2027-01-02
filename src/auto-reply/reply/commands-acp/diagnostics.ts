@@ -14,7 +14,7 @@ import {
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { listSessionBindingsBySessionsAsync } from "../../../infra/outbound/session-binding-service.js";
 import { canAccess } from "../../../infra/path-existence.js";
-import { resolveBundledPluginInstallCommandHint } from "../../../plugins/bundled-sources.js";
+import { findBundledPluginSource } from "../../../plugins/bundled-sources.js";
 import { commandReply } from "../command-gates.js";
 import type { CommandHandlerResult, HandleCommandsParams } from "../commands-types.js";
 import { resolveAcpCommandBindingContext } from "./context.js";
@@ -38,19 +38,18 @@ async function resolveAcpInstallCommandHint(cfg: OpenClawConfig): Promise<string
     if (await canAccess(workspaceLocalPath)) {
       return `openclaw plugins install ${workspaceLocalPath}`;
     }
-    const bundledInstallHint = resolveBundledPluginInstallCommandHint({
-      pluginId: backendId,
+    const localPath = findBundledPluginSource({
+      lookup: { kind: "pluginId", value: backendId },
       workspaceDir,
-    });
-    if (bundledInstallHint) {
-      const localPath = bundledInstallHint.replace(/^openclaw plugins install /u, "");
+    })?.localPath;
+    if (localPath) {
       const resolvedLocalPath = path.resolve(localPath);
       const relativeToWorkspace = path.relative(workspaceDir, resolvedLocalPath);
       const belongsToWorkspace =
         relativeToWorkspace.length === 0 ||
         (!relativeToWorkspace.startsWith("..") && !path.isAbsolute(relativeToWorkspace));
       if (belongsToWorkspace && (await canAccess(resolvedLocalPath))) {
-        return bundledInstallHint;
+        return `openclaw plugins install ${localPath}`;
       }
     }
     return "openclaw plugins install acpx";
@@ -148,9 +147,6 @@ export async function handleAcpDoctorAction(
     }
     lines.push(`next: ${installHint}`);
     lines.push(`next: openclaw config set plugins.entries.${backendId}.enabled true`);
-    if (normalizedBackendId === "acpx") {
-      lines.push("next: verify acpx is installed (`acpx --help`).");
-    }
   }
   return commandReply(lines.join("\n"));
 }

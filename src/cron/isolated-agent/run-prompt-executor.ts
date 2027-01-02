@@ -49,6 +49,7 @@ import {
   resolveScheduledRunMemoryReceipt,
   resolveScheduledRunOwner,
 } from "../execution-context-registry.js";
+import { resolveCronSavedSubscription } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -344,6 +345,9 @@ export function createCronPromptExecutor(
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
         const liveAuth = resolveLiveAuth(providerOverride);
+        const savedSubscription = liveAuth
+          ? resolveCronSavedSubscription(job, providerOverride, runOptions)
+          : undefined;
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         params.beforeCandidate?.();
@@ -524,11 +528,15 @@ export function createCronPromptExecutor(
                   : storedBinding;
                 const authProfileId = allowCliAuthProfileForwarding
                   ? await resolveCliExecutionAuthProfileId({
+                      signal: cliAbortSignal,
+                      assertRefreshAdmission: assertSettlementCurrent,
+                      modelId: modelOverride,
                       cliExecutionProvider: executionProvider,
                       authProfileProvider: providerOverride,
                       config: params.cfgWithAgentDefaults,
                       agentDir: params.agentDir,
                       sessionBinding: cliSessionBinding,
+                      savedSubscription,
                       selected: liveAuth?.authProfileId
                         ? {
                             authProfileId: liveAuth.authProfileId,
@@ -603,7 +611,9 @@ export function createCronPromptExecutor(
         const { runCronEmbeddedAgent } = await cronEmbeddedRuntimeLoader.load();
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
-          ...(keepsLearning(job) ? { retryTransientErrors: false } : {}),
+          ...(keepsLearning(job)
+            ? { retryTransientErrors: false, allowRejectedStepRetry: true }
+            : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
           messageTo: params.resolvedDelivery.to,
@@ -627,6 +637,7 @@ export function createCronPromptExecutor(
           verboseLevel: params.resolvedVerboseLevel,
           runTimeoutOverrideMs: params.runTimeoutOverrideMs,
           toolsAllow: params.agentPayload?.toolsAllow,
+          savedSubscription,
           scheduledRuntimeAuthority: params.job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired:
             params.job.runtimeAuthorityRecoveryRequired === true,
@@ -689,7 +700,7 @@ export function createCronPromptExecutor(
       : undefined;
     const terminal = resolveDeferredLifecycleTerminal(
       fallbackResult.result,
-      params.lifecycle.getDeferredError(),
+      params.lifecycle,
       selectedError,
     );
     const executionError = terminal.error ?? (executionFailed ? "Agent run failed" : undefined);

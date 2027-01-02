@@ -664,6 +664,25 @@ describe("memory-core doctor dreaming migration", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "leaves host events alone behind a memory link inside the workspace",
+    async () => {
+      const shared = path.join(workspaceDir, "shared");
+      const events = path.join(shared, ".dreams", "events.jsonl");
+      await fs.rm(path.join(workspaceDir, "memory"), { recursive: true });
+      await fs.mkdir(path.dirname(events), { recursive: true });
+      await writeEvents(events, [hostEvent("inside workspace")]);
+      await fs.symlink(shared, path.join(workspaceDir, "memory"));
+
+      const result = await migrateEvents();
+
+      expect(result.changes).toEqual([]);
+      expect(result.warnings).toEqual([expect.stringContaining("The folder is a link")]);
+      expect(result.warningDisposition).toBe("recoverable");
+      await expect(fs.readFile(events, "utf8")).resolves.toContain("inside workspace");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "rejects claimed host events beneath symlinked workspace parents",
     async () => {
       const fileName = ".events.jsonl.doctor-importing";
@@ -686,7 +705,7 @@ describe("memory-core doctor dreaming migration", () => {
       expect(result.warnings[0]).toContain("memory.search.extraPaths");
       expect(result.warnings[0]).toContain("regular files and directories");
       expect(result.warnings[0]).toContain("FsSafeError: path alias escape blocked");
-      expect(result).not.toHaveProperty("warningDisposition");
+      expect(result.warningDisposition).toBe("recoverable");
       await expect(detectEvents()).resolves.toEqual({
         preview: result.warnings.map((warning) => `- ${warning}`),
       });

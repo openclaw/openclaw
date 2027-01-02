@@ -28,7 +28,7 @@ import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 
-export const CODEX_HARNESS_ID = "codex";
+const CODEX_HARNESS_ID = "codex";
 const OPENAI_RESPONSES_API = "openai-responses";
 const OPENAI_CODEX_RESPONSES_API = "openai-chatgpt-responses";
 

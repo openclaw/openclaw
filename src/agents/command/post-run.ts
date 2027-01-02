@@ -2,7 +2,11 @@ import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { recordGoalCommandSettlement } from "../../auto-reply/reply/goal-continuation.js";
-import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+  recordAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import {
@@ -15,6 +19,7 @@ import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { createAgentReplyDeliveryId } from "../../infra/outbound/agent-reply-delivery.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -33,6 +38,7 @@ import {
   persistPendingFinalDeliveryMarker,
   type PendingFinalDeliverySource,
 } from "../pending-final-delivery-marker.js";
+import { owesIdleSummaryNotes } from "../prompt-cache-idle-summary-store.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import {
   prepareSessionMaintenanceRequest,
@@ -279,9 +285,20 @@ export async function finalizeEmbeddedAgentCommand(params: {
 
     const payloads = result.payloads ?? [];
     let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
+    const deliverable = selectSourceDeliverablePayloads(payloads, params.opts);
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
       admittedSource: deliverySource,
       sourceRunId: runId,
+      deliveryId:
+        sessionKey &&
+        (params.opts.runContext?.currentInboundEventKind === "user_request" ||
+          params.opts.inputProvenance?.sourceTool === "restart")
+          ? createAgentReplyDeliveryId(
+              { agentId: sessionAgentId, sessionId: runOwnedSessionId, sessionKey, runId },
+              deliverable,
+              result,
+            )
+          : undefined,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
@@ -295,7 +312,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       storePath,
       suppressVisibleSessionEffects: params.suppressVisibleSessionEffects,
       sessionReboundDuringRun,
-      payloads: selectSourceDeliverablePayloads(payloads, params.opts),
+      payloads: deliverable,
       deliveryContext: params.currentRunDeliveryContext,
       runOwnedSessionId,
     });
@@ -343,7 +360,8 @@ export async function finalizeEmbeddedAgentCommand(params: {
       terminal.outcome.status === "ok" &&
       !resultErrorPayload &&
       !result.meta.aborted &&
-      (compactionFact?.count ?? 0) === 0 &&
+      ((compactionFact?.count ?? 0) === 0 ||
+        (sessionKey !== undefined && owesIdleSummaryNotes(sessionAgentId, sessionKey))) &&
       !params.preserveUserFacingSessionModelState &&
       params.opts.modelRun !== true &&
       params.opts.promptMode !== "none";
@@ -631,10 +649,12 @@ export async function finalizeEmbeddedAgentCommand(params: {
     maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(
       deliveryResult,
-      hasResultError || classifyAgentRunTerminalOutcome(outcome) !== "success"
+      hasResultError ||
+        classifyAgentRunTerminalOutcome(outcome) !== "success" ||
+        readAgentRunTerminalOutcome(deliveryResult) === "failed"
         ? "failed"
         : "completed",
-      terminalError ? formatErrorMessage(terminalError) : undefined,
+      terminalError ? formatErrorMessage(terminalError) : readAgentRunTerminalError(deliveryResult),
     ),
     sessionEntry,
     runOwnedSessionId,

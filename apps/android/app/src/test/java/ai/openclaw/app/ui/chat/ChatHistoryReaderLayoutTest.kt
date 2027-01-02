@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -70,14 +71,76 @@ class ChatHistoryReaderLayoutTest {
       }
     }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
-    composeRule.onNodeWithText("Load older messages").assertDoesNotExist()
+    composeRule.onNodeWithText("Load earlier messages").assertDoesNotExist()
     composeRule.runOnIdle { paging = ChatHistoryPaging(olderComplete = true) }
     composeRule.onNodeWithText("Beginning of conversation").assertIsDisplayed()
     composeRule.runOnIdle { paging = ChatHistoryPaging(hasOlder = true) }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
-    composeRule.onNodeWithText("Load older messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Load earlier messages").assertIsDisplayed()
     composeRule.runOnIdle { paging = ChatHistoryPaging() }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
+  }
+
+  @Test
+  fun coldHistoryOpensAtLatestMessageOnFirstLayout() {
+    assertFirstHistoryLayout(hasNewer = false)
+  }
+
+  @Test
+  fun coldHistoryOpensAtLatestMessagePastNewerPageControlOnFirstLayout() {
+    assertFirstHistoryLayout(hasNewer = true)
+  }
+
+  private fun assertFirstHistoryLayout(hasNewer: Boolean) {
+    var messages by mutableStateOf(emptyList<ChatMessage>())
+    var firstVisibleKey: Any? = null
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
+        val paging = ChatHistoryPaging(hasNewer = hasNewer && messages.isNotEmpty(), hasOlder = messages.isNotEmpty())
+        val reader = rememberChatReaderScrollController("gateway|agent|session", timeline, historyLoading = messages.isEmpty(), historyPaging = paging)
+        val recordFirstLayout =
+          Modifier.onPlaced {
+            if (firstVisibleKey == null) {
+              val visibleItems = reader.listState.layoutInfo.visibleItemsInfo
+              firstVisibleKey = visibleItems.first().key
+            }
+          }
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp)) {
+          if (paging.hasNewer) {
+            item(key = "history-newer") { Text("Load newer messages", Modifier.height(60.dp)) }
+          }
+          messageRows(timeline, recordFirstLayout)
+          item(key = "history-older") { ChatHistoryOlderBoundary(paging, enabled = true, showBoundary = timeline.items.isNotEmpty(), onLoad = {}) }
+        }
+      }
+    }
+    composeRule.runOnIdle { messages = (1..35).map { row(it) } }
+    composeRule.onNodeWithText("Message 35").assertIsDisplayed()
+    assertEquals("message:row-35", firstVisibleKey)
+  }
+
+  @Test
+  fun returningFromASourceLoadsThePageContainingTheForwardedMessage() {
+    var messages by mutableStateOf((11..30).map { row(it) })
+    var point by mutableStateOf<ChatReturnPoint?>(ChatReturnPoint("session", "main", "entry-6", 0))
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
+        val reader =
+          rememberChatReaderScrollController(
+            "gateway|main|session",
+            timeline,
+            historyLoading = false,
+            historyPaging = ChatHistoryPaging(hasOlder = messages.size < 30),
+            arriving = point,
+            onArrived = { point = null },
+            onLoadOlderHistory = { messages = (1..30).map { row(it) } },
+          )
+        ReaderList(reader, Modifier.height(300.dp)) { messageRows(timeline) }
+      }
+    }
+    composeRule.onNodeWithText("Message 6").assertIsDisplayed()
   }
 
   @Test
@@ -205,10 +268,10 @@ class ChatHistoryReaderLayoutTest {
     assertEquals(1, loadCalls)
     composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size) } }
     composeRule.waitForIdle()
-    composeRule.onNodeWithText("Could not load messages. Try again.").assertIsDisplayed()
-    composeRule.onNodeWithText("Load older messages").assertIsDisplayed().performClick()
-    composeRule.onNodeWithText("Loading messages…").assertIsDisplayed()
-    composeRule.onNodeWithText("Could not load messages. Try again.").assertDoesNotExist()
+    composeRule.onNodeWithText("Couldn’t load messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Try again").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Earlier messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Couldn’t load messages").assertDoesNotExist()
     assertEquals(2, loadCalls)
   }
 
@@ -351,7 +414,10 @@ class ChatHistoryReaderLayoutTest {
     }
   }
 
-  private fun LazyListScope.messageRows(timeline: ChatTimeline) {
+  private fun LazyListScope.messageRows(
+    timeline: ChatTimeline,
+    modifier: Modifier = Modifier,
+  ) {
     items(timeline.items, key = ::chatTimelineItemKey) { item ->
       ChatReaderItem(chatTimelineItemKey(item)) {
         val anchor = rememberChatReaderAnchor()
@@ -362,7 +428,7 @@ class ChatHistoryReaderLayoutTest {
             .single()
             .text
             .orEmpty(),
-          modifier = (anchor?.modifier ?: Modifier).height(60.dp),
+          modifier = modifier.then(anchor?.modifier ?: Modifier).height(60.dp),
           onTextLayout = anchor?.onTextLayout,
         )
       }

@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import OSLog
 
 private let chatSessionActionsLogger = Logger(
@@ -21,6 +22,7 @@ extension OpenClawChatViewModel {
         let errorDescription = error.localizedDescription
         chatUILogger.error("chat load failed: \(errorDescription, privacy: .public)")
         self.chatLoadFailure = nil
+        self.chatLoadRecovery = nil
         // The Gateway preserves the native domain and code when a pending read loses its socket.
         let native = error as NSError
         if (native.domain == NSPOSIXErrorDomain && native.code == Int(POSIXErrorCode.ECONNRESET.rawValue)) ||
@@ -38,6 +40,39 @@ extension OpenClawChatViewModel {
             : String(localized: "Couldn’t load this chat.")
         self.errorText = text
         self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error, catchingUp: catchingUp)
+        self.recoverChatLoad(after: error)
+    }
+
+    private func recoverChatLoad(after error: any Error) {
+        guard Self.canRecoverChatLoad(after: error) else { return }
+        let session = self.currentSessionSnapshot()
+        let id = UUID()
+        self.chatLoadRecovery = id
+        Task { [weak self, firstDelay = self.chatLoadRecoveryDelay] in
+            var delay = firstDelay
+            while true {
+                try? await Task.sleep(for: delay)
+                guard let self else { return }
+                let connected = await self.transport.hasLiveConnection() != false
+                guard self.chatLoadRecovery == id else { return }
+                guard !self.isTransportDetached, self.isCurrentSession(session) else { break }
+                guard connected, self.outboxRestoreEvidence.isComposerPresentationActive, !self.isLoading,
+                      self.pendingTransportRecoveryID == nil else { continue }
+                if let error = await self.catchUp(session: session), !Self.canRecoverChatLoad(after: error) {
+                    guard self.chatLoadRecovery == id, self.isCurrentSession(session) else { return }
+                    self.reportChatLoadFailure(error, catchingUp: self.hasTranscriptContent)
+                    return
+                }
+                delay = min(delay * 2, firstDelay * 6)
+            }
+            if self?.chatLoadRecovery == id { self?.chatLoadRecovery = nil }
+        }
+    }
+
+    private static func canRecoverChatLoad(after error: any Error) -> Bool {
+        guard let response = error as? GatewayResponseError else { return true }
+        return response.retryable != false && response.details["retryable"]?.boolValue != false &&
+            !["FORBIDDEN", "NOT_FOUND", "INVALID_REQUEST"].contains(response.code)
     }
 
     var hasTranscriptContent: Bool {
@@ -54,22 +89,25 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func retryCatchUp(session: SessionSnapshot) async {
-        var failure: (any Error)?
+    private func catchUp(session: SessionSnapshot) async -> (any Error)? {
         do {
             _ = try await self.attachActiveSession(startingWith: session.key, requestingOpeningPage: false)
-            guard self.isCurrentSession(session) else { return }
+            guard self.isCurrentSession(session) else { return nil }
             let history = await self.refreshRunStateAfterForeground()
-            failure = history.cancelled ? nil : history.error
+            return history.cancelled ? nil : history.error
         } catch {
-            failure = error is CancellationError ? nil : error
+            return error is CancellationError ? nil : error
         }
-        guard let failure, await self.transport.hasLiveConnection() != false,
+    }
+
+    private func retryCatchUp(session: SessionSnapshot) async {
+        guard let failure = await self.catchUp(session: session), await self.transport.hasLiveConnection() != false,
               self.isCurrentSession(session) else { return }
         self.reportChatLoadFailure(failure, catchingUp: self.hasTranscriptContent)
     }
 
     func settleChatLoadFailure() {
+        if self.liveUpdatesError == nil { self.chatLoadRecovery = nil }
         guard let failure = self.chatLoadFailure else { return }
         guard let error = self.liveUpdatesError else {
             self.dismissChatLoadFailure()
@@ -83,7 +121,7 @@ extension OpenClawChatViewModel {
     func recordLiveUpdates(error: (any Error)?) {
         let wasMissing = self.liveUpdatesError != nil
         self.liveUpdatesError = error
-        if wasMissing, error == nil { self.dismissChatLoadFailure() }
+        if wasMissing, error == nil, self.chatLoadRecovery == nil { self.dismissChatLoadFailure() }
     }
 
     private func dismissChatLoadFailure() {
@@ -204,11 +242,8 @@ extension OpenClawChatViewModel {
         Task { await self.fetchSessions(limit: limit, sessionSnapshot: context, openChatOnly: openChatOnly) }
     }
 
-    static let projectDraftKeyPrefix = "ios-project-"
-
-    func generatedNewSessionKey(agentID explicitAgentID: String? = nil, forProject: Bool = false) -> String {
-        let prefix = forProject ? Self.projectDraftKeyPrefix : "ios-"
-        let baseKey = prefix + UUID().uuidString.lowercased()
+    func generatedNewSessionKey(agentID explicitAgentID: String? = nil) -> String {
+        let baseKey = "ios-\(UUID().uuidString.lowercased())"
         guard let agentID = explicitAgentID ??
             OpenClawChatSessionKey.agentID(from: sessionKey) ??
             explicitSessionAgentID ??
@@ -515,11 +550,17 @@ extension OpenClawChatViewModel {
             if succeeded.contains(where: {
                 self.matchesCurrentSessionKey(incoming: $0, agentId: targets[$0]?.agentID, current: self.sessionKey)
             }) {
-                self.switchSession(to: self.resolvedMainSessionKey)
+                self.leaveCurrentSession(archived: action == .archive)
             }
         }
         self.refreshSessions(limit: Self.sessionListFetchLimit)
         return result
+    }
+
+    private func leaveCurrentSession(archived: Bool) {
+        guard !self.isTransportDetached, self.pendingCachedSelection == nil else { return }
+        self.switchSession(to: self.resolvedMainSessionKey)
+        if archived { self.onCurrentSessionArchived?() }
     }
 
     public func requestSessionReset() {
@@ -589,13 +630,14 @@ extension OpenClawChatViewModel {
             })
     }
 
+    @discardableResult
     private func mutateSessionOptimistically(
         target: OpenClawChatSessionTarget,
         field: OpenClawChatSessionSidebarData.Field,
         incarnation: String? = nil,
         update: @escaping (inout OpenClawChatSessionEntry) -> Void,
         mutation: @escaping @MainActor (OpenClawChatSessionMutationRouteLease) async throws
-            -> OpenClawChatSessionPatchReceipt?)
+            -> OpenClawChatSessionPatchReceipt?) -> Task<Bool, Never>
     {
         let transport = self.transport
         let presentation = self.currentSessionSnapshot()
@@ -618,7 +660,7 @@ extension OpenClawChatViewModel {
             }
             if field == .pinned { self.sessions = OpenClawChatSessionListOrganizer.organize(self.sessions) }
         }
-        Task {
+        return Task {
             do {
                 guard let routeLease = await transport.acquireSessionMutationRouteLease() else {
                     throw OpenClawChatTransportSendError.notDispatched
@@ -626,14 +668,16 @@ extension OpenClawChatViewModel {
                 let receipt = try await mutation(routeLease)
                 owner?.finishMutation(token, receipt: receipt)
                 self.refreshSessions()
+                return true
             } catch {
                 owner?.finishMutation(token, receipt: nil)
-                guard self.isCurrentSession(presentation) else { return }
+                guard self.isCurrentSession(presentation) else { return false }
                 self.undoSessionMutation(field, originals: originals, update: update)
                 self.reportFailure(String(localized: "Couldn’t update this chat."), error, while: "update chat")
                 let failure = error.localizedDescription
                 chatSessionActionsLogger.error(
                     "sessions.patch(\(field.rawValue, privacy: .public)) failed \(failure, privacy: .public)")
+                return false
             }
         }
     }
@@ -1159,18 +1203,19 @@ extension OpenClawChatViewModel {
             })
     }
 
-    public func setSessionArchived(_ session: OpenClawChatSessionEntry, archived: Bool) {
+    /// The returned task ends once the Gateway has answered, with whether it accepted the change.
+    @discardableResult
+    public func setSessionArchived(_ session: OpenClawChatSessionEntry, archived: Bool) -> Task<Bool, Never>? {
         let key = session.key
         let target = self.sessionMutationTarget(key: key, agentID: session.agentId)
         guard archived else {
-            Task { await self.restoreSession(session) }
-            return
+            return Task { await self.restoreSession(session) }
         }
         guard let expectedSessionID = ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) else {
             self.errorText = String(localized: "Couldn’t archive this chat.")
-            return
+            return nil
         }
-        self.mutateSessionOptimistically(
+        return self.mutateSessionOptimistically(
             target: target,
             field: .archived,
             incarnation: session.sessionId,
@@ -1187,8 +1232,7 @@ extension OpenClawChatViewModel {
                     expectedSessionID: expectedSessionID,
                     archived: true)
                 if self.matchesCurrentSessionKey(incoming: key, agentId: target.agentID, current: self.sessionKey) {
-                    // The archived session rejects new sends; return to the main session.
-                    self.switchSession(to: self.resolvedMainSessionKey)
+                    self.leaveCurrentSession(archived: true)
                 }
                 return receipt
             })
@@ -1239,7 +1283,7 @@ extension OpenClawChatViewModel {
               let entry = self.currentSessionEntry() ?? fallbackEntry,
               let revision = self.unreadPatchGuard.shouldPatch(
                   key: self.sessionMutationIdentity(for: entry.key, listedKey: entry.key, agentID: entry.agentId),
-                  unread: entry.unread,
+                  unread: entry.isNeverRead ? true : entry.unread,
                   markedUnreadAt: entry.markedUnreadAt)
         else { return }
         let identityKey = self.sessionMutationIdentity(for: entry.key, listedKey: entry.key, agentID: entry.agentId)
@@ -1273,26 +1317,15 @@ extension OpenClawChatViewModel {
     }
 }
 
-public struct OpenClawChatDraftProject: Sendable, Equatable {
-    public let id: String
-    public let name: String
-    public let worktree: Bool?
-
-    public init(id: String, name: String, worktree: Bool?) {
-        self.id = id
-        self.name = name
-        self.worktree = worktree
-    }
-}
-
 extension OpenClawChatViewModel {
     /// A new conversation has a stable local address before its first submission.
     /// Keeping it out of the roster avoids empty server-side sessions on navigation.
     struct NewChatDraft {
+        enum ProjectBinding { case unbound, attempted, confirmed }
+
+        var projectBinding = ProjectBinding.unbound
         let key: String
         let agentID: String?
-        var project: OpenClawChatDraftProject?
-        var projectApplied = false
         var settings = OpenClawChatSessionSettingsPatch()
         var settingsApplied = false
         var title: String?
@@ -1320,93 +1353,9 @@ extension OpenClawChatViewModel {
         }
     }
 
-    public static func isProjectDraftKey(_ key: String) -> Bool {
-        guard let local = key.split(separator: ":").last,
-              local.hasPrefix(Self.projectDraftKeyPrefix)
-        else { return false }
-        return UUID(uuidString: String(local.dropFirst(Self.projectDraftKeyPrefix.count))) != nil
-    }
-
-    public var requiresNewChatDestination: Bool {
-        #if os(iOS)
-        self.newChatDraft?.key != self.sessionKey && self.projectBindingConfirmed != true &&
-            Self.isProjectDraftKey(self.sessionKey) &&
-            ChatPayloadDecoding.trimmedNonEmptyString(self.activeSessionEntry()?.projectId) == nil
-        #else
-        return false
-        #endif
-    }
-
-    public var restoredDraftBindingUnknown: Bool {
-        self.requiresNewChatDestination && self.projectBindingConfirmed == nil
-    }
-
-    public static func projectBinding(
-        for key: String,
-        request: (OpenClawChatGatewayRequest) async throws -> Data) async -> Bool?
-    {
-        struct Descriptor: Decodable {
-            let session: OpenClawChatSessionEntry?
-        }
-        let lookup = OpenClawChatGatewayRequest(
-            method: "sessions.describe",
-            params: ["key": .init(key)],
-            timeoutMs: 4000)
-        guard let data = try? await request(lookup),
-              let descriptor = try? JSONDecoder().decode(Descriptor.self, from: data)
-        else { return nil }
-        guard let entry = descriptor.session, entry.key == key else { return false }
-        return ChatPayloadDecoding.trimmedNonEmptyString(entry.projectId) != nil
-    }
-
-    func resolveRestoredDraftBinding(for session: SessionSnapshot) async {
-        guard self.requiresNewChatDestination, let gateway = self.transport as? any OpenClawChatGatewayTransport
-        else { return }
-        let confirmed = await Self.projectBinding(for: self.composerSessionKey(for: session.key)) {
-            try await gateway.requestChatGateway($0)
-        }
-        guard self.isCurrentSession(session), self.requiresNewChatDestination else { return }
-        self.projectBindingConfirmed = confirmed
-    }
-
     public var isNewChatDraft: Bool {
-        self.requiresNewChatDestination || (self.newChatDraft?.key == self.sessionKey &&
-            !self.messages.contains(where: { $0.role == "user" }))
-    }
-
-    public var newChatDraftProject: OpenClawChatDraftProject? {
-        self.newChatDraft?.key == self.sessionKey ? self.newChatDraft?.project : nil
-    }
-
-    public var canChangeNewChatDraftAgent: Bool {
-        !self.requiresNewChatDestination && !self.isSubmittingDraft && self.newChatDraftProject == nil
-    }
-
-    public var canSelectNewChatDraftProject: Bool {
-        guard !self.isSubmittingDraft, self.composerDraftStore == nil || self.composerDraftKey != nil
-        else { return false }
-        return (self.requiresNewChatDestination && !self.isLoading) ||
-            (self.isNewChatDraft && self.newChatDraft?.projectApplied == false)
-    }
-
-    public func selectNewChatDraftProject(_ project: OpenClawChatDraftProject?, for key: String) {
-        guard self.canSelectNewChatDraftProject, self.sessionKey == key else { return }
-        let draft: NewChatDraft
-        if self.requiresNewChatDestination {
-            draft = NewChatDraft(key: key, agentID: OpenClawChatSessionKey.agentID(from: key) ?? self.selectedAgentID)
-        } else {
-            guard let current = self.newChatDraft, current.project != project else { return }
-            draft = current
-        }
-        guard self.canCreateSessionForImmediateSwitch() else { return }
-        let freshKey = self.generatedNewSessionKey(agentID: draft.agentID, forProject: project != nil)
-        var fresh = NewChatDraft(
-            key: freshKey,
-            agentID: draft.agentID,
-            requestsComposerFocus: draft.requestsComposerFocus)
-        fresh.project = project
-        fresh.settings = draft.settings
-        self.moveComposerToFreshSession(fresh)
+        self.newChatDraft?.key == self.sessionKey &&
+            !self.messages.contains(where: { $0.role == "user" })
     }
 
     func unappliedNewChatDraft(for session: SessionSnapshot) -> NewChatDraft? {
@@ -1457,6 +1406,7 @@ extension OpenClawChatViewModel {
             verboseLevel: patch.verboseLevel == nil ? previous.verboseLevel : patch.verboseLevel,
             permissionMode: patch.permissionMode == nil ? previous.permissionMode : patch.permissionMode,
             toolOverrides: patch.toolOverrides == nil ? previous.toolOverrides : patch.toolOverrides)
+        draft.settings.project = previous.project
         draft.settingsApplied = false
         self.newChatDraft = draft
         let entry = draft.entry
@@ -1470,62 +1420,6 @@ extension OpenClawChatViewModel {
             verboseLevel: entry.verboseLevel,
             permissionMode: entry.permissionMode,
             toolOverrides: entry.toolOverrides)
-    }
-
-    func prepareNewChatDraftProject(
-        for session: SessionSnapshot,
-        attachments: [OpenClawPendingAttachment] = []) async -> Bool
-    {
-        if self.sessionKey == session.key, self.requiresNewChatDestination {
-            self
-                .errorText =
-                String(localized: "Choose a project or Agent workspace before sending this restored draft.")
-            return false
-        }
-        guard let draft = self.newChatDraft, draft.key == session.key,
-              let project = draft.project, !draft.projectApplied
-        else { return true }
-        guard self.isCurrentSession(session) else { return false }
-        if !self.healthOK {
-            await self.pollHealthIfNeeded(force: true, sessionSnapshot: session)
-        }
-        guard self.isCurrentSession(session) else { return false }
-        guard self.healthOK else {
-            self.errorText = String(localized: "Connect to start this chat in the selected project.")
-            return false
-        }
-        guard await self.validateAttachmentBudgetForSend(attachments, session: session),
-              self.newChatDraft?.key == draft.key, self.newChatDraft?.project == project
-        else { return false }
-        do {
-            try await self.transport.createDraftProjectSession(
-                key: draft.key,
-                agentID: session.deliveryAgentID,
-                projectID: project.id,
-                worktree: project.worktree)
-            guard self.isCurrentSession(session) else { return false }
-            self.projectBindingConfirmed = true
-            self.newChatDraft?.projectApplied = true
-            return true
-        } catch {
-            if self.isCurrentSession(session) {
-                self.reportFailure(
-                    String(localized: "Couldn’t start a chat in this project. Choose another project, or try again."),
-                    error,
-                    while: "create project chat")
-            }
-            return false
-        }
-    }
-
-    public func prepareNewChatDraftProjectForTurn(focusedSessionKey: String) async -> Bool {
-        guard self.sessionKey == focusedSessionKey,
-              self.requiresNewChatDestination || self.newChatDraft?.key == focusedSessionKey
-        else { return true }
-        guard !self.isSubmittingDraft else { return false }
-        self.isSubmittingDraft = true
-        defer { self.isSubmittingDraft = false }
-        return await self.prepareNewChatDraftProject(for: self.currentSessionSnapshot())
     }
 
     func prepareNewChatDraftSettings(for session: SessionSnapshot) async -> Bool {
@@ -1546,19 +1440,18 @@ extension OpenClawChatViewModel {
             return false
         }
         do {
-            guard let lease = await self.transport.acquireSessionSettingsRouteLease(),
-                  self.isCurrentSession(session)
-            else { throw OpenClawChatTransportSendError.notDispatched }
-            // This UUID belongs to the local draft. Retrying the same settings
-            // on that address is idempotent even if an earlier reply was lost.
-            _ = try await lease.patchSessionSettings(session.key, session.deliveryAgentID, settings)
+            try await self.applyInitialSettings(
+                settings,
+                key: session.key,
+                agentID: session.deliveryAgentID,
+                session: session)
             guard self.isCurrentSession(session), self.newChatDraft?.key == session.key else { return false }
             self.newChatDraft?.settingsApplied = true
             return true
         } catch {
             if self.isCurrentSession(session) {
                 self.reportFailure(
-                    String(localized: "Couldn’t apply this chat’s settings."),
+                    settings.startFailure,
                     error,
                     while: "apply new chat settings")
             }

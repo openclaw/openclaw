@@ -395,6 +395,8 @@ Only one `toolsBySender` entry applies per sender, in key order: `channel:`, `id
 }
 ```
 
+In web chat, these rules apply to everyone but the owner. If two bots of the same channel are in one group, the rules of the bot that last handled a message there count.
+
 Nesting differs on some channels: Discord `guilds.*.channels.*`, Slack `channels.*`, Microsoft Teams `teams.*.channels.*`.
 
 A denied tool usually stays visible to the model and is refused when called, including MCP denies such as `bundle-mcp`, `group:plugins`, or `<server>__*`. To hide a tool's existence from some senders, give them a separate agent.
@@ -424,7 +426,7 @@ This WhatsApp config allows only one sender, in two groups:
 
 ## Activation (owner-only)
 
-Owners can toggle activation in a group with a standalone `/activation mention` or `/activation always` message. Owner means the sender matches `commands.ownerAllowFrom`, not channel `allowFrom`. The stored mode overrides that group's `requireMention` on Google Chat, QQBot, Telegram, and WhatsApp.
+Owners can toggle activation in a group with a standalone `/activation mention` or `/activation always` message. Owner means the sender matches `commands.ownerAllowFrom`, not channel `allowFrom`. The stored mode overrides that group's `requireMention` on Google Chat, iMessage, QQBot, Telegram, and WhatsApp.
 
 ## Context fields
 

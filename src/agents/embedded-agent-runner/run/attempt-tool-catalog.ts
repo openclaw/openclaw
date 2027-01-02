@@ -24,6 +24,7 @@ import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   createToolExecutionMatcher,
   formatToolExecutionGatedMessage,
+  readToolAllowlistIntersection,
 } from "../../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import {
@@ -257,6 +258,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       agentPolicy,
       agentProviderPolicy,
       groupPolicy,
+      senderPolicy,
       sandboxPolicy,
       subagentPolicy,
       inheritedToolPolicy,
@@ -402,9 +404,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         attempt.disableTools === true ||
         preparedToolBase.effectiveToolsAllow?.length === 0 ||
         runtimeCapabilityProfile.policy.explicitToolDenylist.includes("*");
-      const sources = toolsIntentionallyDisabled
-        ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)
-        : explicitToolAllowlistSources;
+      const hasLinkedLists =
+        toolsEnabled &&
+        [groupPolicy, senderPolicy, inheritedToolPolicy].some(
+          (policy) => policy?.allow && readToolAllowlistIntersection(policy.allow),
+        );
+      const sources =
+        toolsIntentionallyDisabled || hasLinkedLists
+          ? explicitToolAllowlistSources.filter(
+              (source) => source.enforceWhenToolsDisabled === true,
+            )
+          : explicitToolAllowlistSources;
       const canExecute = attempt.toolExecutionAllow
         ? createToolExecutionMatcher(attempt.toolExecutionAllow)
         : () => true;

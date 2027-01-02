@@ -13,6 +13,7 @@ import {
   createSubagentRunRecord,
   expectRecordFields,
 } from "../../subagent-test-fixtures.test-helpers.js";
+import { persistSubagentAbortedLastRun } from "./subagent-control-session.js";
 import { persistSubagentSessionTiming } from "./subagent-registry-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -100,5 +101,54 @@ it.each(["error", "timeout"] as const)(
       expect(read()?.lastRunError).toBe(lastRunError);
       await persist({ execution: { ...record.execution, outcome: { status: "ok" } } });
       expectRecordFields(read(), { lastRunError: undefined, abortedLastRun: undefined });
+    }),
+);
+
+it.each(["running", "finished"] as const)(
+  "leaves an independent session with the newer %s run that owns it",
+  (newerRun) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      runtimeConfig.setRuntimeConfigSnapshot({});
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:independent",
+        storePath: path.join(state.sessionsDir(), "sessions.json"),
+      };
+      await sessions.replaceSessionEntry(target, {
+        sessionId: "independent",
+        updatedAt: 1,
+        createdVia: "spawn",
+        createdIndependently: true,
+        ...(newerRun === "running"
+          ? { lifecycleRunId: "newer-follow-up" }
+          : { lastRunId: "newer-follow-up", status: "done", startedAt: 3_000, endedAt: 4_000 }),
+      });
+      const before = sessions.loadSessionEntry(target);
+      const settle = async (runId: string) => {
+        await persistSubagentSessionTiming(
+          createSubagentRunRecord({
+            runId,
+            childSessionKey: target.sessionKey,
+            createdAt: 1_000,
+            startedAt: 1_001,
+            endedAt: 2_000,
+            outcome: { status: "error", error: "Gateway restarted" },
+          }),
+        );
+        await persistSubagentAbortedLastRun({
+          runId,
+          childSessionKey: target.sessionKey,
+          session: { storePath: target.storePath, entry: before },
+          abortedLastRun: true,
+        });
+      };
+      await settle("earlier-follow-up");
+      expect(sessions.loadSessionEntry(target)).toEqual(before);
+      await settle("newer-follow-up");
+      expect(sessions.loadSessionEntry(target)).toMatchObject({
+        status: "failed",
+        lastRunId: "newer-follow-up",
+        abortedLastRun: true,
+      });
     }),
 );

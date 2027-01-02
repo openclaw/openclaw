@@ -108,7 +108,7 @@ export function ManualProviderPicker(
           {props.provider ? (
             renderProviderIcon(props, props.provider, "model-setup__icon--picker")
           ) : (
-            <span class="model-setup-provider-select__placeholder-icon" aria-hidden="true">
+            <span class="model-setup-provider-select__icon muted" aria-hidden="true">
               <Icon name="key" />
             </span>
           )}
@@ -126,7 +126,7 @@ export function ManualProviderPicker(
               <span>{t("modelSetup.manual.selectProviderHint")}</span>
             )}
           </span>
-          <span class="model-setup-provider-select__chevron" aria-hidden="true">
+          <span class="model-setup-provider-select__icon muted" aria-hidden="true">
             <Icon name="chevronDown" />
           </span>
         </>

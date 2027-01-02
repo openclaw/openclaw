@@ -7,7 +7,10 @@ import {
   type GatewayProtocolSocketHandlers,
 } from "../../packages/gateway-client/src/protocol-client.js";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
-import type { RequestFrame } from "../../packages/gateway-protocol/src/schema/frames.js";
+import type {
+  RequestFrame,
+  ResponseFrame,
+} from "../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayChatRequests } from "./gateway-chat-requests.js";
 import { GatewayChatClient } from "./gateway-chat.js";
@@ -30,8 +33,29 @@ const legacyCreationError = {
   message: "invalid sessions.create params: unexpected property 'succeedsParent'",
 };
 
+function startupPayload(req: RequestFrame) {
+  const params = req.params as Record<string, unknown>;
+  switch (req.method) {
+    case "connect":
+      return { type: "hello-ok" };
+    case "sessions.create":
+      assert(typeof params.key === "string");
+      return { ok: true, key: `agent:main:${params.key}` };
+    case "chat.send":
+      return { runId: params.idempotencyKey };
+    case "chat.abort":
+      return { ok: true, aborted: false };
+    case "sessions.describe":
+      return { session: { key: params.key, sessionId: "fixture-session" }, defaults: {} };
+    case "sessions.list":
+      return { ts: 0, path: "", count: 0, sessions: [], defaults: {} };
+    default:
+      return { messages: [], sessionInfo: { hasActiveRun: false } };
+  }
+}
+
 async function createFixture(delayWrites = false) {
-  const replies: Array<(error?: { code: string; message: string }) => void> = [];
+  const replies: Array<(error?: typeof legacyCreationError) => void> = [];
   const client = new GatewayChatClient({ url: "ws://tui-startup.invalid" });
   clients.push(client);
   const gateway = (client as unknown as { client: GatewayClient }).client;
@@ -52,12 +76,15 @@ async function createFixture(delayWrites = false) {
   let ready = delayWrites;
   const attempts: string[] = [];
   const writes: RequestFrame[] = [];
+  const respond = (id: string, payload: unknown, error?: ResponseFrame["error"]) =>
+    handlers?.message(
+      JSON.stringify({ type: "res", id, ok: !error, ...(error ? { error } : { payload }) }),
+    );
   const socket: GatewayProtocolSocket = {
     isOpen: () => true,
     close: () => {},
     send: (raw) => {
       const req = JSON.parse(raw) as RequestFrame;
-      const params = req.params as Record<string, unknown>;
       const write = req.method === "chat.send" || req.method === "sessions.create";
       if (write) {
         attempts.push(raw);
@@ -65,50 +92,19 @@ async function createFixture(delayWrites = false) {
           writes.push(req);
         }
       }
-      const payloads = new Map<string, () => unknown>([
-        ["connect", () => ({ type: "hello-ok" })],
-        [
-          "sessions.create",
-          () => {
-            assert(typeof params.key === "string");
-            return { ok: true, key: `agent:main:${params.key}` };
-          },
-        ],
-        ["chat.send", () => ({ runId: params.idempotencyKey })],
-        ["chat.abort", () => ({ ok: true, aborted: false })],
-        [
-          "sessions.describe",
-          () => ({ session: { key: params.key, sessionId: "fixture-session" }, defaults: {} }),
-        ],
-        ["sessions.list", () => ({ ts: 0, path: "", count: 0, sessions: [], defaults: {} })],
-      ]);
-      const payload = payloads.get(req.method)?.() ?? {
-        messages: [],
-        sessionInfo: { hasActiveRun: false },
-      };
-      const startupError =
-        write && !ready
-          ? {
-              code: "UNAVAILABLE",
-              message: "Agent is preparing",
-              retryable: true,
-              retryAfterMs: 1_000,
-              details: { reason: "startup-sidecars", method: req.method },
-            }
-          : undefined;
-      const reply = (error: { code: string; message: string } | undefined = startupError) =>
-        handlers?.message(
-          JSON.stringify({
-            type: "res",
-            id: req.id,
-            ok: !error,
-            ...(error ? { error } : { payload }),
-          }),
-        );
-      if (write && ready && delayWrites) {
-        replies.push(reply);
+      const payload = startupPayload(req);
+      if (write && !ready) {
+        respond(req.id, payload, {
+          code: "UNAVAILABLE",
+          message: "Agent is preparing",
+          retryable: true,
+          retryAfterMs: 1_000,
+          details: { reason: "startup-sidecars", method: req.method },
+        });
+      } else if (write && delayWrites) {
+        replies.push((error) => respond(req.id, payload, error));
       } else {
-        reply();
+        respond(req.id, payload);
       }
     },
   };
@@ -143,7 +139,7 @@ async function createFixture(delayWrites = false) {
   return {
     state,
     chatLog,
-    finishWrite: (error?: { code: string; message: string }) => {
+    finishWrite: (error?: typeof legacyCreationError) => {
       const reply = replies.shift();
       assert(reply, "expected a dispatched write");
       reply(error);

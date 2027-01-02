@@ -59,6 +59,7 @@ import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
 const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "reset", "new"]);
 const PENDING_INPUT_REASONS = new Set([
   "send",
+  "abort",
   "agent.run.started",
   "agent.input.queued",
   "agent.input.steering",
@@ -438,6 +439,7 @@ function handleSessionsChangedEvent(
     typeof source?.reason === "string" &&
     !(source.reason === "agent.input.settled" && settled) &&
     PENDING_INPUT_REASONS.has(source.reason) &&
+    !(source.reason === "abort" && runIdBeforeApply && !state.chatRunId) &&
     !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
   ) {
     refreshChatEventHistory(state, presented, true);

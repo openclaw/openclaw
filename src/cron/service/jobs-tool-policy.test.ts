@@ -22,8 +22,8 @@ function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
 it.each([
   ["command", { kind: "command", argv: ["true"] }, true],
   ["plugin command", { kind: "agentTurn", message: PLUGIN_COMMAND_SCHEDULE_MESSAGE }, false],
-  ["reminder", { kind: "systemEvent", text: "Stretch" }, false],
-] as const)("keeps the sender only where a saved command starts: %s", (_name, payload, kept) => {
+  ["reminder", { kind: "systemEvent", text: "Stretch" }, true],
+] as const)("saves the sender unless the tool policy already does: %s", (_name, payload, kept) => {
   const job = { ...toolJob(undefined), payload: structuredClone(payload) } as CronStoredJob;
   const channelRequester = {
     version: 1,
@@ -204,9 +204,19 @@ it("records whether the last change to the task came with a sign-in", () => {
   const unattributed = toolJob(["read"]);
   applyCronSaver({ job: unattributed, saver: undefined });
   expect(unattributed.accessSource).toEqual({ kind: "gateway", unsigned: true });
-  const handedOver: CronStoredJob = { ...structuredClone(signed), ownerProfileId: "bob" };
-  applyCronSaver({ job: handedOver, previousJob: signed, saver: { profileId: "alice" } });
-  expect(handedOver.accessSource).toEqual({ kind: "gateway", unsigned: true });
+  const handedOver: CronStoredJob = {
+    ...structuredClone(signed),
+    ownerProfileId: "bob",
+    ownerTransferPending: true,
+    accessSource: { kind: "gateway", unsigned: true },
+  };
+  expect(() =>
+    applyCronSaver({
+      job: structuredClone(handedOver),
+      previousJob: signed,
+      saver: { profileId: "alice" },
+    }),
+  ).toThrow("Automations can't be handed over any more.");
   const accepted = structuredClone(handedOver);
   applyCronSaver({ job: accepted, previousJob: handedOver, saver: { profileId: "bob" } });
   expect(accepted.accessSource).toEqual({ kind: "gateway" });

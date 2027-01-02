@@ -39,6 +39,7 @@ import {
   loadOrCreateDeviceIdentityAsync,
 } from "../../infra/device-identity-async.js";
 import type { DeviceIdentity } from "../../infra/device-identity.js";
+import { captureNodeInvokeTraceparent } from "../../infra/diagnostic-trace-propagation.js";
 import { prepareQuestionGatewayDispatch } from "../harness/host-private-capabilities.js";
 import { readPositiveIntegerParam } from "./common.js";
 import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
@@ -520,7 +521,14 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     callParams,
     approvalRuntimeToken,
   });
+  const traceparent = method === "node.invoke" ? captureNodeInvokeTraceparent() : undefined;
   const callOptions = {
+    ...(traceparent
+      ? {
+          traceRequest: (rpc: string) =>
+            rpc === "node.invoke" ? { traceparent, end() {} } : undefined,
+        }
+      : {}),
     ...(gateway.localPortOverride !== undefined
       ? {
           config: gateway.config,
