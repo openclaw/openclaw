@@ -638,7 +638,7 @@ async function runWorker() {
             const sql = statement.sourceSQL;
             const readsReplayBody =
               sql.includes("openclaw_transcript_payload_decode") &&
-              /\bfrom "transcript_events" where "session_id" = \? and (?:"seq" = \?|"seq" >= \? and "seq" <= \? order by "seq" asc)$/u.test(
+              /\bfrom "transcript_events" where "session_id" = \? and "seq" (?:= \?|(?:>= \? and "seq" <= \?|in \(SELECT value FROM json_each\(\?\)\)) order by "seq" asc)$/u.test(
                 sql,
               );
             if (readsReplayBody) {
