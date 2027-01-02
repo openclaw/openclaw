@@ -375,7 +375,7 @@ export async function prepareGooglePromptCacheStreamFn(
             body: JSON.stringify({ ttl }),
             signal,
           });
-          if (requiresTierRefresh && response.status === 404) {
+          if (response.status === 404) {
             await cancelUnreadResponseBody(response);
             response = undefined;
             reusableCachedContent = null;

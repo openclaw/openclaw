@@ -534,7 +534,7 @@ describe("google prompt cache", () => {
     expect(innerStreamFn).not.toHaveBeenCalled();
   });
 
-  function replayStableGeminiCache() {
+  function replayStableGeminiCache(tier: "short" | "long" = "long") {
     vi.spyOn(Date, "now").mockReturnValue(3_000_000);
     const v20261227Entry: SessionCustomEntry = {
       type: "custom",
@@ -551,20 +551,25 @@ describe("google prompt cache", () => {
         baseUrl: "https://generativelanguage.googleapis.com/v1beta",
         systemPromptDigest: "3f0242432d703ae5246520ec2aecaeaaea16c9e200bca5d2c470eb33ab71b158",
         cacheConfigDigest: "9e2f8a953da4b9db4c7ba9c53fa4ee4540348e1e02f4c2135a2eee3a3474b68d",
-        cacheRetention: "long",
+        cacheRetention: tier,
         cachedContent: "cachedContents/existing",
-        expireTime: "1970-01-01T01:50:00.000Z",
+        expireTime: tier === "short" ? "1970-01-01T00:50:20.000Z" : "1970-01-01T01:50:00.000Z",
       },
     };
     return makeSessionManager([v20261227Entry]);
   }
 
-  it.each([true, false])(
-    "recreates a missing Gemini handle on tier change (creation succeeds: %s)",
-    async (created) => {
+  it.each([
+    { tier: "long", created: true },
+    { tier: "long", created: false },
+    { tier: "short", created: true },
+    { tier: "short", created: false },
+  ] as const)(
+    "recreates a missing Gemini handle on $tier to short refresh (creation succeeds: $created)",
+    async ({ tier, created }) => {
       const now = 3_000_000;
       const model = makeGoogleModel();
-      const sessionManager = replayStableGeminiCache();
+      const sessionManager = replayStableGeminiCache(tier);
       const fetchMock = vi
         .fn()
         .mockResolvedValueOnce(new Response(null, { status: 404 }))
@@ -594,6 +599,14 @@ describe("google prompt cache", () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(fetchInit(fetchMock).method).toBe("PATCH");
       expect(fetchInit(fetchMock, 1).method).toBe("POST");
+      expect(getCapturedPayload()?.cachedContent).toBe(
+        created ? "cachedContents/replacement" : undefined,
+      );
+      if (!created) {
+        expect(streamContext(streamFn).systemPrompt).toBe(
+          `Follow policy.${SYSTEM_PROMPT_CACHE_BOUNDARY}`,
+        );
+      }
       const body = fetchInit(fetchMock, 1).body;
       if (typeof body !== "string") {
         throw new Error("Expected a JSON cache request body");
