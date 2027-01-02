@@ -25,6 +25,7 @@ import { createProviderUsageLoader } from "./provider-usage-load.ts";
 import { UsageRefreshPolicy } from "./refresh-policy.ts";
 import { requestUsageSnapshot } from "./request-usage-snapshot.ts";
 import { createUsageDetails, resolveUsageConversationTarget } from "./usage-details.ts";
+import { isUsageAwaitingFirstReport } from "./usage-overview-facts.ts";
 import type {
   UsageDetailPresentation,
   UsagePresentation,
@@ -100,6 +101,7 @@ export function createUsagePage(context: ApplicationContext) {
   const refreshPolicy = new UsageRefreshPolicy({
     isSessionLoading: usageLoading,
     isProviderLoading: () => providerUsage.pending,
+    hasUsableReport: () => !usageAwaitingFirstReport(),
     reload: ({ sessions, provider, manual }) => {
       if (manual) {
         usageUpdatedAt = usagePublication().updatedAt;
@@ -393,6 +395,17 @@ export function createUsagePage(context: ApplicationContext) {
 
   function usageCacheIncomplete(): boolean {
     return isUsageCacheIncomplete(usageResult()?.cacheStatus, usageResult("calendar")?.cacheStatus);
+  }
+
+  function usageAwaitingFirstReport(): boolean {
+    return (
+      usageCacheIncomplete() &&
+      isUsageAwaitingFirstReport({
+        totals: usageResult()?.totals ?? null,
+        sessions: usageRosterResult()?.sessions ?? [],
+        costDaily: usageResult("calendar")?.aggregates?.costDaily ?? [],
+      })
+    );
   }
 
   function currentQuery(): SessionUsageQuery {

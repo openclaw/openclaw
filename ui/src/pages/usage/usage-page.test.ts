@@ -621,3 +621,41 @@ describe("UsagePage provider usage outcome", () => {
     },
   );
 });
+
+it.each([
+  { usable: false, expectedReads: 1 },
+  { usable: true, expectedReads: 0 },
+])(
+  "fetches a first overview from a committed publication while visible and unfocused (usable: $usable)",
+  async ({ usable, expectedReads }) => {
+    vi.useFakeTimers();
+    focusDocument();
+    const snapshot = cacheSnapshot(usable ? "fresh" : "refreshing");
+    const zeroTotals = createEmptyCostUsageTotals();
+    const result = {
+      ...snapshot.result,
+      totals: zeroTotals,
+      sessions: Array.from({ length: 1 }, () => ({
+        key: "agent:main:pending",
+        usage: usable ? { ...zeroTotals, computedAt: 1 } : null,
+      })),
+    };
+    const request = usageRequest(() => result);
+    const { context, page } = await loadUsagePage(request);
+    await settleUsageTimers(page);
+    expect(Boolean(page.querySelector(".usage-loading-card"))).toBe(!usable);
+    request.mockClear();
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+
+    context.publishUsage({ usageUpdatedAt: Date.now() + 1, usageRefreshFailed: false });
+    await settleUsageTimers(page);
+
+    expect(usageCalls(request)).toHaveLength(expectedReads);
+    if (expectedReads === 0) {
+      hasFocus.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+      await settleUsageTimers(page);
+      expect(usageCalls(request)).toHaveLength(1);
+    }
+  },
+);
