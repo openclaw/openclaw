@@ -160,6 +160,7 @@ async function createBackend(
     publicationStore?: PublicationStore;
     registeredRuntimeIds?: readonly string[];
     assertRuntimeCurrent?: () => void;
+    onProvision?: (instanceId?: string) => void;
     bindSharedWorkspace?: (runtimeId: string, identity: string) => boolean;
   } = {},
 ) {
@@ -171,6 +172,7 @@ async function createBackend(
     registeredRuntimeIds,
     assertRuntimeCurrent,
     bindSharedWorkspace,
+    onProvision,
     ...config
   } = params;
   const factory = createFactory({
@@ -193,7 +195,8 @@ async function createBackend(
             return { registered, instanceId: registered ? "sandbox-first" : undefined };
           },
           provision: async (create) => {
-            await create();
+            const instanceId = await create();
+            onProvision?.(instanceId);
           },
         }
       : undefined,
@@ -1009,12 +1012,19 @@ it("stops shared initialization on a failed directory probe without clearing any
   expect(seedUploadCalls()).toHaveLength(0);
 });
 
-it.each(["empty", "partial", "foreign"])(
-  "reopens a verified shared instance after an interrupted upload (%s)",
-  async (retry) => {
+it.each([
+  { interrupt: "upload", retry: "empty", uploads: 2 },
+  { interrupt: "upload", retry: "partial", uploads: 1 },
+  { interrupt: "upload", retry: "foreign", uploads: 1 },
+  { interrupt: "get", retry: "empty", uploads: 1 },
+  { interrupt: "get", retry: "foreign", uploads: 0 },
+])(
+  "reopens a shared instance after an interrupted $interrupt ($retry)",
+  async ({ interrupt, retry, uploads }) => {
     const dir = await createWorkspace("shared-restart");
     await writeFiles(dir, { "seed.txt": "seed" });
     let name: string | undefined;
+    let saved: string | undefined;
     let created = false;
     let interrupted = false;
     const create = () =>
@@ -1025,9 +1035,12 @@ it.each(["empty", "partial", "foreign"])(
         gatewayEndpoint: "http://primary.test",
         bindSharedWorkspace: (id) => {
           name = id;
-          return created;
+          return saved === "sandbox-first";
         },
-        registeredRuntimeIds: name ? [name] : [],
+        onProvision: (id) => {
+          saved = id;
+        },
+        registeredRuntimeIds: saved && name ? [name] : [],
       });
     sdkMocks.runSshSandboxCommand.mockImplementation(async () =>
       sshResult(interrupted && retry === "partial" ? "1\n" : "0\n"),
@@ -1037,6 +1050,10 @@ it.each(["empty", "partial", "foreign"])(
         if (!created) {
           return cliResult("", "sandbox not found", 1);
         }
+        if (!interrupted && interrupt === "get") {
+          interrupted = true;
+          throw new Error("get interrupted");
+        }
         if (interrupted && retry === "foreign") {
           return cliResult(
             JSON.stringify({ ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "other" }),
@@ -1044,6 +1061,7 @@ it.each(["empty", "partial", "foreign"])(
         }
       }
       if (args[1] === "create" && !args.includes("--help")) {
+        expect(created).toBe(false);
         created = true;
       }
       if (args[1] === "upload" && !interrupted) {
@@ -1052,7 +1070,8 @@ it.each(["empty", "partial", "foreign"])(
       }
       return cliResult();
     });
-    await expect(create()).rejects.toThrow(/upload interrupted/);
+    await expect(create()).rejects.toThrow(`${interrupt} interrupted`);
+    expect(saved).toBe("sandbox-first");
     const clears = sshCalls("rm -rf").length;
     const next = await create();
     if (retry === "foreign") {
@@ -1060,7 +1079,7 @@ it.each(["empty", "partial", "foreign"])(
     } else {
       await withExec(next, undefined, "keep");
     }
-    expect(seedUploadCalls()).toHaveLength(retry === "empty" ? 2 : 1);
+    expect(seedUploadCalls()).toHaveLength(uploads);
     if (retry !== "empty") {
       expect(sshCalls("rm -rf")).toHaveLength(clears);
     }

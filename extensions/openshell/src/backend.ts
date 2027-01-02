@@ -1525,12 +1525,12 @@ class OpenShellSandboxBackendImpl {
           }
           if (shared) {
             this.params.instanceId = sharedInstanceId(created.stdout);
-            await this.verifyInstance();
           }
           return this.params.instanceId;
         };
         if (shared) {
           await shared.provision(create);
+          await this.verifyInstance();
         } else {
           await create();
         }

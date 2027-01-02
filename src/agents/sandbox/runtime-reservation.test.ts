@@ -941,33 +941,88 @@ case "$cmd" in *openclaw-sandbox-publish*) exit 33;; esac
     },
   );
 
+  async function createSharedSshWorkspace() {
+    const root = await fs.realpath(state.root);
+    const command = path.join(root, "ssh");
+    await fs.writeFile(command, '#!/bin/sh\nfor cmd do :; done\nexec /bin/sh -c "$cmd"\n', {
+      mode: 0o700,
+    });
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.backend = "ssh";
+    sandbox.scope = "shared";
+    sandbox.workspaceAccess = "none";
+    const workspaceRoot = path.join(root, "remote");
+    sandbox.ssh = { target: "user@fixture.invalid", workspaceRoot, command };
+    const { resolveSshRuntimePaths, sshSandboxBackendManager: manager } =
+      await import("./ssh-backend.js");
+    const { runtimeRootDir, remoteWorkspaceDir, runtimeId } = resolveSshRuntimePaths(
+      workspaceRoot,
+      "shared",
+    );
+
+    {
+      using first = disposeContext(await resolve());
+      expect(first.context?.runtimeId).toBe(runtimeId);
+    }
+    return { root, command, workspaceRoot, manager, runtimeRootDir, remoteWorkspaceDir, runtimeId };
+  }
+
+  it.runIf(
+    (process.platform === "linux" || process.platform === "darwin") && process.getuid?.() !== 0,
+  )("resumes partial shared SSH removal only for the original directory", async () => {
+    const { root, runtimeRootDir, runtimeId, remoteWorkspaceDir } =
+      await createSharedSshWorkspace();
+    const locked = path.join(remoteWorkspaceDir, "locked");
+    const file = path.join(locked, "kept.txt");
+    const hidden = path.join(runtimeRootDir, ".note");
+    await fs.mkdir(locked);
+    await fs.writeFile(file, "saved");
+    await fs.writeFile(hidden, "hidden");
+    const original = (await readRegistryEntry(runtimeId))!;
+    await fs.chmod(locked, 0o500);
+    try {
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/remove SSH/);
+      await closeStateDatabaseForTest();
+      await expectRuntime(runtimeId, { runtimeState: "removing", instanceId: original.instanceId });
+      expect(await fs.readFile(file, "utf8")).toBe("saved");
+    } finally {
+      await fs.chmod(locked, 0o700);
+    }
+    const saved = path.join(root, "saved");
+    await fs.rename(runtimeRootDir, saved);
+    await fs.mkdir(runtimeRootDir);
+    await fs.mkdir(path.join(runtimeRootDir, ".claim-9bbf5421-3132-42b5-ac3c-e4f04de6d3fd"), {
+      mode: 0o700,
+    });
+    await fs.writeFile(hidden, "other");
+    await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+    expect(await fs.readFile(hidden, "utf8")).toBe("other");
+    await fs.rename(runtimeRootDir, path.join(root, "other"));
+    await fs.rename(saved, runtimeRootDir);
+    await removeSandboxContainer(runtimeId);
+    await expectAbsent(runtimeId);
+    await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
+    using next = disposeContext(await resolve());
+    const result = await next.context!.backend!.runShellCommand({ script: "printf fresh" });
+    expect(result.stdout.toString()).toBe("fresh");
+    expect((await readRegistryEntry(runtimeId))?.instanceId).not.toBe(original.instanceId);
+  });
+
   it.runIf(process.platform === "linux" || process.platform === "darwin")(
     "keeps shared SSH commands and cleanup bound to the established directory",
     async () => {
-      const root = await fs.realpath(state.root);
-      const command = path.join(root, "ssh");
-      await fs.writeFile(command, '#!/bin/sh\nfor cmd do :; done\nexec /bin/sh -c "$cmd"\n', {
-        mode: 0o700,
-      });
-      const sandbox = config.agents!.defaults!.sandbox!;
-      sandbox.backend = "ssh";
-      sandbox.scope = "shared";
-      sandbox.workspaceAccess = "none";
-      const workspaceRoot = path.join(root, "remote");
-      sandbox.ssh = { target: "user@fixture.invalid", workspaceRoot, command };
-      const { resolveSshRuntimePaths, sshSandboxBackendManager: manager } =
-        await import("./ssh-backend.js");
-      const { runtimeRootDir, remoteWorkspaceDir, runtimeId } = resolveSshRuntimePaths(
+      const {
+        root,
+        command,
         workspaceRoot,
-        "shared",
-      );
+        manager,
+        runtimeRootDir,
+        remoteWorkspaceDir,
+        runtimeId,
+      } = await createSharedSshWorkspace();
       const file = path.join(remoteWorkspaceDir, "team.txt");
       const saved = path.join(root, "saved");
-      {
-        using first = disposeContext(await resolve());
-        expect(first.context?.runtimeId).toBe(runtimeId);
-        await fs.writeFile(file, "owner");
-      }
+      await fs.writeFile(file, "owner");
       await closeStateDatabaseForTest();
       {
         using peer = disposeContext(await resolve("agent:another:peer"));
