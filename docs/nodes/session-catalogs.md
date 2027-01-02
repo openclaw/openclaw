@@ -77,8 +77,8 @@ Rows appear under **Codex** in the sessions sidebar, grouped by project folder. 
 the folder icon in the catalog header to flatten the groups.
 
 Select a row to read its transcript in Chat. Tool output previews are text-only and
-limited to 500 characters. In an imported copy, open a tool result to load its saved
-text.
+limited to 500 characters. In an imported copy, open a tool result in the Control UI
+to load its saved text.
 
 To continue in a terminal on the computer that owns the session, use the row menu,
 the viewer header, or the **Open Codex/Claude sessions in** preference. It runs

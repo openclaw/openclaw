@@ -415,6 +415,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
             __openclaw: expect.objectContaining({
               id: messageId,
               catalogSource: true,
+              catalogTruncated: true,
               truncated: true,
               reason: "display-cap",
               truncatedField: "activity",
@@ -454,13 +455,6 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
           }),
         ]),
       });
-      const historyMessages = (
-        history.mock.calls[0]?.[1] as { messages?: Array<Record<string, unknown>> }
-      )?.messages;
-      const historyComplete = historyMessages?.find(
-        (m) => asOptionalRecord(m["__openclaw"])?.id === messageId,
-      );
-      expect(historyComplete).not.toHaveProperty("__openclaw.catalogTruncated");
       expectSuccess(full, output(text, { id: messageId }));
       expect(full.mock.calls[0]?.[1]).not.toHaveProperty("message.__openclaw.catalogTruncated");
       expect(full.mock.calls[0]?.[1]).not.toHaveProperty("message.__openclaw.truncated");

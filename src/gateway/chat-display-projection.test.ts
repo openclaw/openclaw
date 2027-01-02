@@ -1363,13 +1363,13 @@ it("keeps preserved catalog tool outputs recoverable in history and complete on 
     __openclaw: {
       id: "saved-complete",
       catalogSource: true,
+      catalogTruncated: true,
       truncated: true,
       reason: "display-cap",
       truncatedField: "activity",
     },
     content: [{ type: "toolResult", content: [text(`${fullText.slice(0, 499)}…`)] }],
   });
-  expect(historyComplete).not.toHaveProperty("__openclaw.catalogTruncated");
   expect(historyPartialLong).toMatchObject({
     __openclaw: {
       id: "saved-partial-long",

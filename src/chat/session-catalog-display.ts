@@ -95,7 +95,7 @@ export function projectCatalogItemForDisplay(
   if (displayTruncated && text) {
     text = bound(text);
   }
-  const catalogTruncated = item.truncated === true || (displayTruncated && !preservedResult);
+  const catalogTruncated = item.truncated === true || displayTruncated;
   if (!tool && catalogTruncated && !text) {
     text = "…";
   }

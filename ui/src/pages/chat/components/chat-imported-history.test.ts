@@ -72,8 +72,8 @@ it.each([
   expect(extractToolCardsCached(preview)[0]).toMatchObject({
     resultMessageId: "saved",
     outputTruncated: true,
+    catalogTruncated: true,
   });
-  expect(extractToolCardsCached(preview)[0]?.catalogTruncated).toBeUndefined();
   const [topLevelIdPreview] = projectPreservedCatalogMessageForDisplay({
     role: "assistant",
     messageId: "saved-top-level",
@@ -88,6 +88,7 @@ it.each([
     outputTruncated: false,
     outputText: text,
   });
+  expect(extractToolCardsCached(full)[0]?.catalogTruncated).toBeUndefined();
   const rows = coalesceToolActivityMessages([
     {
       kind: "message",

@@ -149,8 +149,9 @@ export function ChatToolOutput(props: Props) {
       if (!loadedCard) {
         return { state: "unavailable", card: null };
       }
+      const { catalogTruncated: _previewCatalogTruncated, ...baseCard } = card;
       return {
-        card: { ...card, ...loadedCard },
+        card: { ...baseCard, ...loadedCard },
         state:
           loadedCard.outputTruncated || isLegacyToolOutputUnavailable(loadedCard)
             ? "unavailable"
