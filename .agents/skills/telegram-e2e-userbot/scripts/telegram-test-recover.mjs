@@ -167,12 +167,30 @@ function verifyUpgrade(proof, recovery, credential) {
   const fixture = read("fixture.json");
   const record = read("owned-forum.json");
   const cleanup = read("cleanup.json");
+  const runId = recovery.publishedUpgradeRunId;
+  if (cleanup?.leaseReleased === true || (runId !== undefined && cleanup?.runId !== runId)) {
+    reconcileUpgrade();
+  }
   if (
-    !bindingCleanupConfirmed(fixture, cleanup, { allowNoop: true }) ||
-    cleanup.leaseReleased === true ||
-    (recovery.publishedUpgradeRunId !== undefined &&
-      (fixture.runId !== recovery.publishedUpgradeRunId || cleanup.runId !== fixture.runId))
+    fixture === undefined &&
+    recovery.publishedUpgrade === true &&
+    /^upgrade-[0-9a-f]{12}$/u.test(runId)
   ) {
+    if (
+      cleanup?.ok !== true ||
+      cleanup.reason !== "fixture-never-started" ||
+      cleanup.deleted !== 0 ||
+      cleanup.retainedLease === true ||
+      cleanup.groupDeleted === true ||
+      record !== undefined ||
+      file("events.ndjson") ||
+      file("summary.json")
+    ) {
+      reconcileUpgrade();
+    }
+    return;
+  }
+  if (!bindingCleanupConfirmed(fixture, cleanup, { allowNoop: true })) {
     reconcileUpgrade();
   }
   verifySettledBinding(fixture, cleanup, credential, {

@@ -204,6 +204,12 @@ function stageUpgrade(f, kind, { legacy = false } = {}) {
       JSON.stringify({ ...recovery, publishedUpgrade: true, publishedUpgradeRunId: runId }),
     );
   }
+  fs.rmSync(path.join(f.root, "scripts", "telegram-tdlib.mjs"));
+  if (kind === "unstarted") {
+    const cleanup = { ok: true, deleted: 0, reason: "fixture-never-started", runId };
+    save("cleanup.json", cleanup);
+    return { cleanup, save, credential };
+  }
   const shared = kind === "shared";
   const fixture = {
     owned: !shared,
@@ -247,12 +253,11 @@ function stageUpgrade(f, kind, { legacy = false } = {}) {
       : { deleted: 0, groupDeleted: true }),
   };
   save("cleanup.json", cleanup);
-  fs.rmSync(path.join(f.root, "scripts", "telegram-tdlib.mjs"));
   return { fixture, record, cleanup, save, credential };
 }
 
-for (const kind of ["owned", "shared"]) {
-  for (const legacy of [false, true]) {
+for (const kind of ["owned", "shared", "unstarted"]) {
+  for (const legacy of kind === "unstarted" ? [false] : [false, true]) {
     test(`interrupted ${legacy ? "shipped" : "current"} ${kind} cleanup releases only the original upgrade lease`, async (context) => {
       const f = await fixture(context, true);
       const { cleanup, credential } = stageUpgrade(f, kind, { legacy });
@@ -276,6 +281,13 @@ for (const kind of ["owned", "shared"]) {
 }
 
 for (const [caseName, kind, change] of [
+  ["unexpected recorder", "unstarted", ({ save }) => save("events.ndjson", {})],
+  ["unexpected ownership", "unstarted", ({ save }) => save("owned-forum.json", {})],
+  [
+    "wrong receipt",
+    "unstarted",
+    ({ save, cleanup }) => save("cleanup.json", { ...cleanup, runId: "upgrade-000000000000" }),
+  ],
   [
     "prior run",
     "owned",

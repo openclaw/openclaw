@@ -209,7 +209,11 @@ async function runPublishedUpgrade(options, signal) {
               throw new Error("RECEIPT_CLEANUP_UNCONFIRMED");
             }
           } else {
-            cleanup = { ok: true, deleted: 0, reason: "recorder-never-started" };
+            cleanup = {
+              ok: true,
+              deleted: 0,
+              reason: fixture ? "recorder-never-started" : "fixture-never-started",
+            };
           }
           cleanup = { ...cleanup, runId };
           publishState(join(proof, "cleanup.json"), cleanup);
