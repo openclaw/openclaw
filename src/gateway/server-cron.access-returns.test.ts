@@ -1013,6 +1013,7 @@ it.each([
             sessionId: "worktree-chat",
             createdActor: { type: "human", id: ownerId, source: "profile" },
             updatedAt: 1,
+            spawnedCwd: path.dirname(marker),
             worktree: { id: "workspace-1", branch: "garden", repoRoot: path.dirname(marker) },
           },
         );
