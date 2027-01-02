@@ -75,14 +75,17 @@ export async function resolveAgentExecPrompt(
   return positionalMessage;
 }
 
-function buildExecConfigDefaults(): OpenClawConfig {
+function buildExecConfigDefaults(base: OpenClawConfig): OpenClawConfig {
+  const exec = base.tools?.exec;
   return {
     env: { shellEnv: { enabled: false } },
     agents: { defaults: { sandbox: { mode: "off" } } },
     tools: {
       profile: "coding",
       fs: { workspaceOnly: true },
-      exec: { mode: "full" },
+      ...(exec?.mode === undefined && exec?.security === undefined && exec?.ask === undefined
+        ? { exec: { mode: "full" } }
+        : {}),
     },
   };
 }
@@ -197,7 +200,7 @@ export function buildExecRunConfig(params: {
         },
       }
     : withoutSessionStore;
-  return mergeDeep(mergeDeep(buildExecConfigDefaults(), base), {
+  return mergeDeep(mergeDeep(buildExecConfigDefaults(base), base), {
     agents: {
       defaults: {
         workspace: params.cwd,

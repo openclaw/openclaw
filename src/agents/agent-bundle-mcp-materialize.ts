@@ -714,6 +714,7 @@ export async function createBundleMcpToolRuntime(params: {
   workspaceDir: string;
   agentDir?: string;
   cfg?: OpenClawConfig;
+  toolDenylist?: string[];
   excludeServerNames?: ReadonlySet<string>;
   reservedToolNames?: Iterable<string>;
   safeServerNamesByServer?: ReadonlyMap<string, string>;
@@ -726,6 +727,7 @@ export async function createBundleMcpToolRuntime(params: {
     sessionId: `bundle-mcp:${crypto.randomUUID()}`,
     workspaceDir: params.workspaceDir,
     cfg: params.cfg,
+    toolDenylist: params.toolDenylist,
     ...(params.agentDir ? { agentDir: params.agentDir } : {}),
     ...(params.excludeServerNames ? { excludeServerNames: params.excludeServerNames } : {}),
     ...(params.safeServerNamesByServer
