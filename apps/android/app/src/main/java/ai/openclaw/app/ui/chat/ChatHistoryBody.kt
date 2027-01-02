@@ -180,8 +180,6 @@ internal fun ChatMessageList(
   refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
   gatewayOffline: Boolean,
-  photoHealthState: ChatController.PhotoHealthState =
-    if (healthOk) ChatController.PhotoHealthState.Ready else ChatController.PhotoHealthState.Unready,
   showRecovery: Boolean,
   outboxItems: List<ChatOutboxItem>,
   recoveryOutboxItems: List<ChatOutboxItem>,
@@ -193,6 +191,8 @@ internal fun ChatMessageList(
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   modifier: Modifier = Modifier,
+  photoHealthState: ChatController.PhotoHealthState =
+    if (healthOk) ChatController.PhotoHealthState.Ready else ChatController.PhotoHealthState.Unready,
   newChat: @Composable (Modifier) -> Unit = {},
   onReplyMessage: (ChatReplyTarget) -> Unit,
   onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,

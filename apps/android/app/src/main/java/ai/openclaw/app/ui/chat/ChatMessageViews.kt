@@ -354,11 +354,11 @@ internal fun ChatMessageAttachmentGroup(
   parts: List<ChatMessageContent>,
   user: Boolean,
   resolverReady: Boolean,
-  waitingForHealth: Boolean = false,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   photoSlots: Semaphore,
   modifier: Modifier = Modifier,
+  waitingForHealth: Boolean = false,
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
   Column(
